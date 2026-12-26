@@ -191,12 +191,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
 
     // 4. Seed 2,000 products (5 flagship + 1,995 catalog items across all 50 shops & 6 categories)
+    let img_base = format!(
+        "{}/{}/seed",
+        config.s3_endpoint.trim_end_matches('/'),
+        config.s3_bucket
+    );
     let mut p_ids = Vec::with_capacity(TOTAL_PRODUCTS);
     let mut p_shops = Vec::with_capacity(TOTAL_PRODUCTS);
     let mut p_cats = Vec::with_capacity(TOTAL_PRODUCTS);
     let mut p_titles = Vec::with_capacity(TOTAL_PRODUCTS);
     let mut p_slugs = Vec::with_capacity(TOTAL_PRODUCTS);
     let mut p_descs = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_images = Vec::with_capacity(TOTAL_PRODUCTS);
     let mut p_prices = Vec::with_capacity(TOTAL_PRODUCTS);
     let mut p_stocks = Vec::with_capacity(TOTAL_PRODUCTS);
 
@@ -207,6 +213,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Keychron Q1 Pro Mechanical Keyboard",
             "keychron-q1-pro",
             "Wireless QMK/VIA aluminum 75% mechanical keyboard.",
+            "keyboard.jpg",
             649_000_i64,
             15_i32,
         ),
@@ -216,6 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Anker 7-in-1 USB-C Hub",
             "anker-7-in-1-usbc-hub",
             "4K HDMI, 100W PD pass-through, SD/microSD reader.",
+            "usbc-dock.jpg",
             159_000_i64,
             40_i32,
         ),
@@ -225,6 +233,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Sony WH-1000XM5 Headphones",
             "sony-wh-1000xm5",
             "Flagship active noise-canceling wireless headphones.",
+            "headphones.jpg",
             1_299_000_i64,
             8_i32,
         ),
@@ -234,6 +243,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Doi Pangkhon Washed Arabica 250g",
             "doi-pangkhon-washed-250g",
             "Light-medium roast with citrus, jasmine, and honey notes.",
+            "coffee-beans.jpg",
             32_000_i64,
             60_i32,
         ),
@@ -243,18 +253,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "V60 Ceramic Pour-Over Dripper Set",
             "v60-ceramic-dripper-set",
             "Size 02 ceramic dripper with 100 unbleached paper filters.",
+            "pour-over.jpg",
             79_000_i64,
             25_i32,
         ),
     ];
 
-    for (sid, cid, title, slug, desc, price, stock) in flagship_products {
+    for (sid, cid, title, slug, desc, img_file, price, stock) in flagship_products {
         p_ids.push(Uuid::now_v7());
         p_shops.push(sid);
         p_cats.push(cid);
         p_titles.push(title.to_string());
         p_slugs.push(slug.to_string());
         p_descs.push(desc.to_string());
+        p_images.push(format!("{img_base}/{img_file}"));
         p_prices.push(price);
         p_stocks.push(stock);
     }
@@ -264,23 +276,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Titanium",
     ];
     let nouns = [
-        "Mechanical Keyboard",
-        "USB-C Dock",
-        "Noise-Canceling Headset",
-        "Arabica Coffee Beans",
-        "Pour-Over Kettle",
-        "Desk Mat XL",
-        "Monitor Light Bar",
-        "Condenser Microphone",
-        "Espresso Tamper",
-        "Travel Backpack",
+        ("Mechanical Keyboard", "keyboard.jpg"),
+        ("USB-C Dock", "usbc-dock.jpg"),
+        ("Noise-Canceling Headset", "headphones.jpg"),
+        ("Arabica Coffee Beans", "coffee-beans.jpg"),
+        ("Pour-Over Kettle", "pour-over.jpg"),
+        ("Desk Mat XL", "desk-mat.jpg"),
+        ("Monitor Light Bar", "light-bar.jpg"),
+        ("Condenser Microphone", "microphone.jpg"),
+        ("Espresso Tamper", "espresso-tamper.jpg"),
+        ("Travel Backpack", "backpack.jpg"),
     ];
 
     for i in 6..=TOTAL_PRODUCTS {
         let sid = all_shop_ids[i % all_shop_ids.len()];
         let cid = all_cat_ids[i % all_cat_ids.len()];
         let adj = adjectives[i % adjectives.len()];
-        let noun = nouns[(i / 3) % nouns.len()];
+        let (noun, img_file) = nouns[(i / 3) % nouns.len()];
         let price_cents = (19_000 + ((i as i64 * 7_300) % 1_450_000)) / 100 * 100;
         let stock = 5 + ((i * 7) % 80) as i32;
 
@@ -292,6 +304,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         p_descs.push(format!(
             "High-quality {adj} {noun} (SKU #{i:04}) backed by verified merchant warranty."
         ));
+        p_images.push(format!("{img_base}/{img_file}"));
         p_prices.push(price_cents);
         p_stocks.push(stock);
     }
@@ -301,11 +314,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let end = (chunk_start + 500).min(p_ids.len());
         sqlx::query(
             r#"
-            INSERT INTO products (id, shop_id, category_id, title, slug, description, price_cents, currency, stock)
-            SELECT id, shop_id, category_id, title, slug, description, price_cents, 'THB', stock
-            FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::int[])
-                AS t(id, shop_id, category_id, title, slug, description, price_cents, stock)
-            ON CONFLICT (shop_id, slug) DO NOTHING
+            INSERT INTO products (id, shop_id, category_id, title, slug, description, image_url, price_cents, currency, stock)
+            SELECT id, shop_id, category_id, title, slug, description, image_url, price_cents, 'THB', stock
+            FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::int[])
+                AS t(id, shop_id, category_id, title, slug, description, image_url, price_cents, stock)
+            ON CONFLICT (shop_id, slug) DO UPDATE SET image_url = COALESCE(products.image_url, EXCLUDED.image_url)
             "#,
         )
         .bind(&p_ids[chunk_start..end])
@@ -314,6 +327,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .bind(&p_titles[chunk_start..end])
         .bind(&p_slugs[chunk_start..end])
         .bind(&p_descs[chunk_start..end])
+        .bind(&p_images[chunk_start..end])
         .bind(&p_prices[chunk_start..end])
         .bind(&p_stocks[chunk_start..end])
         .execute(&pool)
