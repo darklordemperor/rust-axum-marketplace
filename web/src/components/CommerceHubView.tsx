@@ -30,10 +30,12 @@ interface SettlementDto {
   id: string
   shop_name: string
   order_id: string
+  kind?: string
   gross_cents: number
   platform_fee_cents: number
   net_payout_cents: number
   status: string
+  payout_reference?: string | null
 }
 
 interface AdminShopDto {
@@ -98,9 +100,21 @@ export function CommerceHubView({ token, role }: Props) {
     },
   })
 
-  const handleExportCsv = async () => {
+  const updateSettlementStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: 'approved' | 'paid_out' }) =>
+      apiRequest<SettlementDto>(`/api/v1/admin/settlements/${id}/status`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ status }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['settlements'] })
+    },
+  })
+
+  const handleExportCsv = async (path: string, filename: string) => {
     if (!token) return
-    const res = await fetch('/api/v1/seller/orders/export-csv', {
+    const res = await fetch(path, {
       headers: { Authorization: `Bearer ${token}` },
     })
     const text = await res.text()
@@ -108,7 +122,7 @@ export function CommerceHubView({ token, role }: Props) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'seller-orders.csv'
+    a.download = filename
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -206,19 +220,33 @@ export function CommerceHubView({ token, role }: Props) {
 
       {(role === 'seller' || role === 'admin') && (
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <Coins className="h-4 w-4 text-sky-400" />
-              Seller Payout Settlements (5% Platform Fee)
+              Seller Payout Settlements &amp; Refund Reconciliation (5% Fee)
             </h3>
-            <button
-              type="button"
-              onClick={() => void handleExportCsv()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export Orders CSV
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleExportCsv('/api/v1/seller/settlements/export-csv', 'seller-payouts.csv')
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Payouts CSV
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleExportCsv('/api/v1/seller/orders/export-csv', 'seller-orders.csv')
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Orders CSV
+              </button>
+            </div>
           </div>
           {settlements.data?.length === 0 ? (
             <p className="text-xs text-slate-400">
@@ -229,16 +257,52 @@ export function CommerceHubView({ token, role }: Props) {
               {settlements.data?.map((s) => (
                 <li
                   key={s.id}
-                  className="flex flex-wrap items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
                 >
-                  <span>
-                    {s.shop_name} · Order {s.order_id.slice(0, 8)}
-                  </span>
-                  <span className="font-mono text-emerald-300">
-                    Gross {(s.gross_cents / 100).toLocaleString()} − Fee{' '}
-                    {(s.platform_fee_cents / 100).toLocaleString()} = Net{' '}
-                    {(s.net_payout_cents / 100).toLocaleString()} THB ({s.status})
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span>
+                      {s.shop_name} · Order {s.order_id.slice(0, 8)}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        s.kind === 'refund_clawback'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-sky-500/20 text-sky-300'
+                      }`}
+                    >
+                      {s.kind ?? 'order_payout'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-emerald-300">
+                      Gross {(s.gross_cents / 100).toLocaleString()} − Fee{' '}
+                      {(s.platform_fee_cents / 100).toLocaleString()} = Net{' '}
+                      {(s.net_payout_cents / 100).toLocaleString()} THB ({s.status})
+                      {s.payout_reference ? ` · ${s.payout_reference}` : ''}
+                    </span>
+                    {role === 'admin' && s.status === 'pending' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSettlementStatus.mutate({ id: s.id, status: 'approved' })
+                        }
+                        className="rounded bg-sky-500/20 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-sky-500/30"
+                      >
+                        Approve
+                      </button>
+                    )}
+                    {role === 'admin' && (s.status === 'pending' || s.status === 'approved') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSettlementStatus.mutate({ id: s.id, status: 'paid_out' })
+                        }
+                        className="rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/30"
+                      >
+                        Mark Paid Out
+                      </button>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>

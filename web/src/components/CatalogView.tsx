@@ -6,6 +6,7 @@ import {
   type CategoryDto,
   type ProductListResponse,
   type ProductSummary,
+  type ProductVariantDto,
   type ShopDto,
   apiRequest,
 } from '../lib/api'
@@ -14,7 +15,7 @@ import { ProductDetailModal } from './ProductDetailModal'
 interface Props {
   token: string | null
   wishlistIds: Set<string>
-  onAddToCart: (p: ProductSummary) => void
+  onAddToCart: (p: ProductSummary, variant?: ProductVariantDto) => void
 }
 
 export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {

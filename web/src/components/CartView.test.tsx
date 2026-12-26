@@ -23,7 +23,7 @@ describe('CartView', () => {
     expect(screen.getByText(/Your cart is empty/i)).toBeInTheDocument()
   })
 
-  it('calculates multi-shop count and subtotal correctly', () => {
+  it('calculates multi-shop count, variant pricing, and subtotal correctly', () => {
     renderWithQuery(
       <CartView
         token="demo-token"
@@ -42,6 +42,15 @@ describe('CartView', () => {
               currency: 'THB',
               stock: 5,
               is_active: true,
+              created_at: new Date().toISOString(),
+            },
+            variant: {
+              id: 'v1',
+              product_id: 'p1',
+              sku: 'KB-RED',
+              label: 'Red Switch',
+              price_cents: 120_000,
+              stock: 3,
               created_at: new Date().toISOString(),
             },
           },
@@ -69,8 +78,11 @@ describe('CartView', () => {
     )
 
     expect(screen.getByText('Mechanical Keyboard')).toBeInTheDocument()
+    expect(screen.getByText(/Red Switch \(KB-RED\)/)).toBeInTheDocument()
     expect(screen.getByText('Arabica Coffee')).toBeInTheDocument()
-    expect(screen.getByText('2,500 THB')).toBeInTheDocument()
+    // 2 * 1,200 + 1 * 500 = 2,900 THB
+    expect(screen.getByText('2,900 THB')).toBeInTheDocument()
     expect(screen.getByText(/Apply Wallet Credits/i)).toBeInTheDocument()
+    expect(screen.getByText(/Async Payment Intent/i)).toBeInTheDocument()
   })
 })

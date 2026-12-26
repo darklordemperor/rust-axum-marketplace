@@ -9,41 +9,66 @@ import {
   Store,
   UserCheck,
 } from 'lucide-react'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useEffect, useState } from 'react'
 
-import { type CartItem, CartView } from './components/CartView'
+import { type CartItem, CartView, cartLineKey } from './components/CartView'
 import { CatalogView } from './components/CatalogView'
 import { CommerceHubView } from './components/CommerceHubView'
 import { InfraNotificationsView } from './components/InfraNotificationsView'
 import { OrdersAddressesView } from './components/OrdersAddressesView'
 import { SellerConsoleView } from './components/SellerConsoleView'
 import {
+  ACCESS_TOKEN_KEY,
+  REFRESH_TOKEN_KEY,
   type AuthResponse,
   type HealthResponse,
   type NotificationDto,
   type ProductSummary,
+  type ProductVariantDto,
   type UserDto,
   apiRequest,
+  clearSessionTokens,
+  registerTokenListener,
+  saveSessionTokens,
 } from './lib/api'
 
-const TOKEN_STORAGE_KEY = 'marketplace_console_token'
-
 type TabKey = 'catalog' | 'wishlist' | 'cart' | 'orders' | 'commerce' | 'seller' | 'infra'
+type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
 
 export default function App() {
   const queryClient = useQueryClient()
   const [token, setToken] = useState<string | null>(() =>
-    localStorage.getItem(TOKEN_STORAGE_KEY),
+    localStorage.getItem(ACCESS_TOKEN_KEY),
   )
   const [activeTab, setActiveTab] = useState<TabKey>('catalog')
   const [cart, setCart] = useState<CartItem[]>([])
   const [showAuth, setShowAuth] = useState(false)
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
+  const [authMode, setAuthMode] = useState<AuthMode>('login')
   const [email, setEmail] = useState('seller@demo.local')
   const [password, setPassword] = useState('Password123!')
   const [displayName, setDisplayName] = useState('')
   const [role, setRole] = useState<'buyer' | 'seller'>('buyer')
+  const [resetToken, setResetToken] = useState('')
+  const [verifyToken, setVerifyToken] = useState('')
+  const [authMessage, setAuthMessage] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
+
+  useEffect(() => {
+    registerTokenListener((next) => setToken(next))
+  }, [])
+
+  // Live SSE notification stream (replaces polling)
+  useEffect(() => {
+    if (!token || typeof EventSource === 'undefined') return
+    const es = new EventSource(
+      `/api/v1/notifications/stream?token=${encodeURIComponent(token)}`,
+    )
+    es.addEventListener('notification', () => {
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+      void queryClient.invalidateQueries({ queryKey: ['my-orders'] })
+    })
+    return () => es.close()
+  }, [token, queryClient])
 
   const health = useQuery({
     queryKey: ['health'],
@@ -70,59 +95,129 @@ export default function App() {
   })
 
   const authMutation = useMutation({
-    mutationFn: () =>
-      authMode === 'login'
-        ? apiRequest<AuthResponse>('/api/v1/auth/login', {
-            method: 'POST',
-            body: JSON.stringify({ email, password }),
-          })
-        : apiRequest<AuthResponse>('/api/v1/auth/register', {
-            method: 'POST',
-            body: JSON.stringify({
-              email,
-              password,
-              display_name: displayName,
-              role,
-            }),
+    mutationFn: async () => {
+      if (authMode === 'login') {
+        const res = await apiRequest<AuthResponse>('/api/v1/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email, password }),
+        })
+        return { kind: 'auth' as const, data: res }
+      }
+      if (authMode === 'register') {
+        const res = await apiRequest<AuthResponse>('/api/v1/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            email,
+            password,
+            display_name: displayName,
+            role,
           }),
-    onSuccess: (data) => {
-      localStorage.setItem(TOKEN_STORAGE_KEY, data.access_token)
-      setToken(data.access_token)
+        })
+        return { kind: 'auth' as const, data: res }
+      }
+      if (authMode === 'forgot') {
+        const res = await apiRequest<{ message: string; dev_token?: string }>(
+          '/api/v1/auth/forgot-password',
+          {
+            method: 'POST',
+            body: JSON.stringify({ email }),
+          },
+        )
+        return { kind: 'forgot' as const, data: res }
+      }
+      const res = await apiRequest<{ message: string }>('/api/v1/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({ token: resetToken, new_password: password }),
+      })
+      return { kind: 'reset' as const, data: res }
+    },
+    onSuccess: (result) => {
       setAuthError(null)
-      setShowAuth(false)
-      void queryClient.invalidateQueries()
+      if (result.kind === 'auth') {
+        saveSessionTokens(result.data.access_token, result.data.refresh_token)
+        setToken(result.data.access_token)
+        setAuthMessage(null)
+        setShowAuth(false)
+        void queryClient.invalidateQueries()
+      } else if (result.kind === 'forgot') {
+        if (result.data.dev_token) setResetToken(result.data.dev_token)
+        setAuthMessage(`${result.data.message} (check Mailpit :8035)`)
+        setAuthMode('reset')
+      } else {
+        setAuthMessage('Password updated! You can now sign in.')
+        setAuthMode('login')
+      }
     },
     onError: (err: Error) => setAuthError(err.message),
   })
 
-  const handleAddToCart = (product: ProductSummary) => {
+  const requestVerifyMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ message: string; dev_token?: string }>('/api/v1/auth/request-verify', {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: (data) => {
+      if (data.dev_token) setVerifyToken(data.dev_token)
+      setAuthMessage(`${data.message} (check Mailpit :8035)`)
+    },
+  })
+
+  const confirmVerifyMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/auth/verify-email', {
+        method: 'POST',
+        body: JSON.stringify({ token: verifyToken }),
+      }),
+    onSuccess: () => {
+      setVerifyToken('')
+      setAuthMessage('Email verified!')
+      void queryClient.invalidateQueries({ queryKey: ['me'] })
+    },
+  })
+
+  const handleAddToCart = (product: ProductSummary, variant?: ProductVariantDto) => {
+    const key = cartLineKey(product.id, variant?.id)
+    const maxStock = variant?.stock ?? product.stock
     setCart((prev) => {
-      const existing = prev.find((e) => e.product.id === product.id)
+      const existing = prev.find((e) => cartLineKey(e.product.id, e.variant?.id) === key)
       if (existing) {
         return prev.map((e) =>
-          e.product.id === product.id
-            ? { ...e, quantity: Math.min(e.quantity + 1, product.stock) }
+          cartLineKey(e.product.id, e.variant?.id) === key
+            ? { ...e, quantity: Math.min(e.quantity + 1, maxStock) }
             : e,
         )
       }
-      return [...prev, { product, quantity: 1 }]
+      return [...prev, { product, variant, quantity: 1 }]
     })
   }
 
-  const handleUpdateQty = (productId: string, delta: number) => {
+  const handleUpdateQty = (lineKey: string, delta: number) => {
     setCart((prev) =>
       prev
-        .map((e) =>
-          e.product.id === productId
-            ? { ...e, quantity: Math.min(e.quantity + delta, e.product.stock) }
-            : e,
-        )
+        .map((e) => {
+          if (cartLineKey(e.product.id, e.variant?.id) !== lineKey) return e
+          const maxStock = e.variant?.stock ?? e.product.stock
+          return { ...e, quantity: Math.min(e.quantity + delta, maxStock) }
+        })
         .filter((e) => e.quantity > 0),
     )
   }
 
-  const handleLogout = () => {
-    localStorage.removeItem(TOKEN_STORAGE_KEY)
+  const handleLogout = async () => {
+    const rt = localStorage.getItem(REFRESH_TOKEN_KEY)
+    if (token) {
+      try {
+        await apiRequest('/api/v1/auth/logout', {
+          method: 'POST',
+          token,
+          body: JSON.stringify({ refresh_token: rt }),
+        })
+      } catch {
+        // ignore network/expiry errors on logout
+      }
+    }
+    clearSessionTokens()
     setToken(null)
     queryClient.clear()
   }
@@ -169,7 +264,7 @@ export default function App() {
             {me.data ? (
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={() => void handleLogout()}
                 className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -230,11 +325,50 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+        {me.data && me.data.email_verified === false && (
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200">
+            <div>
+              <span className="font-semibold">Email not verified:</span> verify{' '}
+              <span className="font-mono">{me.data.email}</span> via Mailpit (`:8035`).
+              {authMessage && <span className="ml-2 text-emerald-300">{authMessage}</span>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => requestVerifyMutation.mutate()}
+                className="rounded-lg bg-amber-500 px-2.5 py-1 font-semibold text-slate-950"
+              >
+                Send Verify Email
+              </button>
+              <input
+                value={verifyToken}
+                onChange={(e) => setVerifyToken(e.target.value)}
+                placeholder="Verification token"
+                className="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={!verifyToken.trim()}
+                onClick={() => confirmVerifyMutation.mutate()}
+                className="rounded-lg bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 disabled:opacity-50"
+              >
+                Confirm
+              </button>
+            </div>
+          </section>
+        )}
+
         {showAuth && !token && (
           <section className="mx-auto max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-sm font-semibold">
-                {authMode === 'login' ? 'Sign In' : 'Create Account'}
+                {authMode === 'login'
+                  ? 'Sign In'
+                  : authMode === 'register'
+                    ? 'Create Account'
+                    : authMode === 'forgot'
+                      ? 'Forgot Password'
+                      : 'Reset Password'}
               </h2>
               <div className="flex gap-1.5 text-[11px]">
                 <button
@@ -246,7 +380,7 @@ export default function App() {
                   }}
                   className="rounded bg-slate-800 px-2 py-0.5 text-sky-300"
                 >
-                  Demo Buyer
+                  Buyer
                 </button>
                 <button
                   type="button"
@@ -257,7 +391,18 @@ export default function App() {
                   }}
                   className="rounded bg-slate-800 px-2 py-0.5 text-emerald-300"
                 >
-                  Demo Seller
+                  Seller
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login')
+                    setEmail('admin@demo.local')
+                    setPassword('Password123!')
+                  }}
+                  className="rounded bg-slate-800 px-2 py-0.5 text-violet-300"
+                >
+                  Admin
                 </button>
               </div>
             </div>
@@ -287,22 +432,36 @@ export default function App() {
                   </select>
                 </>
               )}
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="Email"
-                required
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-              />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password"
-                required
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-              />
+              {authMode !== 'reset' && (
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Email"
+                  required
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+                />
+              )}
+              {authMode === 'reset' && (
+                <input
+                  value={resetToken}
+                  onChange={(e) => setResetToken(e.target.value)}
+                  placeholder="Reset token from email"
+                  required
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+                />
+              )}
+              {authMode !== 'forgot' && (
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={authMode === 'reset' ? 'New password' : 'Password'}
+                  required
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+                />
+              )}
+              {authMessage && <p className="text-xs text-emerald-300">{authMessage}</p>}
               {authError && <p className="text-xs text-rose-400">{authError}</p>}
               <button
                 type="submit"
@@ -313,19 +472,34 @@ export default function App() {
                   ? 'Please wait...'
                   : authMode === 'login'
                     ? 'Sign In'
-                    : 'Register'}
+                    : authMode === 'register'
+                      ? 'Register'
+                      : authMode === 'forgot'
+                        ? 'Send Reset Link'
+                        : 'Set New Password'}
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setAuthMode(authMode === 'login' ? 'register' : 'login')
-                }
-                className="w-full text-center text-xs text-sky-400 hover:underline"
-              >
-                {authMode === 'login'
-                  ? 'Need an account? Register'
-                  : 'Already registered? Sign In'}
-              </button>
+              <div className="flex justify-between text-xs text-sky-400">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAuthMode(authMode === 'login' ? 'register' : 'login')
+                  }
+                  className="hover:underline"
+                >
+                  {authMode === 'login'
+                    ? 'Need an account? Register'
+                    : 'Back to Sign In'}
+                </button>
+                {authMode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode('forgot')}
+                    className="hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
             </form>
           </section>
         )}

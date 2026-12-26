@@ -5,6 +5,7 @@ import { type FormEvent, useState } from 'react'
 import {
   type ProductReviewsResponse,
   type ProductSummary,
+  type ProductVariantDto,
   apiRequest,
 } from '../lib/api'
 
@@ -12,7 +13,7 @@ interface Props {
   product: ProductSummary
   token: string | null
   onClose: () => void
-  onAddToCart: (p: ProductSummary) => void
+  onAddToCart: (p: ProductSummary, variant?: ProductVariantDto) => void
 }
 
 export function ProductDetailModal({
@@ -25,6 +26,20 @@ export function ProductDetailModal({
   const [rating, setRating] = useState(5)
   const [comment, setComment] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
+  const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null)
+
+  const variants = useQuery({
+    queryKey: ['variants', product.id],
+    queryFn: () =>
+      apiRequest<ProductVariantDto[]>(`/api/v1/products/${product.id}/variants`),
+  })
+
+  const selectedVariant =
+    variants.data?.find((v) => v.id === selectedVariantId) ??
+    variants.data?.[0] ??
+    undefined
+  const displayPriceCents = selectedVariant?.price_cents ?? product.price_cents
+  const displayStock = selectedVariant?.stock ?? product.stock
 
   const reviews = useQuery({
     queryKey: ['reviews', product.id],
@@ -81,23 +96,54 @@ export function ProductDetailModal({
           {product.description || 'No description provided.'}
         </p>
 
+        {variants.data && variants.data.length > 0 && (
+          <div className="mb-4 space-y-2">
+            <p className="text-xs font-medium text-slate-400">Select Variant / SKU</p>
+            <div className="flex flex-wrap gap-2">
+              {variants.data.map((v) => {
+                const active = selectedVariant?.id === v.id
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setSelectedVariantId(v.id)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs transition ${
+                      active
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span className="font-semibold">{v.label}</span>
+                    <span className="ml-1.5 font-mono text-[11px] text-slate-400">
+                      ({(v.price_cents / 100).toLocaleString()} {product.currency} · {v.stock} left)
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="mb-6 flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-4">
           <div>
             <p className="font-mono text-xl font-bold text-emerald-400">
-              {(product.price_cents / 100).toLocaleString()} {product.currency}
+              {(displayPriceCents / 100).toLocaleString()} {product.currency}
             </p>
-            <p className="text-xs text-slate-400">Stock available: {product.stock}</p>
+            <p className="text-xs text-slate-400">
+              Stock available: {displayStock}
+              {selectedVariant ? ` · SKU ${selectedVariant.sku}` : ''}
+            </p>
           </div>
           <button
             type="button"
-            disabled={product.stock === 0}
+            disabled={displayStock === 0}
             onClick={() => {
-              onAddToCart(product)
+              onAddToCart(product, selectedVariant)
               onClose()
             }}
             className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            {product.stock === 0 ? 'Sold Out' : 'Add to Cart'}
+            {displayStock === 0 ? 'Sold Out' : 'Add to Cart'}
           </button>
         </div>
 

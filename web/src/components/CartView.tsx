@@ -5,18 +5,24 @@ import { useState } from 'react'
 import {
   type CheckoutResponse,
   type ProductSummary,
+  type ProductVariantDto,
   apiRequest,
 } from '../lib/api'
 
 export interface CartItem {
   product: ProductSummary
+  variant?: ProductVariantDto
   quantity: number
+}
+
+export function cartLineKey(productId: string, variantId?: string): string {
+  return variantId ? `${productId}:${variantId}` : productId
 }
 
 interface Props {
   token: string | null
   items: CartItem[]
-  onUpdateQty: (productId: string, delta: number) => void
+  onUpdateQty: (lineKey: string, delta: number) => void
   onClear: () => void
 }
 
@@ -24,12 +30,13 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
   const queryClient = useQueryClient()
   const [couponCode, setCouponCode] = useState('WELCOME10')
   const [useWallet, setUseWallet] = useState(false)
+  const [paymentMode, setPaymentMode] = useState<'instant' | 'intent'>('instant')
   const [simulateFailure, setSimulateFailure] = useState(false)
   const [lastCheckout, setLastCheckout] = useState<CheckoutResponse | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const subtotalCents = items.reduce(
-    (sum, e) => sum + e.product.price_cents * e.quantity,
+    (sum, e) => sum + (e.variant?.price_cents ?? e.product.price_cents) * e.quantity,
     0,
   )
   const distinctShops = new Set(items.map((e) => e.product.shop_id)).size
@@ -45,10 +52,12 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
         body: JSON.stringify({
           items: items.map((e) => ({
             product_id: e.product.id,
+            variant_id: e.variant?.id,
             quantity: e.quantity,
           })),
           coupon_code: couponCode.trim() || undefined,
           use_wallet: useWallet,
+          payment_mode: paymentMode,
           simulate_payment_failure: simulateFailure,
         }),
       })
@@ -62,6 +71,7 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
       void queryClient.invalidateQueries({ queryKey: ['seller-orders'] })
       void queryClient.invalidateQueries({ queryKey: ['notifications'] })
       void queryClient.invalidateQueries({ queryKey: ['outbox'] })
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] })
     },
     onError: (err: Error) => {
       setErrorMsg(err.message)
@@ -75,15 +85,19 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
           <div className="rounded-xl border border-emerald-700 bg-emerald-950/50 p-4 text-sm text-emerald-200">
             <div className="mb-1 flex items-center gap-2 font-semibold">
               <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-              Checkout Paid &amp; Split Across {lastCheckout.orders.length} Shop Order(s)
+              {lastCheckout.payment_status === 'pending'
+                ? `Payment Intent Created (${lastCheckout.payment_intent_id?.slice(0, 8)})`
+                : `Checkout Paid & Split Across ${lastCheckout.orders.length} Shop Order(s)`}
             </div>
             <p className="text-xs text-emerald-300/90">
-              Total paid: {(lastCheckout.total_cents / 100).toLocaleString()}{' '}
+              Total: {(lastCheckout.total_cents / 100).toLocaleString()}{' '}
               {lastCheckout.currency}
               {lastCheckout.discount_cents > 0
                 ? ` (Saved ${(lastCheckout.discount_cents / 100).toLocaleString()} with ${lastCheckout.coupon_code})`
                 : ''}
-              · Kafka Outbox event enqueued!
+              {lastCheckout.payment_status === 'pending'
+                ? ' · Awaiting signed webhook confirmation (/api/v1/webhooks/payments).'
+                : ' · Kafka Outbox event enqueued!'}
             </p>
           </div>
         )}
@@ -94,37 +108,49 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
             Your cart is empty. Add products from the Catalog tab.
           </div>
         ) : (
-          items.map(({ product, quantity }) => (
-            <div
-              key={product.id}
-              className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4"
-            >
-              <div>
-                <p className="font-medium text-slate-100">{product.title}</p>
-                <p className="text-xs text-slate-400">
-                  {(product.price_cents / 100).toLocaleString()} {product.currency} each ·
-                  Stock {product.stock}
-                </p>
+          items.map(({ product, variant, quantity }) => {
+            const key = cartLineKey(product.id, variant?.id)
+            const unitPrice = variant?.price_cents ?? product.price_cents
+            const availStock = variant?.stock ?? product.stock
+            return (
+              <div
+                key={key}
+                className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-medium text-slate-100">{product.title}</p>
+                    {variant && (
+                      <span className="rounded bg-violet-500/20 px-2 py-0.5 text-[11px] font-medium text-violet-300">
+                        {variant.label} ({variant.sku})
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    {(unitPrice / 100).toLocaleString()} {product.currency} each ·
+                    Stock {availStock}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateQty(key, -1)}
+                    className="rounded-lg border border-slate-700 p-1.5 hover:bg-slate-800"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-6 text-center text-sm font-semibold">{quantity}</span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateQty(key, 1)}
+                    className="rounded-lg border border-slate-700 p-1.5 hover:bg-slate-800"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onUpdateQty(product.id, -1)}
-                  className="rounded-lg border border-slate-700 p-1.5 hover:bg-slate-800"
-                >
-                  <Minus className="h-3.5 w-3.5" />
-                </button>
-                <span className="w-6 text-center text-sm font-semibold">{quantity}</span>
-                <button
-                  type="button"
-                  onClick={() => onUpdateQty(product.id, 1)}
-                  className="rounded-lg border border-slate-700 p-1.5 hover:bg-slate-800"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          ))
+            )
+          })
         )}
       </div>
 
@@ -156,6 +182,18 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
           />
         </div>
 
+        <div className="space-y-1.5">
+          <label className="text-xs text-slate-400">Payment Mode</label>
+          <select
+            value={paymentMode}
+            onChange={(e) => setPaymentMode(e.target.value as 'instant' | 'intent')}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+          >
+            <option value="instant">Instant Capture (Demo)</option>
+            <option value="intent">Async Payment Intent + Signed Webhook</option>
+          </select>
+        </div>
+
         <label className="flex items-center gap-2 text-xs text-slate-300">
           <input
             type="checkbox"
@@ -184,7 +222,9 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
         >
           {checkoutMutation.isPending
             ? 'Processing Transaction...'
-            : 'Pay & Split Per-Shop Orders'}
+            : paymentMode === 'intent'
+              ? 'Create Payment Intent'
+              : 'Pay & Split Per-Shop Orders'}
         </button>
       </div>
     </div>

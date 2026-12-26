@@ -36,13 +36,25 @@ export interface UserDto {
   email: string
   display_name: string
   role: 'buyer' | 'seller' | 'admin'
+  email_verified?: boolean
   created_at: string
 }
 
 export interface AuthResponse {
   access_token: string
+  refresh_token: string
   token_type: string
   user: UserDto
+}
+
+export interface ProductVariantDto {
+  id: string
+  product_id: string
+  sku: string
+  label: string
+  price_cents: number
+  stock: number
+  created_at: string
 }
 
 export interface AddressDto {
@@ -102,6 +114,7 @@ export interface ProductListResponse {
   page_size: number
   total: number
   cached: boolean
+  next_cursor?: string | null
 }
 
 export interface ReviewDto {
@@ -152,6 +165,8 @@ export interface CheckoutResponse {
   currency: string
   coupon_code: string | null
   payment_status: string
+  payment_intent_id?: string | null
+  payment_client_secret?: string | null
   orders: OrderDto[]
 }
 
@@ -195,11 +210,64 @@ interface ErrorEnvelope {
   error?: { code?: string; message?: string }
 }
 
+export const ACCESS_TOKEN_KEY = 'marketplace_console_token'
+export const REFRESH_TOKEN_KEY = 'marketplace_console_refresh_token'
+
+let refreshPromise: Promise<string | null> | null = null
+let onTokenRefreshed: ((token: string | null) => void) | null = null
+
+export function registerTokenListener(cb: (token: string | null) => void) {
+  onTokenRefreshed = cb
+}
+
+export function saveSessionTokens(accessToken: string, refreshToken?: string) {
+  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
+  if (refreshToken) {
+    localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+  }
+}
+
+export function clearSessionTokens() {
+  localStorage.removeItem(ACCESS_TOKEN_KEY)
+  localStorage.removeItem(REFRESH_TOKEN_KEY)
+}
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
+  if (!refreshToken) return null
+
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch('/api/v1/auth/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        })
+        if (!res.ok) {
+          clearSessionTokens()
+          onTokenRefreshed?.(null)
+          return null
+        }
+        const data = (await res.json()) as AuthResponse
+        saveSessionTokens(data.access_token, data.refresh_token)
+        onTokenRefreshed?.(data.access_token)
+        return data.access_token
+      } catch {
+        return null
+      } finally {
+        refreshPromise = null
+      }
+    })()
+  }
+  return refreshPromise
+}
+
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit & { token?: string | null } = {},
+  options: RequestInit & { token?: string | null; _retried?: boolean } = {},
 ): Promise<T> {
-  const { token, headers, ...rest } = options
+  const { token, headers, _retried, ...rest } = options
   const res = await fetch(path, {
     ...rest,
     headers: {
@@ -208,6 +276,23 @@ export async function apiRequest<T>(
       ...(headers ?? {}),
     },
   })
+
+  if (
+    res.status === 401 &&
+    token &&
+    !_retried &&
+    !path.startsWith('/api/v1/auth/refresh') &&
+    !path.startsWith('/api/v1/auth/login')
+  ) {
+    const newToken = await tryRefreshAccessToken()
+    if (newToken) {
+      return apiRequest<T>(path, {
+        ...options,
+        token: newToken,
+        _retried: true,
+      })
+    }
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`
