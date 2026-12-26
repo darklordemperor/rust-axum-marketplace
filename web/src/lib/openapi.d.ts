@@ -484,6 +484,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dev/payments/{id}/simulate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["simulate_payment_intent_dev"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/flash-sales": {
         parameters: {
             query?: never;
@@ -772,6 +788,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/seller/analytics/breakdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["seller_analytics_breakdown"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/seller/orders": {
         parameters: {
             query?: never;
@@ -882,6 +914,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["resolve_return_request"];
+        trace?: never;
+    };
+    "/api/v1/seller/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_seller_reviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/seller/reviews/{id}/reply": {
@@ -1389,6 +1437,13 @@ export interface components {
                 [key: string]: number;
             };
         };
+        DailyRevenuePoint: {
+            day: string;
+            /** Format: int64 */
+            orders: number;
+            /** Format: int64 */
+            revenue_cents: number;
+        };
         ErrorDetail: {
             code: string;
             message: string;
@@ -1589,6 +1644,7 @@ export interface components {
         ProductReviewsResponse: {
             /** Format: double */
             average_rating: number;
+            can_review: boolean;
             items: components["schemas"]["ReviewDto"][];
             /** Format: uuid */
             product_id: string;
@@ -1681,6 +1737,10 @@ export interface components {
             seller_replied_at?: string | null;
             seller_reply?: string | null;
             verified_purchase: boolean;
+        };
+        SellerAnalyticsBreakdownDto: {
+            daily_revenue: components["schemas"]["DailyRevenuePoint"][];
+            top_products: components["schemas"]["TopProductStat"][];
         };
         SellerAnalyticsDto: {
             /** Format: int64 */
@@ -1785,6 +1845,10 @@ export interface components {
             shipping_profile: components["schemas"]["ShippingProfileDto"];
             shop: components["schemas"]["ShopDto"];
         };
+        SimulatePaymentRequest: {
+            /** @description `"succeeded"` or `"failed"`. */
+            outcome: string;
+        };
         StockMovementDto: {
             /** Format: date-time */
             created_at: string;
@@ -1800,6 +1864,15 @@ export interface components {
             reference_id?: string | null;
             /** Format: uuid */
             variant_id?: string | null;
+        };
+        TopProductStat: {
+            /** Format: uuid */
+            product_id: string;
+            /** Format: int64 */
+            revenue_cents: number;
+            title: string;
+            /** Format: int64 */
+            units_sold: number;
         };
         TwoFaSetupResponse: {
             current_dev_code: string;
@@ -2646,6 +2719,33 @@ export interface operations {
             };
         };
     };
+    simulate_payment_intent_dev: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Payment Intent ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SimulatePaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Dev simulator triggers signed payment webhook */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaymentWebhookResponse"];
+                };
+            };
+        };
+    };
     list_flash_sales: {
         parameters: {
             query?: never;
@@ -3261,6 +3361,26 @@ export interface operations {
             };
         };
     };
+    seller_analytics_breakdown: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 7-day revenue trend and top 5 selling products */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SellerAnalyticsBreakdownDto"];
+                };
+            };
+        };
+    };
     list_seller_orders: {
         parameters: {
             query?: {
@@ -3420,6 +3540,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReturnRequestDto"];
+                };
+            };
+        };
+    };
+    list_seller_reviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Customer reviews across seller shops */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewDto"][];
                 };
             };
         };

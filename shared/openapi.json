@@ -883,6 +883,48 @@
         }
       }
     },
+    "/api/v1/dev/payments/{id}/simulate": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "simulate_payment_intent_dev",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Payment Intent ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimulatePaymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Dev simulator triggers signed payment webhook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentWebhookResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/flash-sales": {
       "get": {
         "tags": [
@@ -1848,6 +1890,26 @@
         }
       }
     },
+    "/api/v1/seller/analytics/breakdown": {
+      "get": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "seller_analytics_breakdown",
+        "responses": {
+          "200": {
+            "description": "7-day revenue trend and top 5 selling products",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerAnalyticsBreakdownDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/seller/orders": {
       "get": {
         "tags": [
@@ -2074,6 +2136,29 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReturnRequestDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/reviews": {
+      "get": {
+        "tags": [
+          "Reviews"
+        ],
+        "operationId": "list_seller_reviews",
+        "responses": {
+          "200": {
+            "description": "Customer reviews across seller shops",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewDto"
+                  }
                 }
               }
             }
@@ -3335,6 +3420,27 @@
           }
         }
       },
+      "DailyRevenuePoint": {
+        "type": "object",
+        "required": [
+          "day",
+          "orders",
+          "revenue_cents"
+        ],
+        "properties": {
+          "day": {
+            "type": "string"
+          },
+          "orders": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revenue_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ErrorDetail": {
         "type": "object",
         "required": [
@@ -3972,12 +4078,16 @@
           "product_id",
           "average_rating",
           "review_count",
+          "can_review",
           "items"
         ],
         "properties": {
           "average_rating": {
             "type": "number",
             "format": "double"
+          },
+          "can_review": {
+            "type": "boolean"
           },
           "items": {
             "type": "array",
@@ -4276,6 +4386,27 @@
           },
           "verified_purchase": {
             "type": "boolean"
+          }
+        }
+      },
+      "SellerAnalyticsBreakdownDto": {
+        "type": "object",
+        "required": [
+          "daily_revenue",
+          "top_products"
+        ],
+        "properties": {
+          "daily_revenue": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DailyRevenuePoint"
+            }
+          },
+          "top_products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopProductStat"
+            }
           }
         }
       },
@@ -4588,6 +4719,18 @@
           }
         }
       },
+      "SimulatePaymentRequest": {
+        "type": "object",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "`\"succeeded\"` or `\"failed\"`."
+          }
+        }
+      },
       "StockMovementDto": {
         "type": "object",
         "required": [
@@ -4634,6 +4777,32 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "TopProductStat": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "title",
+          "units_sold",
+          "revenue_cents"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revenue_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "units_sold": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
