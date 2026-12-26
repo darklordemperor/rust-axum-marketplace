@@ -23,6 +23,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/shops/{id}/shipping", put(update_shipping_profile))
         .route("/api/v1/seller/analytics", get(seller_analytics))
+        .route(
+            "/api/v1/seller/analytics/breakdown",
+            get(seller_analytics_breakdown),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -79,6 +83,27 @@ pub struct SellerAnalyticsDto {
     pub gross_revenue_cents: i64,
     pub pending_fulfillment_orders: i64,
     pub open_return_requests: i64,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DailyRevenuePoint {
+    pub day: String,
+    pub orders: i64,
+    pub revenue_cents: i64,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TopProductStat {
+    pub product_id: Uuid,
+    pub title: String,
+    pub units_sold: i64,
+    pub revenue_cents: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SellerAnalyticsBreakdownDto {
+    pub daily_revenue: Vec<DailyRevenuePoint>,
+    pub top_products: Vec<TopProductStat>,
 }
 
 #[utoipa::path(
@@ -454,5 +479,67 @@ pub async fn seller_analytics(
         gross_revenue_cents,
         pending_fulfillment_orders,
         open_return_requests,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/analytics/breakdown",
+    tag = "Shops",
+    responses((status = 200, description = "7-day revenue trend and top 5 selling products", body = SellerAnalyticsBreakdownDto))
+)]
+pub async fn seller_analytics_breakdown(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SellerAnalyticsBreakdownDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let daily_revenue = sqlx::query_as::<_, DailyRevenuePoint>(
+        r#"
+        SELECT
+            TO_CHAR(d.day, 'MM-DD') AS day,
+            COALESCE(COUNT(o.id), 0)::BIGINT AS orders,
+            COALESCE(SUM(CASE WHEN o.status NOT IN ('cancelled', 'refunded') THEN o.subtotal_cents ELSE 0 END), 0)::BIGINT AS revenue_cents
+        FROM generate_series(CURRENT_DATE - INTERVAL '6 days', CURRENT_DATE, INTERVAL '1 day') AS d(day)
+        LEFT JOIN orders o ON DATE(o.created_at) = DATE(d.day)
+            AND EXISTS (SELECT 1 FROM shops s WHERE s.id = o.shop_id AND (s.owner_id = $1 OR $2 = 'admin'))
+        GROUP BY d.day
+        ORDER BY d.day ASC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    let top_products = sqlx::query_as::<_, TopProductStat>(
+        r#"
+        SELECT
+            oi.product_id,
+            MAX(oi.product_title_snapshot) AS title,
+            SUM(oi.quantity)::BIGINT AS units_sold,
+            SUM(oi.unit_price_cents * oi.quantity)::BIGINT AS revenue_cents
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status NOT IN ('cancelled', 'refunded')
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY oi.product_id
+        ORDER BY revenue_cents DESC
+        LIMIT 5
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(SellerAnalyticsBreakdownDto {
+        daily_revenue,
+        top_products,
     }))
 }

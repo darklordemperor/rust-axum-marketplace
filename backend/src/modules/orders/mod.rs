@@ -28,6 +28,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/checkouts", post(create_checkout))
         .route("/api/v1/webhooks/payments", post(handle_payment_webhook))
         .route(
+            "/api/v1/dev/payments/{id}/simulate",
+            post(simulate_payment_intent_dev),
+        )
+        .route(
             "/api/v1/admin/payments/expire-stale",
             post(expire_stale_payment_intents),
         )
@@ -212,6 +216,12 @@ pub struct PaymentWebhookResponse {
     pub checkout_id: Uuid,
     pub status: String,
     pub already_processed: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SimulatePaymentRequest {
+    /// `"succeeded"` or `"failed"`.
+    pub outcome: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1117,6 +1127,68 @@ pub async fn handle_payment_webhook(
         status: new_status.to_string(),
         already_processed: false,
     }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/dev/payments/{id}/simulate",
+    tag = "Orders",
+    params(("id" = Uuid, Path, description = "Payment Intent ID")),
+    request_body = SimulatePaymentRequest,
+    responses((status = 200, description = "Dev simulator triggers signed payment webhook", body = PaymentWebhookResponse))
+)]
+pub async fn simulate_payment_intent_dev(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(payment_intent_id): Path<Uuid>,
+    Json(payload): Json<SimulatePaymentRequest>,
+) -> Result<Json<PaymentWebhookResponse>, AppError> {
+    let event_type = match payload.outcome.trim().to_lowercase().as_str() {
+        "succeeded" | "success" | "paid" => "payment_intent.succeeded",
+        "failed" | "fail" => "payment_intent.failed",
+        _ => {
+            return Err(AppError::BadRequest(
+                "outcome must be 'succeeded' or 'failed'".to_string(),
+            ));
+        }
+    };
+
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT buyer_id FROM payment_intents WHERE id = $1")
+            .bind(payment_intent_id)
+            .fetch_optional(pool)
+            .await?;
+    let buyer_id =
+        owner.ok_or_else(|| AppError::NotFound("payment intent not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "cannot simulate payment for another user".to_string(),
+        ));
+    }
+
+    let raw_body = serde_json::json!({
+        "event_type": event_type,
+        "payment_intent_id": payment_intent_id,
+        "external_ref": format!("dev_sim_{}", Uuid::now_v7().simple())
+    })
+    .to_string();
+    let sig = compute_hmac_sha256_hex(
+        state.config.payment_webhook_secret.as_bytes(),
+        raw_body.as_bytes(),
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-payment-signature",
+        HeaderValue::from_str(&format!("sha256={sig}"))
+            .map_err(|e| AppError::Internal(e.to_string()))?,
+    );
+
+    handle_payment_webhook(State(state), headers, Bytes::from(raw_body)).await
 }
 
 pub async fn expire_stale_intents_once(

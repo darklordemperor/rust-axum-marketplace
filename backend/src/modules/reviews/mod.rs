@@ -22,6 +22,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/reviews",
             get(list_product_reviews).post(upsert_product_review),
         )
+        .route("/api/v1/seller/reviews", get(list_seller_reviews))
         .route("/api/v1/seller/reviews/{id}/reply", post(reply_to_review))
 }
 
@@ -306,4 +307,41 @@ pub async fn reply_to_review(
     .await?;
 
     Ok(Json(review))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/reviews",
+    tag = "Reviews",
+    responses((status = 200, description = "Customer reviews across seller shops", body = [ReviewDto]))
+)]
+pub async fn list_seller_reviews(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ReviewDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let items = sqlx::query_as::<_, ReviewDto>(
+        r#"
+        SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
+        FROM reviews r
+        JOIN users u ON u.id = r.buyer_id
+        JOIN products p ON p.id = r.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY r.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(items))
 }
