@@ -1,0 +1,71 @@
+# Task & Phase Execution Log — Rust Axum Modular Monolith Marketplace
+
+Repository: `C:\projects\rust-axum-marketplace`  
+Date: `2026-12-26`  
+Stack: **Rust (Axum 0.8 + Tokio + SQLx)** · **PostgreSQL 18** · **Redis 7** · **Apache Kafka 3.9.2 (KRaft)** · **SeaweedFS S3** · **Mailpit SMTP** · **React + Vite (Tailwind v4)** · **React Native (Expo SDK 58)**
+
+---
+
+## Foundation & Phases 1–4
+
+### Phase 0 — Toolchain & Monorepo Bootstrap
+- Installed Rust `1.101.0` (`stable-x86_64-pc-windows-gnu`) via `rustup` and WinLibs MinGW-w64 (`gcc`/`dlltool`) via `winget`.
+- Created monorepo root (`README.md`, `.gitignore`, `.env.example`, `compose.yaml`) with non-conflicting local ports (`8090` API, `5173` Web, `5450` Postgres, `6395` Redis, `9096` Kafka, `8340` SeaweedFS S3, `8035`/`1035` Mailpit).
+- Configured `[profile.dev] debug = "line-tables-only"` in `backend/Cargo.toml` for fast, low-memory Windows dev builds.
+
+### Phase 1 — Auth, Seller Shops, Product CRUD & Seed Data
+- Created PostgreSQL 18 schema migration `20261226000001_init_schema.sql` (`users`, `shops`, `categories`, `products`, `checkouts`, `orders`, `order_items`).
+- Implemented Argon2id password hashing + JWT Bearer auth (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me`).
+- Implemented Seller Shops (`GET /api/v1/shops`, `GET /api/v1/shops/mine`, `POST /api/v1/shops`) and owner-scoped Product CRUD (`GET/POST/PATCH/DELETE /api/v1/products`).
+- Built idempotent demo seeder (`backend/src/bin/seed.rs`) creating `buyer@demo.local`, `seller@demo.local`, `admin@demo.local` (`Password123!`), 2 shops, 3 categories, and 5 products.
+
+### Phase 2 — Cart, Transactional Multi-Vendor Checkout & Split Per-Shop Orders
+- Implemented `POST /api/v1/checkouts` using a single PostgreSQL transaction with deterministic `ORDER BY id FOR UPDATE` stock locking, `Idempotency-Key` replay safety, optional `simulate_payment_failure` rollback, atomic stock deduction, and automatic per-shop order splitting with immutable `order_items` snapshots.
+- Added `GET /api/v1/orders`, `GET /api/v1/seller/orders`, and `PATCH /api/v1/seller/orders/{id}/status` (`paid → processing → shipped → delivered` or `cancelled` with atomic stock restoration).
+- Wired Mobile Cart tab (`zustand` cart store) and Web Seller Orders fulfillment queue.
+
+### Phase 3 — Product Reviews & Multi-Vendor Coupons
+- Added migration `20261226000002_reviews_and_coupons.sql` (`reviews`, `coupons`, checkout discount fields).
+- Implemented `GET/POST /api/v1/products/{id}/reviews` (upsert + average rating) and `GET/POST /api/v1/coupons` (platform-wide & shop-scoped) with transactional `FOR UPDATE` redemption inside checkout.
+- Seeded `WELCOME10` (10% sitewide), `TECH15` (15% Bangkok Tech Hub), and an initial review.
+
+### Phase 4 — Hardening, Observability, Dockerfiles & CI
+- Added `x-request-id` middleware, 5 MB body limit, `/metrics` runtime counters, graceful `Ctrl+C` shutdown, multi-stage non-root `backend/Dockerfile`, `web/Dockerfile`, and `.github/workflows/ci.yml`.
+
+---
+
+## Modular Monolith + Full Infra + 10 Frontend Features
+
+### Architecture Refactor (`backend/src/`)
+- Refactored flat routes into a strict **Modular Monolith** with `infra/` (`redis`, `kafka`, `outbox`, `mailer`, `storage`) and 8 domain modules (`auth`, `shops`, `catalog`, `orders`, `reviews`, `coupons`, `notifications`, `system`).
+- Added migration `20261226000003_modular_monolith_features.sql` (`outbox_events`, `notifications`, `wishlists`, `addresses`, `return_requests`, `products.image_url`).
+- Brought up all 5 Docker services (`postgres:18-alpine`, `redis:7-alpine`, `apache/kafka:3.9.2` KRaft, `seaweedfs`, `mailpit`).
+
+### 10 Detailed Frontend Features (`web/src/components/` & `mobile/`)
+1. **Authentication & Role Switcher** — Login, Register (Buyer/Seller), JWT persistence, 1-click Demo Buyer/Seller presets.
+2. **Advanced Catalog & Multi-Filter Search** — Keyword search, category & shop filters, price sorting, Redis cache badge.
+3. **Product Detail Modal & Star Reviews** — Full detail view, S3 image preview, average rating, 1–5★ review submission.
+4. **Wishlist / Saved Favorites** — Heart toggle on product cards + dedicated Wishlist tab with *Move to Cart*.
+5. **Multi-Shop Cart & Promo Coupon Preview** — Quantity controls, distinct-shop counter, promo code input, simulated payment failure toggle.
+6. **Transactional Checkout & Split Order Tracking** — Idempotent checkout + per-shop order status cards.
+7. **Buyer Shipping Address Book** — List, add, default-mark, and delete shipping addresses.
+8. **Order Return & Refund Workflow** — Buyer return submission + Seller approve/reject with atomic stock restoration & `refunded` status.
+9. **Seller & Admin Operations Console + Analytics KPIs** — 6 live KPI cards (`/api/v1/seller/analytics`), Shop CRUD, Product CRUD + SeaweedFS S3 image upload, Order Fulfillment, Return Approvals, and Coupon creator.
+10. **Notification Inbox & Live Infrastructure Monitor** — In-app notification inbox, Mailpit link (`:8035`), live health badges (Postgres/Redis/Kafka/S3), runtime metrics, and Outbox → Kafka event stream.
+
+---
+
+## Enterprise 10-Task Expansion (Small → Big)
+
+| # | Task | Key Files | Verification |
+|---:|---|---|---|
+| 1 | Git repo initialization | `.git` (`main`) | `git init -b main` |
+| 2 | PostgreSQL Full-Text Search (`tsvector` + GIN) & Price-Range Filters | `migrations/20261226000004_enterprise_features.sql`, `modules/catalog/mod.rs`, `web/src/components/CatalogView.tsx` | Live `FTS_PRICE_MATCHES: 1` |
+| 3 | Redis Sliding-Window Rate Limiting | `infra/ratelimit.rs`, `infra/redis.rs`, `lib.rs` | Protected `/auth/*` & `/checkouts` (`429` + `Retry-After`) |
+| 4 | Refresh-Token Rotation & Redis Logout Revocation | `auth.rs`, `modules/auth/mod.rs` (`POST /refresh`, `POST /logout`) | Live `REFRESH_AND_REDIS_REVOKE_401: True` |
+| 5 | Product Variants & Append-Only Stock Ledger | `modules/catalog/mod.rs`, `modules/orders/mod.rs`, `bin/seed.rs` | Live `VARIANTS_COUNT: 2`, `STOCK_LEDGER_ENTRIES: 1` |
+| 6 | Dedicated Kafka Consumer + `processed_events` Dedup + DLQ | `infra/kafka.rs`, `infra/outbox.rs`, `infra/kafka_consumer.rs` | Live `KAFKA_CONSUMER_PROCESSED: 1` |
+| 7 | Buyer–Seller Live Order Chat (WebSockets + REST) | `modules/chat/mod.rs`, `state.rs` (`ChatHub`), `OrdersAddressesView.tsx`, `mobile/app/(tabs)/two.tsx` | Live `ORDER_CHAT_MESSAGES: 1` |
+| 8 | End-to-End OpenAPI TypeScript Codegen | `scripts/generate-api-types.ps1`, `shared/openapi.json`, `web/src/lib/openapi.d.ts`, `mobile/src/lib/openapi.d.ts` | Generated via `openapi-typescript 7.13.0` |
+| 9 | Mobile Feature Parity | `mobile/app/product/[id].tsx`, `mobile/app/(tabs)/index.tsx`, `mobile/app/(tabs)/two.tsx`, `mobile/src/lib/api.ts` | `npx tsc --noEmit` (0 errors) |
+| 10 | Concurrency Test, k6 Load Script, Prometheus & Compose App/Monitoring Profiles | `backend/tests/concurrency_checkout.rs`, `k6/marketplace-load.js`, `docker/prometheus/prometheus.yml`, `compose.yaml` | 5-way race test passed (`1` created, `4` conflict, `0` stock); `PROMETHEUS_OK: True`; `COMPOSE_PROFILES: OK`; `cargo clippy -- -D warnings` (0 warnings) |
