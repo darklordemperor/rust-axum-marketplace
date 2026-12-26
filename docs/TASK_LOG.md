@@ -154,3 +154,20 @@ Stack: **Rust (Axum 0.8 + Tokio + SQLx)** · **PostgreSQL 18** · **Redis 7** ·
 | 8 | Debounced Search Autocomplete & Recent Searches | `web/src/components/CatalogView.tsx` | 250ms debounced suggestions dropdown + persisted 5 recent search chips |
 | 9 | 7-Day Revenue Trend Chart & Top 5 Products | `backend/src/modules/shops/mod.rs`, `web/src/components/SellerConsoleView.tsx` | `GET /api/v1/seller/analytics/breakdown` + interactive bar chart & top products list |
 | 10 | 1-Click Dev Payment Intent Simulator | `backend/src/modules/orders/mod.rs`, `web/src/components/CartView.tsx` | `POST /api/v1/dev/payments/{id}/simulate` triggers HMAC-signed webhook succeeded/failed from Cart UI |
+
+---
+
+## Commerce Polish, Customer Engagement & Resilience (Batch 7, Small → Big)
+
+| # | Task | Key Files | Verification |
+|---:|---|---|---|
+| 1 | In-Stock Filter & Clear All Filters | `backend/src/modules/catalog/mod.rs`, `web/src/components/CatalogView.tsx` | `in_stock=true` query + active filter count badge & 1-click Clear |
+| 2 | Recently Viewed Products Shelf | `web/src/components/CatalogView.tsx` | Persisted 6 recently viewed items horizontal shelf with currency conversion |
+| 3 | Product Compare Drawer (up to 3 items) | `web/src/components/CatalogView.tsx` | Side-by-side price/stock/description compare drawer |
+| 4 | Seller Shipping Profile Editor UI | `web/src/components/SellerConsoleView.tsx` | Standard/Express/Free threshold form wired to `PUT /api/v1/shops/{id}/shipping` |
+| 5 | Buyer Self-Cancel & Order Status Stepper | `backend/src/modules/orders/mod.rs`, `web/src/components/OrdersAddressesView.tsx` | `POST /api/v1/orders/{id}/cancel` restores stock + visual status stepper |
+| 6 | Product Q&A (Ask & Merchant Answer) | `backend/migrations/20261227000009_batch7_engagement_and_admin.sql`, `backend/src/modules/catalog/mod.rs`, `web/src/components/ProductDetailModal.tsx` | Verified in `batch7_integration` |
+| 7 | Fixed-Amount & Auto-Apply Coupon UI | `web/src/components/SellerConsoleView.tsx` | Toggle `% Off` / `THB Off` + `Auto-apply` option |
+| 8 | Back-in-Stock Waitlist Alerts | `backend/src/modules/catalog/mod.rs`, `web/src/components/ProductDetailModal.tsx` | `POST /api/v1/products/{id}/notify-stock` + `Notify Me When Available` button |
+| 9 | Admin 500-User Directory & Role Management | `backend/src/modules/commerce/mod.rs`, `web/src/components/CommerceHubView.tsx` | Paginated `GET /api/v1/admin/users` + `PATCH /api/v1/admin/users/{id}/role` with audit log |
+| 10 | DB Backup/Restore Scripts & Degraded-Mode Tests | `scripts/db-backup.ps1`, `scripts/db-restore.ps1`, `backend/tests/batch7_integration.rs` | Verified `/health`, `/products`, `/checkouts` succeed with `redis: None, kafka: None` |
