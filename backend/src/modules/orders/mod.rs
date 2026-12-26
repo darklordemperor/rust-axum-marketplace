@@ -1172,6 +1172,11 @@ pub async fn simulate_payment_intent_dev(
     Path(payment_intent_id): Path<Uuid>,
     Json(payload): Json<SimulatePaymentRequest>,
 ) -> Result<Json<PaymentWebhookResponse>, AppError> {
+    if state.config.is_production() {
+        return Err(AppError::Forbidden(
+            "dev payment simulator is disabled in production".to_string(),
+        ));
+    }
     let event_type = match payload.outcome.trim().to_lowercase().as_str() {
         "succeeded" | "success" | "paid" => "payment_intent.succeeded",
         "failed" | "fail" => "payment_intent.failed",
@@ -1314,11 +1319,22 @@ pub async fn expire_stale_intents_once(
     Ok(expired_count)
 }
 
-pub fn spawn_payment_reaper(state: AppState) {
+pub fn spawn_payment_reaper(
+    state: AppState,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        tracing::info!("payment reaper stopping cleanly");
+                        break;
+                    }
+                }
+                _ = interval.tick() => {}
+            }
             let Some(pool) = &state.db else {
                 continue;
             };
@@ -1332,7 +1348,7 @@ pub fn spawn_payment_reaper(state: AppState) {
                 }
             }
         }
-    });
+    })
 }
 
 #[utoipa::path(

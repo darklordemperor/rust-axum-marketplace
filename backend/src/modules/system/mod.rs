@@ -18,6 +18,8 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health_check))
+        .route("/health/live", get(liveness_probe))
+        .route("/health/ready", get(readiness_probe))
         .route("/metrics", get(runtime_metrics))
         .route("/metrics/prometheus", get(prometheus_metrics))
         .route("/api/v1/currency/rates", get(get_currency_rates))
@@ -50,13 +52,84 @@ pub struct MetricsResponse {
     pub uptime_seconds: u64,
     pub total_requests: u64,
     pub outbox_published: u64,
+    pub outbox_retries: u64,
+    pub outbox_dead_letter: u64,
     pub kafka_consumed: u64,
     pub cache_hits: u64,
     pub cache_misses: u64,
+    pub cache_coalesced: u64,
+    pub load_shed_total: u64,
+    pub timeouts_total: u64,
+    pub slow_queries_total: u64,
     pub outbox_pending: i64,
     pub db_connected: bool,
+    pub db_pool_size: u32,
+    pub db_pool_idle: usize,
     pub redis_connected: bool,
     pub kafka_connected: bool,
+    pub kafka_circuit: &'static str,
+    pub storage_circuit: &'static str,
+    pub mailer_circuit: &'static str,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ProbeResponse {
+    pub status: &'static str,
+    pub database: &'static str,
+    pub draining: bool,
+    pub pool_size: u32,
+    pub pool_idle: usize,
+}
+
+pub async fn liveness_probe() -> (StatusCode, Json<ProbeResponse>) {
+    (
+        StatusCode::OK,
+        Json(ProbeResponse {
+            status: "alive",
+            database: "n/a",
+            draining: false,
+            pool_size: 0,
+            pool_idle: 0,
+        }),
+    )
+}
+
+pub async fn readiness_probe(State(state): State<AppState>) -> (StatusCode, Json<ProbeResponse>) {
+    let draining = state.metrics.is_draining();
+    let (pool_size, pool_idle, db_up) = match &state.db {
+        Some(pool) => {
+            let ok = sqlx::query_scalar::<_, i32>("SELECT 1")
+                .fetch_one(pool)
+                .await
+                .is_ok();
+            (pool.size(), pool.num_idle(), ok)
+        }
+        None => (0, 0, false),
+    };
+
+    if draining || !db_up {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ProbeResponse {
+                status: if draining { "draining" } else { "not_ready" },
+                database: if db_up { "up" } else { "down" },
+                draining,
+                pool_size,
+                pool_idle,
+            }),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(ProbeResponse {
+            status: "ready",
+            database: "up",
+            draining: false,
+            pool_size,
+            pool_idle,
+        }),
+    )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -150,24 +223,53 @@ pub async fn runtime_metrics(State(state): State<AppState>) -> Json<MetricsRespo
         None => 0,
     };
 
+    let (db_pool_size, db_pool_idle) = match &state.db {
+        Some(pool) => (pool.size(), pool.num_idle()),
+        None => (0, 0),
+    };
+    let ord = std::sync::atomic::Ordering::Relaxed;
+
     Json(MetricsResponse {
         service: "marketplace-api",
         uptime_seconds,
         total_requests,
         outbox_published,
+        outbox_retries: state.metrics.outbox_retries.load(ord),
+        outbox_dead_letter: state.metrics.outbox_dead_letter.load(ord),
         kafka_consumed,
         cache_hits,
         cache_misses,
+        cache_coalesced: state.metrics.cache_coalesced.load(ord),
+        load_shed_total: state.metrics.load_shed_total.load(ord),
+        timeouts_total: state.metrics.timeouts_total.load(ord),
+        slow_queries_total: state.metrics.slow_queries_total.load(ord),
         outbox_pending,
         db_connected: state.db.is_some(),
+        db_pool_size,
+        db_pool_idle,
         redis_connected: state.redis.is_some(),
         kafka_connected: state.kafka.is_some(),
+        kafka_circuit: state.metrics.kafka_cb.state_label(),
+        storage_circuit: state.metrics.storage_cb.state_label(),
+        mailer_circuit: state.metrics.mailer_cb.state_label(),
     })
 }
 
 pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoResponse {
     let (uptime, requests, outbox_pub, kafka_cons, hits, misses) = state.metrics.snapshot();
     let (s2xx, s4xx, s5xx, buckets, latency_sum, latency_count) = state.metrics.http_snapshot();
+    let ord = std::sync::atomic::Ordering::Relaxed;
+    let outbox_retries = state.metrics.outbox_retries.load(ord);
+    let outbox_dlq = state.metrics.outbox_dead_letter.load(ord);
+    let cache_coalesced = state.metrics.cache_coalesced.load(ord);
+    let load_shed = state.metrics.load_shed_total.load(ord);
+    let timeouts = state.metrics.timeouts_total.load(ord);
+    let slow_queries = state.metrics.slow_queries_total.load(ord);
+    let (pool_size, pool_idle) = match &state.db {
+        Some(pool) => (pool.size(), pool.num_idle()),
+        None => (0, 0),
+    };
+    let pool_active = (pool_size as usize).saturating_sub(pool_idle);
     let body = format!(
         "# HELP marketplace_uptime_seconds API uptime in seconds\n\
          # TYPE marketplace_uptime_seconds gauge\n\
@@ -193,6 +295,12 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
          # HELP marketplace_outbox_published_total Outbox events published to Kafka\n\
          # TYPE marketplace_outbox_published_total counter\n\
          marketplace_outbox_published_total {outbox_pub}\n\
+         # HELP marketplace_outbox_retries_total Outbox publish retry attempts\n\
+         # TYPE marketplace_outbox_retries_total counter\n\
+         marketplace_outbox_retries_total {outbox_retries}\n\
+         # HELP marketplace_outbox_dead_letter_total Outbox events moved to dead_letter\n\
+         # TYPE marketplace_outbox_dead_letter_total counter\n\
+         marketplace_outbox_dead_letter_total {outbox_dlq}\n\
          # HELP marketplace_kafka_consumed_total Kafka events consumed idempotently\n\
          # TYPE marketplace_kafka_consumed_total counter\n\
          marketplace_kafka_consumed_total {kafka_cons}\n\
@@ -201,7 +309,24 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
          marketplace_redis_cache_hits_total {hits}\n\
          # HELP marketplace_redis_cache_misses_total Catalog Redis cache misses\n\
          # TYPE marketplace_redis_cache_misses_total counter\n\
-         marketplace_redis_cache_misses_total {misses}\n",
+         marketplace_redis_cache_misses_total {misses}\n\
+         # HELP marketplace_cache_singleflight_coalesced_total Requests coalesced via singleflight\n\
+         # TYPE marketplace_cache_singleflight_coalesced_total counter\n\
+         marketplace_cache_singleflight_coalesced_total {cache_coalesced}\n\
+         # HELP marketplace_load_shed_total Requests rejected due to max concurrency limit\n\
+         # TYPE marketplace_load_shed_total counter\n\
+         marketplace_load_shed_total {load_shed}\n\
+         # HELP marketplace_http_timeouts_total Requests aborted due to server timeout\n\
+         # TYPE marketplace_http_timeouts_total counter\n\
+         marketplace_http_timeouts_total {timeouts}\n\
+         # HELP marketplace_slow_requests_total Requests exceeding 250ms threshold\n\
+         # TYPE marketplace_slow_requests_total counter\n\
+         marketplace_slow_requests_total {slow_queries}\n\
+         # HELP marketplace_db_pool_connections PostgreSQL connection pool state\n\
+         # TYPE marketplace_db_pool_connections gauge\n\
+         marketplace_db_pool_connections{{state=\"size\"}} {pool_size}\n\
+         marketplace_db_pool_connections{{state=\"idle\"}} {pool_idle}\n\
+         marketplace_db_pool_connections{{state=\"active\"}} {pool_active}\n",
         b0 = buckets[0],
         b1 = buckets[1],
         b2 = buckets[2],

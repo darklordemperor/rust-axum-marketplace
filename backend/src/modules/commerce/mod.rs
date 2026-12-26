@@ -507,6 +507,11 @@ pub async fn topup_wallet_dev(
     auth: AuthUser,
     Json(payload): Json<WalletTopupRequest>,
 ) -> Result<Json<WalletResponse>, AppError> {
+    if state.config.is_production() {
+        return Err(AppError::Forbidden(
+            "dev wallet top-up is disabled in production".to_string(),
+        ));
+    }
     if payload.amount_cents <= 0 || payload.amount_cents > 10_000_000 {
         return Err(AppError::BadRequest(
             "amount_cents must be between 1 and 10,000,000".to_string(),

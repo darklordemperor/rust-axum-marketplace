@@ -6,16 +6,20 @@ pub mod modules;
 pub mod openapi;
 pub mod state;
 
-use std::time::Instant;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderName, HeaderValue, Method, header},
+    http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
+use tokio::sync::Semaphore;
 use tower_http::{
     compression::CompressionLayer,
     cors::{AllowOrigin, Any, CorsLayer},
@@ -31,11 +35,23 @@ const TRACEPARENT_HEADER: HeaderName = HeaderName::from_static("traceparent");
 
 async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let started = Instant::now();
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
     let incoming_trace = req.headers().get(&TRACEPARENT_HEADER).cloned();
     let incoming_req_id = req.headers().get(&REQUEST_ID_HEADER).cloned();
     state.metrics.inc_requests();
     let mut response = next.run(req).await;
     let elapsed_micros = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+    if elapsed_micros > 250_000 && !path.starts_with("/ws/") && !path.ends_with("/stream") {
+        state.metrics.inc_slow_query();
+        tracing::warn!(
+            method = %method,
+            path = %path,
+            elapsed_ms = elapsed_micros / 1000,
+            status = response.status().as_u16(),
+            "slow HTTP request detected"
+        );
+    }
     state
         .metrics
         .record_http_response(response.status().as_u16(), elapsed_micros);
@@ -116,14 +132,63 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
     }
 }
 
+async fn load_shed_and_timeout_middleware(
+    State((state, limiter)): State<(AppState, Arc<Semaphore>)>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    let is_streaming = path.starts_with("/ws/") || path.ends_with("/stream");
+    let is_probe = path == "/health" || path == "/health/live" || path == "/health/ready";
+
+    if is_probe {
+        return next.run(req).await;
+    }
+
+    let Ok(_permit) = limiter.try_acquire_owned() else {
+        state.metrics.inc_load_shed();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": { "code": "SERVICE_OVERLOADED", "message": "server at max in-flight capacity, retry shortly" }
+            })),
+        )
+            .into_response();
+    };
+
+    if is_streaming {
+        return next.run(req).await;
+    }
+
+    let timeout_dur = Duration::from_secs(state.config.request_timeout_secs);
+    match tokio::time::timeout(timeout_dur, next.run(req)).await {
+        Ok(res) => res,
+        Err(_) => {
+            state.metrics.inc_timeout();
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(serde_json::json!({
+                    "error": { "code": "REQUEST_TIMEOUT", "message": "request exceeded server timeout" }
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub fn build_router(state: AppState) -> Router {
     let cors = build_cors_layer(&state.config.cors_allowed_origins);
+    let limiter = Arc::new(Semaphore::new(state.config.max_inflight_requests));
     Router::new()
         .route("/api-docs/openapi.json", get(openapi_json))
         .merge(modules::router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            (state.clone(), limiter),
+            load_shed_and_timeout_middleware,
         ))
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), track_metrics))

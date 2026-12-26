@@ -247,6 +247,7 @@ async fn batch8_qa_restock_tracking_refund_csv_and_admin_governance_work() {
     let order_id = co_json["orders"][0]["id"].as_str().unwrap().to_string();
     let subtotal_cents = co_json["orders"][0]["subtotal_cents"].as_i64().unwrap();
 
+    let tracking_code = format!("KER-{}", Uuid::now_v7().simple().to_string()[..8].to_uppercase());
     let ship_res = app
         .clone()
         .oneshot(
@@ -255,9 +256,9 @@ async fn batch8_qa_restock_tracking_refund_csv_and_admin_governance_work() {
                 .uri(format!("/api/v1/seller/orders/{order_id}/ship"))
                 .header(AUTHORIZATION, format!("Bearer {admin_token}"))
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"carrier":"Kerry Express","tracking_number":"KER-88990011"}"#,
-                ))
+                .body(Body::from(format!(
+                    r#"{{"carrier":"Kerry Express","tracking_number":"{tracking_code}"}}"#
+                )))
                 .unwrap(),
         )
         .await
@@ -267,7 +268,7 @@ async fn batch8_qa_restock_tracking_refund_csv_and_admin_governance_work() {
         serde_json::from_slice(&ship_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(ship_json["status"], "shipped");
     assert_eq!(ship_json["carrier"], "Kerry Express");
-    assert_eq!(ship_json["tracking_number"], "KER-88990011");
+    assert_eq!(ship_json["tracking_number"], tracking_code);
 
     let wallet_before: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT balance_cents FROM wallet_accounts WHERE user_id = $1), 0)",

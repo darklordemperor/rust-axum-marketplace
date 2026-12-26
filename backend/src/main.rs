@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use marketplace_api::{
     build_router,
@@ -10,6 +10,7 @@ use marketplace_api::{
     state::{AppState, ChatHub, NotificationHub, RuntimeMetrics},
 };
 use sqlx::postgres::PgPoolOptions;
+use tokio::sync::watch;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
@@ -17,6 +18,12 @@ async fn main() {
     dotenvy::dotenv().ok();
 
     let config = AppConfig::from_env();
+    if let Err(errors) = config.validate() {
+        for err in errors {
+            eprintln!("CONFIG VALIDATION ERROR: {err}");
+        }
+        std::process::exit(1);
+    }
 
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,marketplace_api=debug,tower_http=debug".into());
@@ -34,7 +41,10 @@ async fn main() {
     }
 
     let db = match PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(config.db_max_connections)
+        .min_connections(config.db_min_connections)
+        .acquire_timeout(Duration::from_secs(config.db_acquire_timeout_secs))
+        .idle_timeout(Duration::from_secs(config.db_idle_timeout_secs))
         .connect(&config.database_url)
         .await
     {
@@ -43,7 +53,11 @@ async fn main() {
                 tracing::error!(error = %err, "database migration failed");
                 std::process::exit(1);
             }
-            tracing::info!("connected to PostgreSQL 18 and applied migrations");
+            tracing::info!(
+                max_connections = config.db_max_connections,
+                min_connections = config.db_min_connections,
+                "connected to PostgreSQL 18 and applied migrations"
+            );
             Some(pool)
         }
         Err(err) => {
@@ -88,6 +102,10 @@ async fn main() {
         .parse()
         .expect("APP_HOST:APP_PORT must be a valid socket address");
 
+    let db_for_close = db.clone();
+    let metrics = Arc::new(RuntimeMetrics::new());
+    let metrics_for_shutdown = metrics.clone();
+
     let state = AppState {
         db,
         redis,
@@ -97,12 +115,14 @@ async fn main() {
         chat_hub: ChatHub::default(),
         notification_hub: NotificationHub::default(),
         config,
-        metrics: Arc::new(RuntimeMetrics::new()),
+        metrics,
     };
 
-    spawn_outbox_worker(state.clone());
-    spawn_kafka_consumer(state.clone());
-    marketplace_api::modules::orders::spawn_payment_reaper(state.clone());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let outbox_handle = spawn_outbox_worker(state.clone(), shutdown_rx.clone());
+    let kafka_handle = spawn_kafka_consumer(state.clone(), shutdown_rx.clone());
+    let reaper_handle =
+        marketplace_api::modules::orders::spawn_payment_reaper(state.clone(), shutdown_rx);
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -111,12 +131,47 @@ async fn main() {
 
     tracing::info!(%addr, "marketplace-api modular monolith listening");
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(metrics_for_shutdown, shutdown_tx))
         .await
         .expect("server exited with error");
+
+    // Wait briefly for background workers to finish in-flight batches
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let _ = outbox_handle.await;
+        let _ = kafka_handle.await;
+        let _ = reaper_handle.await;
+    })
+    .await;
+
+    if let Some(pool) = db_for_close {
+        pool.close().await;
+    }
+    tracing::info!("marketplace-api shutdown complete");
 }
 
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    tracing::info!("shutdown signal received, draining connections");
+async fn shutdown_signal(metrics: Arc<RuntimeMetrics>, shutdown_tx: watch::Sender<bool>) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    tracing::info!("shutdown signal received; marking readiness=draining and stopping workers");
+    metrics.set_draining(true);
+    let _ = shutdown_tx.send(true);
 }

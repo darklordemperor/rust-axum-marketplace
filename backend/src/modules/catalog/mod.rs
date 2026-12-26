@@ -275,16 +275,78 @@ pub async fn list_products(
         && !in_stock_only
         && sort == "newest";
 
-    if is_default_query && let Some(redis) = &state.redis {
-        if let Some(mut cached) = redis
-            .get_json::<ProductListResponse>(CATALOG_CACHE_KEY)
-            .await
-        {
-            state.metrics.inc_cache_hit();
-            cached.cached = true;
-            return Ok(Json(cached));
+    if is_default_query {
+        if let Some(redis) = &state.redis {
+            if let Some(mut cached) = redis
+                .get_json::<ProductListResponse>(CATALOG_CACHE_KEY)
+                .await
+            {
+                state.metrics.inc_cache_hit();
+                cached.cached = true;
+                return Ok(Json(cached));
+            }
+            state.metrics.inc_cache_miss();
         }
-        state.metrics.inc_cache_miss();
+
+        // Batch 9: Singleflight coalescing prevents cache stampede on hot default catalog page
+        let pool_sf = pool.clone();
+        let redis_sf = state.redis.clone();
+        let (json_str, coalesced) = state
+            .metrics
+            .catalog_sf
+            .run(CATALOG_CACHE_KEY, || async move {
+                let mut items = sqlx::query_as::<_, ProductSummaryDto>(
+                    r#"
+                    SELECT id, shop_id, category_id, title, slug, description, image_url, price_cents,
+                           TRIM(currency) AS currency, stock, is_active, created_at
+                    FROM products
+                    WHERE is_active = TRUE
+                    ORDER BY id DESC
+                    LIMIT 21 OFFSET 0
+                    "#,
+                )
+                .fetch_all(&pool_sf)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                let next_cursor = if items.len() > 20 {
+                    items.truncate(20);
+                    items.last().map(|p| p.id)
+                } else {
+                    None
+                };
+
+                let total: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM products WHERE is_active = TRUE")
+                        .fetch_one(&pool_sf)
+                        .await
+                        .map_err(|e| e.to_string())?;
+
+                let resp = ProductListResponse {
+                    items,
+                    page: 1,
+                    page_size: 20,
+                    total,
+                    cached: false,
+                    next_cursor,
+                };
+                if let Some(redis) = &redis_sf {
+                    redis.set_json_ex(CATALOG_CACHE_KEY, &resp, 30).await;
+                }
+                serde_json::to_string(&resp).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(AppError::Internal)?;
+
+        if coalesced {
+            state.metrics.inc_cache_coalesced();
+        }
+        let mut resp: ProductListResponse =
+            serde_json::from_str(&json_str).map_err(|e| AppError::Internal(e.to_string()))?;
+        if coalesced {
+            resp.cached = true;
+        }
+        return Ok(Json(resp));
     }
 
     let order_clause = match sort {

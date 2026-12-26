@@ -2,9 +2,16 @@ use std::env;
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
+    pub app_env: String,
     pub host: String,
     pub port: u16,
     pub database_url: String,
+    pub db_max_connections: u32,
+    pub db_min_connections: u32,
+    pub db_acquire_timeout_secs: u64,
+    pub db_idle_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+    pub max_inflight_requests: usize,
     pub redis_url: String,
     pub kafka_brokers: String,
     pub kafka_topic_orders: String,
@@ -20,8 +27,12 @@ pub struct AppConfig {
     pub log_format: String,
 }
 
+const DEFAULT_DEV_JWT_SECRET: &str = "dev-only-change-me-at-least-32-chars-secret";
+const DEFAULT_DEV_WEBHOOK_SECRET: &str = "dev-payment-webhook-secret-change-me";
+
 impl AppConfig {
     pub fn from_env() -> Self {
+        let app_env = env::var("APP_ENV").unwrap_or_else(|_| "development".to_string());
         let host = env::var("APP_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
         let port = env::var("APP_PORT")
             .ok()
@@ -30,6 +41,36 @@ impl AppConfig {
         let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
             "postgres://marketplace:marketplace_dev_password@localhost:5450/marketplace".to_string()
         });
+        let db_max_connections = env::var("DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(16)
+            .clamp(2, 200);
+        let db_min_connections = env::var("DB_MIN_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(2)
+            .min(db_max_connections);
+        let db_acquire_timeout_secs = env::var("DB_ACQUIRE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(5)
+            .clamp(1, 60);
+        let db_idle_timeout_secs = env::var("DB_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(300)
+            .clamp(10, 3600);
+        let request_timeout_secs = env::var("REQUEST_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(15)
+            .clamp(2, 120);
+        let max_inflight_requests = env::var("MAX_INFLIGHT_REQUESTS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(256)
+            .clamp(8, 10_000);
         let redis_url =
             env::var("REDIS_URL").unwrap_or_else(|_| "redis://localhost:6395".to_string());
         let kafka_brokers =
@@ -46,8 +87,8 @@ impl AppConfig {
             .unwrap_or(1035);
         let smtp_from =
             env::var("SMTP_FROM").unwrap_or_else(|_| "no-reply@rust-marketplace.local".to_string());
-        let jwt_secret = env::var("JWT_SECRET")
-            .unwrap_or_else(|_| "dev-only-change-me-at-least-32-chars-secret".to_string());
+        let jwt_secret =
+            env::var("JWT_SECRET").unwrap_or_else(|_| DEFAULT_DEV_JWT_SECRET.to_string());
         let jwt_access_ttl_seconds = env::var("JWT_ACCESS_TTL_SECONDS")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
@@ -62,13 +103,20 @@ impl AppConfig {
             .filter(|s| !s.is_empty())
             .collect();
         let payment_webhook_secret = env::var("PAYMENT_WEBHOOK_SECRET")
-            .unwrap_or_else(|_| "dev-payment-webhook-secret-change-me".to_string());
+            .unwrap_or_else(|_| DEFAULT_DEV_WEBHOOK_SECRET.to_string());
         let log_format = env::var("LOG_FORMAT").unwrap_or_else(|_| "text".to_string());
 
         Self {
+            app_env,
             host,
             port,
             database_url,
+            db_max_connections,
+            db_min_connections,
+            db_acquire_timeout_secs,
+            db_idle_timeout_secs,
+            request_timeout_secs,
+            max_inflight_requests,
             redis_url,
             kafka_brokers,
             kafka_topic_orders,
@@ -82,6 +130,44 @@ impl AppConfig {
             cors_allowed_origins,
             payment_webhook_secret,
             log_format,
+        }
+    }
+
+    pub fn is_production(&self) -> bool {
+        matches!(
+            self.app_env.trim().to_ascii_lowercase().as_str(),
+            "prod" | "production"
+        )
+    }
+
+    /// Fail-fast startup validation for production deployments.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if self.is_production() {
+            if self.jwt_secret == DEFAULT_DEV_JWT_SECRET || self.jwt_secret.len() < 32 {
+                errors.push(
+                    "JWT_SECRET must be overridden and at least 32 characters in production"
+                        .to_string(),
+                );
+            }
+            if self.payment_webhook_secret == DEFAULT_DEV_WEBHOOK_SECRET
+                || self.payment_webhook_secret.len() < 24
+            {
+                errors.push(
+                    "PAYMENT_WEBHOOK_SECRET must be overridden and at least 24 characters in production"
+                        .to_string(),
+                );
+            }
+            if self.cors_allowed_origins.iter().any(|o| o == "*") {
+                errors.push(
+                    "CORS_ALLOWED_ORIGINS cannot contain wildcard '*' in production".to_string(),
+                );
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
         }
     }
 

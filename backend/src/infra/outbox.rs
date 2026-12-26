@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 use sqlx::{FromRow, Postgres, Transaction};
+use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::{error::AppError, state::AppState};
+use crate::{error::AppError, infra::resilience::compute_backoff_secs, state::AppState};
 
 #[derive(FromRow)]
 struct PendingOutboxRow {
@@ -54,16 +55,28 @@ pub async fn enqueue_event<T: Serialize>(
     Ok(())
 }
 
-pub fn spawn_outbox_worker(state: AppState) {
+pub fn spawn_outbox_worker(
+    state: AppState,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
-            interval.tick().await;
-            if let Err(err) = process_pending_batch(&state).await {
-                tracing::warn!(error = %err, "outbox relay tick failed");
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        tracing::info!("outbox worker stopping cleanly");
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
+                    if let Err(err) = process_pending_batch(&state).await {
+                        tracing::warn!(error = %err, "outbox relay tick failed");
+                    }
+                }
             }
         }
-    });
+    })
 }
 
 pub async fn process_pending_batch(state: &AppState) -> Result<usize, String> {
@@ -71,16 +84,22 @@ pub async fn process_pending_batch(state: &AppState) -> Result<usize, String> {
         return Ok(0);
     };
 
+    if state.kafka.is_some() && !state.metrics.kafka_cb.allow_request() {
+        return Ok(0);
+    }
+
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let rows = sqlx::query_as::<_, PendingOutboxRow>(
         r#"
         SELECT id, aggregate_id, topic, event_type, payload, attempts
         FROM outbox_events
-        WHERE status = 'pending'
-        ORDER BY created_at ASC
+        WHERE status = 'pending' AND next_attempt_at <= NOW()
+        ORDER BY next_attempt_at ASC, created_at ASC
         LIMIT 20
+        FOR UPDATE SKIP LOCKED
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -104,33 +123,47 @@ pub async fn process_pending_batch(state: &AppState) -> Result<usize, String> {
 
         match kafka_res {
             Ok(()) => {
+                state.metrics.kafka_cb.record_success();
                 let _ = sqlx::query(
-                    "UPDATE outbox_events SET status = 'published', published_at = NOW() WHERE id = $1",
+                    "UPDATE outbox_events SET status = 'published', published_at = NOW(), last_error = NULL WHERE id = $1",
                 )
                 .bind(row.id)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await;
 
                 state.metrics.inc_outbox_published();
                 published += 1;
             }
             Err(err) => {
-                let next_status = if row.attempts + 1 >= 5 {
-                    "failed"
+                state.metrics.kafka_cb.record_failure();
+                let next_attempts = row.attempts + 1;
+                if next_attempts >= 5 {
+                    state.metrics.inc_outbox_dead_letter();
+                    let _ = sqlx::query(
+                        "UPDATE outbox_events SET attempts = $2, status = 'dead_letter', last_error = $3 WHERE id = $1",
+                    )
+                    .bind(row.id)
+                    .bind(next_attempts)
+                    .bind(&err)
+                    .execute(&mut *tx)
+                    .await;
                 } else {
-                    "pending"
-                };
-                let _ = sqlx::query(
-                    "UPDATE outbox_events SET attempts = attempts + 1, status = $2, last_error = $3 WHERE id = $1",
-                )
-                .bind(row.id)
-                .bind(next_status)
-                .bind(&err)
-                .execute(pool)
-                .await;
+                    state.metrics.inc_outbox_retry();
+                    let backoff_secs = compute_backoff_secs(next_attempts);
+                    let _ = sqlx::query(
+                        "UPDATE outbox_events SET attempts = $2, status = 'pending', last_error = $3, next_attempt_at = NOW() + ($4 || ' seconds')::interval WHERE id = $1",
+                    )
+                    .bind(row.id)
+                    .bind(next_attempts)
+                    .bind(&err)
+                    .bind(backoff_secs)
+                    .execute(&mut *tx)
+                    .await;
+                }
             }
         }
     }
 
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(published)
 }

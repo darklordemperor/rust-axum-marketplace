@@ -4,4 +4,6 @@ pub mod mailer;
 pub mod outbox;
 pub mod ratelimit;
 pub mod redis;
+pub mod resilience;
+pub mod singleflight;
 pub mod storage;

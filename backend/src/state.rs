@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{
     Arc, RwLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 use tokio::sync::broadcast;
@@ -11,7 +11,10 @@ use uuid::Uuid;
 
 use crate::{
     config::AppConfig,
-    infra::{kafka::KafkaPublisher, mailer::Mailer, redis::RedisCache, storage::ObjectStorage},
+    infra::{
+        kafka::KafkaPublisher, mailer::Mailer, redis::RedisCache, resilience::CircuitBreaker,
+        singleflight::Singleflight, storage::ObjectStorage,
+    },
 };
 
 #[derive(Clone, Default)]
@@ -74,15 +77,26 @@ pub struct RuntimeMetrics {
     pub started_at: Instant,
     pub total_requests: AtomicU64,
     pub outbox_published: AtomicU64,
+    pub outbox_retries: AtomicU64,
+    pub outbox_dead_letter: AtomicU64,
     pub kafka_consumed: AtomicU64,
     pub cache_hits: AtomicU64,
     pub cache_misses: AtomicU64,
+    pub cache_coalesced: AtomicU64,
+    pub load_shed_total: AtomicU64,
+    pub timeouts_total: AtomicU64,
+    pub slow_queries_total: AtomicU64,
     pub status_2xx: AtomicU64,
     pub status_4xx: AtomicU64,
     pub status_5xx: AtomicU64,
     pub latency_buckets: [AtomicU64; 6],
     pub latency_sum_micros: AtomicU64,
     pub latency_count: AtomicU64,
+    pub draining: AtomicBool,
+    pub kafka_cb: CircuitBreaker,
+    pub storage_cb: CircuitBreaker,
+    pub mailer_cb: CircuitBreaker,
+    pub catalog_sf: Singleflight<String>,
 }
 
 impl RuntimeMetrics {
@@ -91,9 +105,15 @@ impl RuntimeMetrics {
             started_at: Instant::now(),
             total_requests: AtomicU64::new(0),
             outbox_published: AtomicU64::new(0),
+            outbox_retries: AtomicU64::new(0),
+            outbox_dead_letter: AtomicU64::new(0),
             kafka_consumed: AtomicU64::new(0),
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
+            cache_coalesced: AtomicU64::new(0),
+            load_shed_total: AtomicU64::new(0),
+            timeouts_total: AtomicU64::new(0),
+            slow_queries_total: AtomicU64::new(0),
             status_2xx: AtomicU64::new(0),
             status_4xx: AtomicU64::new(0),
             status_5xx: AtomicU64::new(0),
@@ -107,7 +127,44 @@ impl RuntimeMetrics {
             ],
             latency_sum_micros: AtomicU64::new(0),
             latency_count: AtomicU64::new(0),
+            draining: AtomicBool::new(false),
+            kafka_cb: CircuitBreaker::new("kafka", 3, Duration::from_secs(30)),
+            storage_cb: CircuitBreaker::new("storage", 3, Duration::from_secs(30)),
+            mailer_cb: CircuitBreaker::new("mailer", 3, Duration::from_secs(30)),
+            catalog_sf: Singleflight::new(),
         }
+    }
+
+    pub fn set_draining(&self, draining: bool) {
+        self.draining.store(draining, Ordering::Release);
+    }
+
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
+    pub fn inc_outbox_retry(&self) {
+        self.outbox_retries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_outbox_dead_letter(&self) {
+        self.outbox_dead_letter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_cache_coalesced(&self) {
+        self.cache_coalesced.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_load_shed(&self) {
+        self.load_shed_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_timeout(&self) {
+        self.timeouts_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_slow_query(&self) {
+        self.slow_queries_total.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn inc_requests(&self) {

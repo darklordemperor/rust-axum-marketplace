@@ -1,12 +1,16 @@
 use std::time::Duration;
 
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::state::AppState;
 
 const CONSUMER_GROUP: &str = "marketplace-notifications-consumer";
 
-pub fn spawn_kafka_consumer(state: AppState) {
+pub fn spawn_kafka_consumer(
+    state: AppState,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let topic = state.config.kafka_topic_orders.clone();
         let dlq_topic = format!("{topic}.dlq");
@@ -21,7 +25,15 @@ pub fn spawn_kafka_consumer(state: AppState) {
 
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        tracing::info!("kafka consumer stopping cleanly");
+                        break;
+                    }
+                }
+                _ = interval.tick() => {}
+            }
             let (Some(kafka), Some(pool)) = (&state.kafka, &state.db) else {
                 continue;
             };
@@ -117,18 +129,20 @@ pub fn spawn_kafka_consumer(state: AppState) {
                     .to_string();
                     state.notification_hub.publish(buyer_id, sse_payload);
 
-                    if let Ok(Some(email)) =
-                        sqlx::query_scalar::<_, String>("SELECT email FROM users WHERE id = $1")
-                            .bind(buyer_id)
-                            .fetch_optional(pool)
-                            .await
+                    if state.metrics.mailer_cb.allow_request()
+                        && let Ok(Some(email)) =
+                            sqlx::query_scalar::<_, String>("SELECT email FROM users WHERE id = $1")
+                                .bind(buyer_id)
+                                .fetch_optional(pool)
+                                .await
                     {
                         state.mailer.send_plain(&email, title, body).await;
+                        state.metrics.mailer_cb.record_success();
                     }
                 }
 
                 state.metrics.inc_kafka_consumed();
             }
         }
-    });
+    })
 }
