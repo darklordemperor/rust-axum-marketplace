@@ -103,3 +103,20 @@ Stack: **Rust (Axum 0.8 + Tokio + SQLx)** · **PostgreSQL 18** · **Redis 7** ·
 | 8 | Seller Payout Lifecycle & Refund Reconciliation | `backend/migrations/20261226000006_payouts_and_payments.sql`, `backend/src/modules/commerce/mod.rs`, `backend/src/modules/orders/mod.rs`, `web/src/components/CommerceHubView.tsx` | Admin `pending → approved → paid_out` workflow, automatic negative `refund_clawback` on approved returns, CSV payout export |
 | 9 | Real Payment Gateway Flow (Payment Intents + Signed Webhooks) | `backend/src/modules/orders/mod.rs`, `backend/tests/batch3_integration.rs`, `web/src/components/CartView.tsx` | `payment_mode: "intent"`, RFC 2104 HMAC-SHA256 `/api/v1/webhooks/payments` (idempotent replay + stock release on failure), `/api/v1/admin/payments/expire-stale` |
 | 10 | HTTP Latency Histograms, Structured JSON Logs & Tracing | `backend/src/state.rs`, `backend/src/lib.rs`, `backend/src/main.rs`, `backend/src/infra/outbox.rs`, `docker/grafana/provisioning/dashboards/marketplace-overview.json` | Prometheus `marketplace_http_request_duration_seconds` histogram + status classes, `LOG_FORMAT=json`, `traceparent` & outbox `trace_id` propagation, Grafana p95 panel |
+
+---
+
+## Scale, Automation & Production Operations (Batch 4, Small → Big)
+
+| # | Task | Key Files | Verification |
+|---:|---|---|---|
+| 1 | Offline OpenAPI Generator & Zero-Warning Web Lint | `backend/src/bin/export_openapi.rs`, `scripts/generate-api-types.ps1`, `web/src/lib/cart.ts`, `web/src/components/OrdersAddressesView.tsx` | `oxlint` 0 errors / 0 warnings; `generate-api-types.ps1 -Offline` synced `shared/openapi.json`, `web`, and `mobile` |
+| 2 | Background Payment-Intent Expiry Reaper | `backend/src/modules/orders/mod.rs`, `backend/src/main.rs` | `spawn_payment_reaper` (60s interval, `FOR UPDATE SKIP LOCKED`) + `PaymentIntentExpired` outbox event |
+| 3 | Persistent Server-Side Cart & Cross-Device Sync | `backend/migrations/20261226000007_batch4_scale_features.sql`, `backend/src/modules/orders/mod.rs`, `web/src/App.tsx`, `mobile/src/lib/api.ts` | `GET/PUT/DELETE /api/v1/cart*` verified in `batch4_integration` |
+| 4 | Multi-Image Product Gallery & Primary Thumbnail | `backend/src/modules/catalog/mod.rs`, `web/src/components/ProductDetailModal.tsx`, `mobile/src/lib/api.ts` | Gallery CRUD endpoints + interactive thumbnail switcher in Web |
+| 5 | Order Invoices (JSON/HTML) & Seller Packing Slips | `backend/src/modules/orders/mod.rs`, `web/src/components/OrdersAddressesView.tsx` | `GET /api/v1/orders/{id}/invoice` (7% VAT breakdown, `?format=html`) & `/seller/orders/{id}/packing-slip` verified in `batch4_integration` |
+| 6 | Immutable Admin & Seller Audit Log | `backend/src/modules/commerce/mod.rs`, `backend/src/modules/orders/mod.rs`, `web/src/components/CommerceHubView.tsx` | `audit_logs` table + `GET /api/v1/admin/audit-logs` viewer wired to shop moderation, settlements, and returns |
+| 7 | Product Recommendations ("Frequently Bought Together") | `backend/src/modules/catalog/mod.rs`, `web/src/components/ProductDetailModal.tsx`, `mobile/app/product/[id].tsx` | Redis-cached `GET /api/v1/products/{id}/related` + Web & Mobile shelves |
+| 8 | Playwright Web E2E Suite & Mobile Store Tests | `web/playwright.config.ts`, `web/e2e/marketplace.spec.ts`, `mobile/src/store/cart.test.ts`, `.github/workflows/ci.yml` | `web` Vitest 2/2 passed; `mobile` `npm test` 2/2 passed + `tsc --noEmit` 0 errors |
+| 9 | Authenticated k6 Stress Suite & Optimized Docker Build | `k6/marketplace-load.js`, `backend/Dockerfile` | Authenticated k6 scenarios (wallet, cart, orders, flash sales, related) + Cargo dependency layer cache & `HEALTHCHECK` |
+| 10 | Kubernetes Production Deployment Pack | `deploy/k8s/*.yaml`, `deploy/k8s/README.md` | Namespace, ConfigMap/Secret template, non-root Deployments, Prometheus scrape annotations, Ingress (WS/SSE), and HPA |

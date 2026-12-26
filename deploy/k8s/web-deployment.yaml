@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: marketplace-web
+  namespace: marketplace
+  labels:
+    app: marketplace-web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: marketplace-web
+  template:
+    metadata:
+      labels:
+        app: marketplace-web
+    spec:
+      containers:
+        - name: web
+          image: ghcr.io/your-org/rust-axum-marketplace-web:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "128Mi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: marketplace-web
+  namespace: marketplace
+spec:
+  selector:
+    app: marketplace-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
