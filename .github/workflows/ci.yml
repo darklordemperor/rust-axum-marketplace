@@ -8,6 +8,32 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: marketplace
+          POSTGRES_USER: marketplace
+          POSTGRES_PASSWORD: marketplace_dev_password
+        ports:
+          - 5450:5432
+        options: >-
+          --health-cmd="pg_isready -U marketplace -d marketplace"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6395:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://marketplace:marketplace_dev_password@localhost:5450/marketplace
+      REDIS_URL: redis://localhost:6395
     defaults:
       run:
         working-directory: backend
@@ -33,6 +59,8 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npm run lint
+      - run: npm test
       - run: npm run build
 
   mobile:

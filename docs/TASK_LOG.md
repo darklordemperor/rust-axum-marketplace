@@ -86,3 +86,20 @@ Stack: **Rust (Axum 0.8 + Tokio + SQLx)** · **PostgreSQL 18** · **Redis 7** ·
 | 8 | Seller Payout Settlements (5% Fee) | `modules/commerce/mod.rs` (`GET /seller/settlements`), `CommerceHubView.tsx` | Live `SETTLEMENTS: 1` auto-generated on parcel delivery |
 | 9 | Web Frontend Vitest Suite & Commerce Hub | `web/vitest.config.ts`, `web/src/components/CartView.test.tsx`, `web/src/components/CommerceHubView.tsx` | `npm test` (2/2 passed) + `npm run build` (1.75 s) |
 | 10 | Provisioned Grafana Dashboard & OpenAPI Sync | `docker/grafana/provisioning/**`, `compose.yaml`, `shared/openapi.json`, `web/src/lib/openapi.d.ts`, `mobile/src/lib/openapi.d.ts` | `cargo clippy -- -D warnings` (0 warnings); `openapi-typescript` synced both web & mobile |
+
+---
+
+## Production Hardening & Full-Stack Parity (Batch 3, Small → Big)
+
+| # | Task | Key Files | Verification |
+|---:|---|---|---|
+| 1 | Harden CI Pipeline & DB Integration Tests | `.github/workflows/ci.yml`, `backend/tests/batch3_integration.rs` | Postgres 18 + Redis 7 services in CI; `web` runs `oxlint`, `vitest`, `build`; `batch3_integration` passed |
+| 2 | Frontend Variant Picker & Variant-Aware Cart (Web & Mobile) | `web/src/components/ProductDetailModal.tsx`, `web/src/components/CartView.tsx`, `web/src/components/CartView.test.tsx`, `mobile/src/store/cart.ts`, `mobile/app/product/[id].tsx` | Variant selector pills + `(product_id, variant_id)` cart keys; `CartView.test.tsx` (2/2 passed) |
+| 3 | Email Verification & Password Reset UI Flows | `web/src/App.tsx`, `mobile/app/(tabs)/two.tsx` | Forgot/Reset Password modes + unverified-email banner with Mailpit token verification |
+| 4 | Automatic JWT Refresh-Token Rotation & Session Persistence | `web/src/lib/api.ts`, `mobile/src/lib/api.ts`, `mobile/src/store/auth.ts` | Single-flight 401 refresh-and-retry interceptor + server-side `/auth/logout` revocation + session persistence |
+| 5 | Production Security Hardening (CORS, Headers & S3 Validation) | `backend/src/config.rs`, `backend/src/lib.rs`, `backend/src/modules/system/mod.rs` | Configurable `CORS_ALLOWED_ORIGINS`, security headers (`nosniff`, `DENY`, `referrer-policy`, `permissions-policy`), magic-byte JPEG/PNG/WEBP/GIF image validation |
+| 6 | Mobile Batch 2 Feature Parity | `mobile/app/(tabs)/index.tsx`, `mobile/app/(tabs)/cart.tsx`, `mobile/app/(tabs)/two.tsx` | Flash Sales banner, `use_wallet` checkout switch, Wallet/Loyalty top-up card, Parcel Tracking lookup; `npx tsc --noEmit` (0 errors) |
+| 7 | Cursor Pagination & Live Push Notifications (SSE) | `backend/src/state.rs`, `backend/src/modules/notifications/mod.rs`, `backend/src/modules/catalog/mod.rs`, `backend/src/modules/orders/mod.rs`, `backend/src/infra/kafka_consumer.rs`, `web/src/App.tsx` | `cursor`/`next_cursor` & `X-Next-Cursor` headers + `GET /api/v1/notifications/stream` SSE backed by `NotificationHub` |
+| 8 | Seller Payout Lifecycle & Refund Reconciliation | `backend/migrations/20261226000006_payouts_and_payments.sql`, `backend/src/modules/commerce/mod.rs`, `backend/src/modules/orders/mod.rs`, `web/src/components/CommerceHubView.tsx` | Admin `pending → approved → paid_out` workflow, automatic negative `refund_clawback` on approved returns, CSV payout export |
+| 9 | Real Payment Gateway Flow (Payment Intents + Signed Webhooks) | `backend/src/modules/orders/mod.rs`, `backend/tests/batch3_integration.rs`, `web/src/components/CartView.tsx` | `payment_mode: "intent"`, RFC 2104 HMAC-SHA256 `/api/v1/webhooks/payments` (idempotent replay + stock release on failure), `/api/v1/admin/payments/expire-stale` |
+| 10 | HTTP Latency Histograms, Structured JSON Logs & Tracing | `backend/src/state.rs`, `backend/src/lib.rs`, `backend/src/main.rs`, `backend/src/infra/outbox.rs`, `docker/grafana/provisioning/dashboards/marketplace-overview.json` | Prometheus `marketplace_http_request_duration_seconds` histogram + status classes, `LOG_FORMAT=json`, `traceparent` & outbox `trace_id` propagation, Grafana p95 panel |
