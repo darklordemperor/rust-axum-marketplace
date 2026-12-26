@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Heart, Package, Star, Store, Truck, Users, X } from 'lucide-react'
+import { BadgeCheck, Heart, Link2, Package, Star, Store, Truck, Users, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { apiRequest } from '../lib/api'
@@ -14,6 +14,7 @@ interface ShopStorefrontDto {
     slug: string
     description: string
     status: string
+    is_verified?: boolean
   }
   follower_count: number
   product_count: number
@@ -80,19 +81,39 @@ export function ShopStorefrontModal({
           <div className="flex items-center gap-2.5">
             <Store className="h-5 w-5 text-emerald-400" />
             <div>
-              <h3 className="text-base font-bold text-slate-100">
+              <h3 className="flex items-center gap-1.5 text-base font-bold text-slate-100">
                 {storefront.data?.shop.name ?? 'Loading Storefront...'}
+                {storefront.data?.shop.is_verified && (
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <BadgeCheck className="h-3 w-3" />
+                    Verified
+                  </span>
+                )}
               </h3>
               <p className="text-xs text-slate-400">/{slug}</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/?tab=catalog&shop=${encodeURIComponent(slug)}`
+                void navigator.clipboard?.writeText(url)
+                notifyToast({ title: 'Shop Link Copied', subtitle: url, tone: 'info' })
+              }}
+              title="Copy shareable shop link"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
+            >
+              <Link2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {storefront.isLoading ? (

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Star, X } from 'lucide-react'
-import { type FormEvent, useState } from 'react'
+import { Link2, Star, X } from 'lucide-react'
+import { type FormEvent, useEffect, useState } from 'react'
 
 import {
   type ProductReviewsResponse,
@@ -30,6 +30,14 @@ export function ProductDetailModal({
   const [comment, setComment] = useState('')
   const [questionDraft, setQuestionDraft] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   const questions = useQuery({
     queryKey: ['product-questions', product.id],
@@ -147,13 +155,27 @@ export function ProductDetailModal({
             <h3 className="text-lg font-semibold text-slate-100">{product.title}</h3>
             <p className="text-xs text-slate-400">/{product.slug}</p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/?product=${encodeURIComponent(product.id)}`
+                void navigator.clipboard?.writeText(url)
+                notifyToast({ title: 'Product Link Copied', subtitle: product.title, tone: 'info' })
+              }}
+              title="Copy shareable product link"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
+            >
+              <Link2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {currentHeroImage && (

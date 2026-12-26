@@ -47,6 +47,7 @@ interface AdminShopDto {
   name: string
   slug: string
   status: string
+  is_verified?: boolean
 }
 
 interface AuditLogDto {
@@ -79,13 +80,58 @@ export function CommerceHubView({ token, role }: Props) {
       if (userSearch.trim()) p.set('q', userSearch.trim())
       if (userRoleFilter) p.set('role', userRoleFilter)
       return apiRequest<{
-        items: { id: string; email: string; display_name: string; role: string }[]
+        items: {
+          id: string
+          email: string
+          display_name: string
+          role: string
+          is_suspended?: boolean
+        }[]
         total: number
         page: number
         page_size: number
       }>(`/api/v1/admin/users?${p.toString()}`, { token })
     },
     enabled: Boolean(token && role === 'admin'),
+  })
+
+  const toggleUserSuspend = useMutation({
+    mutationFn: ({ id, is_suspended }: { id: string; is_suspended: boolean }) =>
+      apiRequest(`/api/v1/admin/users/${id}/suspend`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ is_suspended }),
+      }),
+    onSuccess: (_d, vars) => {
+      notifyToast({
+        title: vars.is_suspended ? 'User Suspended' : 'User Unsuspended',
+        tone: vars.is_suspended ? 'info' : 'success',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      void queryClient.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Suspend Action Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const toggleShopVerify = useMutation({
+    mutationFn: ({ id, is_verified }: { id: string; is_verified: boolean }) =>
+      apiRequest(`/api/v1/admin/shops/${id}/verify`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ is_verified }),
+      }),
+    onSuccess: (_d, vars) => {
+      notifyToast({
+        title: vars.is_verified ? 'Shop Verified' : 'Shop Unverified',
+        tone: 'success',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['admin-shops'] })
+      void queryClient.invalidateQueries({ queryKey: ['shops'] })
+      void queryClient.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Verify Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const updateUserRole = useMutation({
@@ -390,8 +436,25 @@ export function CommerceHubView({ token, role }: Props) {
               >
                 <span>
                   {shop.name} (/{shop.slug}) — <strong>{shop.status}</strong>
+                  {shop.is_verified && (
+                    <span className="ml-1.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      VERIFIED
+                    </span>
+                  )}
                 </span>
                 <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleShopVerify.mutate({
+                        id: shop.id,
+                        is_verified: !shop.is_verified,
+                      })
+                    }
+                    className="rounded bg-sky-500/20 px-2 py-0.5 text-sky-300"
+                  >
+                    {shop.is_verified ? 'Unverify' : 'Verify'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => moderateShop.mutate({ id: shop.id, status: 'active' })}
@@ -461,11 +524,32 @@ export function CommerceHubView({ token, role }: Props) {
                   <div>
                     <span className="font-semibold text-slate-100">{u.display_name}</span>{' '}
                     <span className="font-mono text-slate-400">({u.email})</span>
+                    {u.is_suspended && (
+                      <span className="ml-1.5 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                        SUSPENDED
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="rounded bg-slate-800 px-2 py-0.5 uppercase text-emerald-300">
                       {u.role}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        toggleUserSuspend.mutate({
+                          id: u.id,
+                          is_suspended: !u.is_suspended,
+                        })
+                      }
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                        u.is_suspended
+                          ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                          : 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                      }`}
+                    >
+                      {u.is_suspended ? 'Unsuspend' : 'Suspend'}
+                    </button>
                     <Select
                       ariaLabel={`Change role for ${u.email}`}
                       size="sm"

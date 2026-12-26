@@ -6,6 +6,7 @@ import {
   Heart,
   LogOut,
   Package,
+  Search,
   ShoppingCart,
   Store,
   UserCheck,
@@ -15,15 +16,18 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 
 import { CartView } from './components/CartView'
 import { CatalogView } from './components/CatalogView'
+import { CommandPalette } from './components/CommandPalette'
 import { CommerceHubView } from './components/CommerceHubView'
 import { InfraNotificationsView } from './components/InfraNotificationsView'
 import { OrdersAddressesView } from './components/OrdersAddressesView'
+import { ProductDetailModal } from './components/ProductDetailModal'
 import { Select } from './components/Select'
 import { SellerConsoleView } from './components/SellerConsoleView'
 import { CardListSkeleton } from './components/Skeleton'
 import { type CartItem, cartLineKey } from './lib/cart'
 import { type DisplayCurrency, LABELS, type Locale, formatDisplayPrice } from './lib/i18n'
 import { type ToastPayload, notifyToast, subscribeToast } from './lib/toast'
+import { type AppTab, parseUrlState, syncUrlState } from './lib/urlState'
 import {
   ACCESS_TOKEN_KEY,
   REFRESH_TOKEN_KEY,
@@ -39,7 +43,7 @@ import {
   saveSessionTokens,
 } from './lib/api'
 
-type TabKey = 'catalog' | 'wishlist' | 'cart' | 'orders' | 'commerce' | 'seller' | 'infra'
+type TabKey = AppTab
 type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
 
 export default function App() {
@@ -47,7 +51,11 @@ export default function App() {
   const [token, setToken] = useState<string | null>(() =>
     localStorage.getItem(ACCESS_TOKEN_KEY),
   )
-  const [activeTab, setActiveTab] = useState<TabKey>('catalog')
+  const [activeTab, setActiveTab] = useState<TabKey>(
+    () => parseUrlState(window.location.search).tab,
+  )
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteProduct, setPaletteProduct] = useState<ProductSummary | null>(null)
   const [locale, setLocale] = useState<Locale>('en')
   const [currency, setCurrency] = useState<DisplayCurrency>('THB')
   const [cart, setCart] = useState<CartItem[]>([])
@@ -86,6 +94,23 @@ export default function App() {
 
   useEffect(() => {
     registerTokenListener((next) => setToken(next))
+  }, [])
+
+  // Sync active tab to URL query string (?tab=...)
+  useEffect(() => {
+    syncUrlState({ tab: activeTab })
+  }, [activeTab])
+
+  // Global Ctrl+K / Cmd+K Command Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
   // Live SSE notification stream (replaces polling)
@@ -374,6 +399,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              title="Open Command Palette (Ctrl+K)"
+              className="hidden items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-300 hover:border-emerald-500 hover:text-slate-100 sm:inline-flex"
+            >
+              <Search className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Quick Jump</span>
+              <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-400">
+                Ctrl+K
+              </kbd>
+            </button>
             <button
               type="button"
               onClick={() => setLocale(locale === 'en' ? 'th' : 'en')}
@@ -735,6 +772,29 @@ export default function App() {
           />
         )}
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        locale={locale}
+        currency={currency}
+        onToggleLocale={() => setLocale((l) => (l === 'en' ? 'th' : 'en'))}
+        onSelectCurrency={(c) => setCurrency(c)}
+        onNavigateTab={(tab) => setActiveTab(tab)}
+        onOpenProduct={(p) => {
+          setActiveTab('catalog')
+          setPaletteProduct(p)
+        }}
+      />
+
+      {paletteProduct && (
+        <ProductDetailModal
+          product={paletteProduct}
+          token={token}
+          onClose={() => setPaletteProduct(null)}
+          onAddToCart={handleAddToCart}
+        />
+      )}
     </div>
   )
 }

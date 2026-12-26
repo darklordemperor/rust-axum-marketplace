@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BarChart3,
+  Download,
+  HelpCircle,
   Plus,
   RotateCcw,
   ShoppingBag,
   Store,
   Tag,
+  Truck,
   Upload,
 } from 'lucide-react'
 import { type FormEvent, useState } from 'react'
@@ -43,6 +46,10 @@ export function SellerConsoleView({ token }: Props) {
   const [shopName, setShopName] = useState('')
   const [shopSlug, setShopSlug] = useState('')
   const [shopDesc, setShopDesc] = useState('')
+  const [shipOrderId, setShipOrderId] = useState<string | null>(null)
+  const [shipCarrier, setShipCarrier] = useState('Kerry Express')
+  const [shipTracking, setShipTracking] = useState('')
+  const [qaDrafts, setQaDrafts] = useState<Record<string, string>>({})
 
   const [selectedShopId, setSelectedShopId] = useState('')
   const [prodTitle, setProdTitle] = useState('')
@@ -172,6 +179,95 @@ export function SellerConsoleView({ token }: Props) {
     queryKey: ['seller-orders', token],
     queryFn: () => apiRequest<OrderDto[]>('/api/v1/seller/orders', { token }),
   })
+
+  const sellerQuestions = useQuery({
+    queryKey: ['seller-questions', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          product_id: string
+          product_title: string
+          buyer_name: string
+          question: string
+          answer: string | null
+          created_at: string
+        }[]
+      >('/api/v1/seller/questions', { token }),
+  })
+
+  const answerQuestion = useMutation({
+    mutationFn: ({ id, answer }: { id: string; answer: string }) =>
+      apiRequest(`/api/v1/seller/questions/${id}/answer`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ answer }),
+      }),
+    onSuccess: (_d, vars) => {
+      setQaDrafts((prev) => ({ ...prev, [vars.id]: '' }))
+      notifyToast({
+        title: 'Answer Posted',
+        subtitle: 'Buyer has been notified automatically',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['seller-questions'] })
+      void queryClient.invalidateQueries({ queryKey: ['product-questions'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Answer Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const shipOrder = useMutation({
+    mutationFn: ({
+      id,
+      carrier,
+      tracking_number,
+    }: {
+      id: string
+      carrier: string
+      tracking_number: string
+    }) =>
+      apiRequest<OrderDto>(`/api/v1/seller/orders/${id}/ship`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ carrier, tracking_number }),
+      }),
+    onSuccess: (ord) => {
+      setShipOrderId(null)
+      setShipTracking('')
+      notifyToast({
+        title: 'Order Shipped',
+        subtitle: `${ord.carrier ?? 'Carrier'}: ${ord.tracking_number ?? ''}`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['seller-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-analytics'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Ship Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const handleDownloadCsv = async (path: string, filename: string) => {
+    try {
+      const res = await fetch(path, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) throw new Error(`Export failed (${res.status})`)
+      const text = await res.text()
+      const blob = new Blob([text], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      a.click()
+      URL.revokeObjectURL(url)
+      notifyToast({ title: 'CSV Exported', subtitle: filename })
+    } catch (err) {
+      notifyToast({
+        title: 'Export Failed',
+        subtitle: err instanceof Error ? err.message : 'Unknown error',
+        tone: 'error',
+      })
+    }
+  }
 
   const returns = useQuery({
     queryKey: ['returns', token],
@@ -520,39 +616,113 @@ export function SellerConsoleView({ token }: Props) {
       {/* Orders & Returns */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-            <ShoppingBag className="h-4 w-4 text-amber-400" />
-            Seller Fulfillment Queue ({sellerOrders.data?.length ?? 0})
-          </h3>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <ShoppingBag className="h-4 w-4 text-amber-400" />
+              Seller Fulfillment Queue ({sellerOrders.data?.length ?? 0})
+            </h3>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleDownloadCsv('/api/v1/seller/orders/export.csv', 'orders.csv')
+                }
+                className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+              >
+                <Download className="h-3 w-3 text-emerald-400" />
+                Orders CSV
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleDownloadCsv('/api/v1/seller/products/export.csv', 'products.csv')
+                }
+                className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+              >
+                <Download className="h-3 w-3 text-sky-400" />
+                Products CSV
+              </button>
+            </div>
+          </div>
           <ul className="space-y-2.5 text-xs">
             {sellerOrders.data?.map((o) => (
               <li
                 key={o.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+                className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3"
               >
-                <div>
-                  <p className="font-semibold text-slate-100">
-                    {o.shop_name} · {o.id.slice(0, 8)}
-                  </p>
-                  <p className="text-slate-400">
-                    {(o.subtotal_cents / 100).toLocaleString()} {o.currency} ·{' '}
-                    <span className="uppercase text-amber-300">{o.status}</span>
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-100">
+                      {o.shop_name} · {o.id.slice(0, 8)}
+                    </p>
+                    <p className="text-slate-400">
+                      {(o.subtotal_cents / 100).toLocaleString()} {o.currency} ·{' '}
+                      <span className="uppercase text-amber-300">{o.status}</span>
+                    </p>
+                    {o.tracking_number && (
+                      <p className="mt-0.5 font-mono text-[11px] text-sky-300">
+                        <Truck className="mr-1 inline h-3 w-3" />
+                        {o.carrier}: {o.tracking_number}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(o.status === 'paid' || o.status === 'processing') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShipOrderId(shipOrderId === o.id ? null : o.id)
+                        }
+                        className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-1 font-medium text-emerald-300 hover:bg-emerald-500/30"
+                      >
+                        <Truck className="h-3 w-3" />
+                        Ship + Track
+                      </button>
+                    )}
+                    {(NEXT_STATUS_ACTIONS[o.status] ?? []).map((act) => (
+                      <button
+                        key={act.next}
+                        type="button"
+                        onClick={() =>
+                          updateOrderStatus.mutate({ id: o.id, status: act.next })
+                        }
+                        className="rounded bg-sky-500/20 px-2 py-1 font-medium text-sky-300 hover:bg-sky-500/30"
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex gap-1.5">
-                  {(NEXT_STATUS_ACTIONS[o.status] ?? []).map((act) => (
+                {shipOrderId === o.id && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+                    <input
+                      value={shipCarrier}
+                      onChange={(e) => setShipCarrier(e.target.value)}
+                      placeholder="Carrier (e.g. Kerry Express)"
+                      className="w-36 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs"
+                    />
+                    <input
+                      value={shipTracking}
+                      onChange={(e) => setShipTracking(e.target.value)}
+                      placeholder="Tracking # (min 4 chars)"
+                      className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-mono"
+                    />
                     <button
-                      key={act.next}
                       type="button"
+                      disabled={shipTracking.trim().length < 4 || shipOrder.isPending}
                       onClick={() =>
-                        updateOrderStatus.mutate({ id: o.id, status: act.next })
+                        shipOrder.mutate({
+                          id: o.id,
+                          carrier: shipCarrier,
+                          tracking_number: shipTracking,
+                        })
                       }
-                      className="rounded bg-sky-500/20 px-2 py-1 font-medium text-sky-300 hover:bg-sky-500/30"
+                      className="rounded bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40"
                     >
-                      {act.label}
+                      Save Tracking
                     </button>
-                  ))}
-                </div>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -903,6 +1073,61 @@ export function SellerConsoleView({ token }: Props) {
           )}
         </section>
       </div>
+
+      {/* Product Q&A Management Inbox */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <HelpCircle className="h-4 w-4 text-sky-400" />
+          Product Q&amp;A Inbox ({sellerQuestions.data?.filter((q) => !q.answer).length ?? 0} unanswered /{' '}
+          {sellerQuestions.data?.length ?? 0} total)
+        </h3>
+        {!sellerQuestions.data || sellerQuestions.data.length === 0 ? (
+          <p className="text-xs text-slate-400">No buyer questions yet.</p>
+        ) : (
+          <ul className="space-y-2.5 text-xs">
+            {sellerQuestions.data.slice(0, 12).map((q) => (
+              <li
+                key={q.id}
+                className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-300">{q.product_title}</span>
+                  <span className="text-[11px] text-slate-400">
+                    Asked by {q.buyer_name}
+                  </span>
+                </div>
+                <p className="text-slate-200">Q: {q.question}</p>
+                {q.answer ? (
+                  <p className="rounded bg-slate-900 px-2.5 py-1.5 text-emerald-300">
+                    A: {q.answer}
+                  </p>
+                ) : (
+                  <div className="flex gap-2">
+                    <input
+                      value={qaDrafts[q.id] ?? ''}
+                      onChange={(e) =>
+                        setQaDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
+                      }
+                      placeholder="Write official seller answer..."
+                      className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={(qaDrafts[q.id] ?? '').trim().length < 2 || answerQuestion.isPending}
+                      onClick={() =>
+                        answerQuestion.mutate({ id: q.id, answer: qaDrafts[q.id] ?? '' })
+                      }
+                      className="rounded bg-emerald-500 px-3 py-1 font-semibold text-slate-950 disabled:opacity-40"
+                    >
+                      Answer
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   )
 }

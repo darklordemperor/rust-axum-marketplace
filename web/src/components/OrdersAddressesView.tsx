@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { MapPin, MessageSquare, PackageCheck, RotateCcw, Send, Trash2 } from 'lucide-react'
+import { Copy, MapPin, MessageSquare, PackageCheck, RotateCcw, Send, Trash2, Truck } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 
 import {
@@ -207,6 +207,10 @@ export function OrdersAddressesView({ token }: Props) {
       setReturnOrderId(null)
       setReturnReason('')
       setErrMsg(null)
+      notifyToast({
+        title: 'Return Requested',
+        subtitle: 'Merchant will review and refund to your wallet upon approval',
+      })
       void queryClient.invalidateQueries({ queryKey: ['returns'] })
     },
     onError: (err: Error) => setErrMsg(err.message),
@@ -343,7 +347,7 @@ export function OrdersAddressesView({ token }: Props) {
                 </div>
 
                 {!['cancelled', 'refunded'].includes(order.status) && (
-                  <div className="mt-2.5 flex items-center gap-1.5 text-[10px]">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
                     {['paid', 'processing', 'shipped', 'delivered'].map((step, idx) => {
                       const stages = ['paid', 'processing', 'shipped', 'delivered']
                       const curIdx = stages.indexOf(order.status)
@@ -361,6 +365,24 @@ export function OrdersAddressesView({ token }: Props) {
                         </span>
                       )
                     })}
+                    {order.tracking_number && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(order.tracking_number ?? '')
+                          notifyToast({
+                            title: 'Tracking Copied',
+                            subtitle: `${order.carrier ?? 'Carrier'}: ${order.tracking_number}`,
+                            tone: 'info',
+                          })
+                        }}
+                        className="ml-auto inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/10 px-2.5 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/20"
+                      >
+                        <Truck className="h-3 w-3" />
+                        {order.carrier ?? 'Carrier'}: {order.tracking_number}
+                        <Copy className="h-2.5 w-2.5" />
+                      </button>
+                    )}
                   </div>
                 )}
 

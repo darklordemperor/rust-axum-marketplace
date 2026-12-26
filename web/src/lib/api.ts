@@ -81,6 +81,7 @@ export interface ShopDto {
   slug: string
   description: string
   status: string
+  is_verified?: boolean
   created_at: string
 }
 
@@ -156,6 +157,8 @@ export interface OrderDto {
   subtotal_cents: number
   currency: string
   status: string
+  carrier?: string | null
+  tracking_number?: string | null
   created_at: string
   items: OrderItemDto[]
 }

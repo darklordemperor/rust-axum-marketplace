@@ -22,6 +22,7 @@ import {
 } from '../lib/api'
 import { type DisplayCurrency, formatDisplayPrice } from '../lib/i18n'
 import { notifyToast } from '../lib/toast'
+import { parseUrlState, syncUrlState } from '../lib/urlState'
 import { ProductDetailModal } from './ProductDetailModal'
 import { Select } from './Select'
 import { ShopStorefrontModal } from './ShopStorefrontModal'
@@ -47,8 +48,9 @@ export function CatalogView({
   onAddToCart,
 }: Props) {
   const queryClient = useQueryClient()
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const initialUrl = parseUrlState(window.location.search)
+  const [search, setSearch] = useState(initialUrl.q)
+  const [debouncedSearch, setDebouncedSearch] = useState(initialUrl.q)
   const [searchFocused, setSearchFocused] = useState(false)
   const [recentSearches, setRecentSearches] = useState<string[]>(() => {
     try {
@@ -58,7 +60,7 @@ export function CatalogView({
       return []
     }
   })
-  const [page, setPage] = useState(1)
+  const [page, setPage] = useState(initialUrl.page)
   const [categoryId, setCategoryId] = useState('')
   const [shopId, setShopId] = useState('')
   const [minPrice, setMinPrice] = useState('')
@@ -66,7 +68,25 @@ export function CatalogView({
   const [inStockOnly, setInStockOnly] = useState(false)
   const [sort, setSort] = useState<'newest' | 'price_asc' | 'price_desc'>('newest')
   const [selectedProduct, setSelectedProduct] = useState<ProductSummary | null>(null)
-  const [storefrontSlug, setStorefrontSlug] = useState<string | null>(null)
+  const [storefrontSlug, setStorefrontSlug] = useState<string | null>(initialUrl.shopSlug)
+
+  useEffect(() => {
+    syncUrlState({
+      q: debouncedSearch,
+      page,
+      productId: selectedProduct?.id ?? null,
+      shopSlug: storefrontSlug,
+    })
+  }, [debouncedSearch, page, selectedProduct, storefrontSlug])
+
+  useEffect(() => {
+    if (!initialUrl.productId) return
+    void apiRequest<ProductSummary>(`/api/v1/products/${initialUrl.productId}`)
+      .then((p) => setSelectedProduct(p))
+      .catch(() => {})
+    // Run once on initial deep-link load
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [compareItems, setCompareItems] = useState<ProductSummary[]>([])
   const [recentlyViewed, setRecentlyViewed] = useState<ProductSummary[]>(() => {
     try {
