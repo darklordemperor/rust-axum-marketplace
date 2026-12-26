@@ -52,7 +52,61 @@ export function SellerConsoleView({ token }: Props) {
 
   const [couponCode, setCouponCode] = useState('')
   const [couponPercent, setCouponPercent] = useState('15')
+  const [targetProductId, setTargetProductId] = useState('')
+  const [varSku, setVarSku] = useState('')
+  const [varLabel, setVarLabel] = useState('')
+  const [varPriceThb, setVarPriceThb] = useState('590')
+  const [varStock, setVarStock] = useState('5')
+  const [galleryUrl, setGalleryUrl] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const productsList = useQuery({
+    queryKey: ['seller-products-picker'],
+    queryFn: () =>
+      apiRequest<{ items: { id: string; title: string }[] }>('/api/v1/products?page_size=50'),
+  })
+
+  const activeTargetProductId = targetProductId || productsList.data?.items?.[0]?.id || ''
+
+  const addVariant = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/products/${activeTargetProductId}/variants`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          sku: varSku,
+          label: varLabel,
+          price_cents: Math.round(Number(varPriceThb) * 100),
+          stock: Number(varStock),
+        }),
+      }),
+    onSuccess: () => {
+      setVarSku('')
+      setVarLabel('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['variants', activeTargetProductId] })
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  })
+
+  const addGalleryImage = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/products/${activeTargetProductId}/images`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          url: galleryUrl,
+          alt_text: 'Gallery image',
+          is_primary: false,
+        }),
+      }),
+    onSuccess: () => {
+      setGalleryUrl('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['product-images', activeTargetProductId] })
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  })
 
   const analytics = useQuery({
     queryKey: ['seller-analytics', token],
@@ -511,6 +565,88 @@ export function SellerConsoleView({ token }: Props) {
                 className="rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
               >
                 Create
+              </button>
+            </form>
+          </div>
+
+          <div className="border-t border-slate-800 pt-4 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-100">
+              SKU Variants &amp; Multi-Image Gallery Manager
+            </h3>
+            <select
+              value={activeTargetProductId}
+              onChange={(e) => setTargetProductId(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            >
+              {productsList.data?.items.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                addVariant.mutate()
+              }}
+              className="grid grid-cols-2 gap-2"
+            >
+              <input
+                value={varSku}
+                onChange={(e) => setVarSku(e.target.value)}
+                placeholder="SKU (e.g. KB-BLU)"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <input
+                value={varLabel}
+                onChange={(e) => setVarLabel(e.target.value)}
+                placeholder="Label (e.g. Blue Switch)"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="number"
+                value={varPriceThb}
+                onChange={(e) => setVarPriceThb(e.target.value)}
+                placeholder="Price THB"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  value={varStock}
+                  onChange={(e) => setVarStock(e.target.value)}
+                  placeholder="Stock"
+                  className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="flex-1 rounded-lg bg-sky-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  + Variant
+                </button>
+              </div>
+            </form>
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                addGalleryImage.mutate()
+              }}
+              className="flex gap-2"
+            >
+              <input
+                value={galleryUrl}
+                onChange={(e) => setGalleryUrl(e.target.value)}
+                placeholder="Gallery Image URL (or S3 URL)"
+                required
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+              >
+                + Gallery
               </button>
             </form>
           </div>

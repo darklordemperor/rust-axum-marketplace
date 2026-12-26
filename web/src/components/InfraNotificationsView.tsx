@@ -49,6 +49,17 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     },
   })
 
+  const replayOutbox = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<OutboxEventDto>(`/api/v1/admin/outbox/${id}/retry`, {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] })
+    },
+  })
+
   const services = [
     { name: 'PostgreSQL 18', status: health?.database ?? 'unknown' },
     { name: 'Redis 7 Cache', status: health?.redis ?? 'unknown' },
@@ -171,15 +182,24 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                       topic: {ev.topic} · {ev.aggregate_type}:{ev.aggregate_id.slice(0, 8)}
                     </p>
                   </div>
-                  <span
-                    className={`rounded px-2 py-0.5 uppercase ${
-                      ev.status === 'published'
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-300'
-                    }`}
-                  >
-                    {ev.status}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 uppercase ${
+                        ev.status === 'published'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {ev.status}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => replayOutbox.mutate(ev.id)}
+                      className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-slate-800"
+                    >
+                      Replay
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>

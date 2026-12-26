@@ -18,6 +18,7 @@ import { InfraNotificationsView } from './components/InfraNotificationsView'
 import { OrdersAddressesView } from './components/OrdersAddressesView'
 import { SellerConsoleView } from './components/SellerConsoleView'
 import { type CartItem, cartLineKey } from './lib/cart'
+import { type DisplayCurrency, LABELS, type Locale } from './lib/i18n'
 import {
   ACCESS_TOKEN_KEY,
   REFRESH_TOKEN_KEY,
@@ -42,7 +43,10 @@ export default function App() {
     localStorage.getItem(ACCESS_TOKEN_KEY),
   )
   const [activeTab, setActiveTab] = useState<TabKey>('catalog')
+  const [locale, setLocale] = useState<Locale>('en')
+  const [currency, setCurrency] = useState<DisplayCurrency>('THB')
   const [cart, setCart] = useState<CartItem[]>([])
+  const t = LABELS[locale]
   const [showAuth, setShowAuth] = useState(false)
   const [authMode, setAuthMode] = useState<AuthMode>('login')
   const [email, setEmail] = useState('seller@demo.local')
@@ -256,16 +260,32 @@ export default function App() {
           <div className="flex items-center gap-3">
             <Store className="h-6 w-6 text-emerald-400" />
             <div>
-              <h1 className="text-base font-bold tracking-tight">
-                Rust Axum Modular Monolith Marketplace
-              </h1>
+              <h1 className="text-base font-bold tracking-tight">{t.appTitle}</h1>
               <p className="text-xs text-slate-400">
-                PostgreSQL 18 · Redis 7 · Kafka KRaft · SeaweedFS S3 · Mailpit
+                PostgreSQL 18 · Redis 7 · Kafka KRaft · SeaweedFS S3 · Mailpit · {currency}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setLocale(locale === 'en' ? 'th' : 'en')}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            >
+              {locale.toUpperCase()}
+            </button>
+            <select
+              aria-label="Currency"
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value as DisplayCurrency)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+            >
+              <option value="THB">THB</option>
+              <option value="USD">USD</option>
+              <option value="JPY">JPY</option>
+              <option value="EUR">EUR</option>
+            </select>
             <button
               type="button"
               onClick={() => setActiveTab('infra')}
