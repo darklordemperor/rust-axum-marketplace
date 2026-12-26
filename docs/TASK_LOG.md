@@ -120,3 +120,20 @@ Stack: **Rust (Axum 0.8 + Tokio + SQLx)** · **PostgreSQL 18** · **Redis 7** ·
 | 8 | Playwright Web E2E Suite & Mobile Store Tests | `web/playwright.config.ts`, `web/e2e/marketplace.spec.ts`, `mobile/src/store/cart.test.ts`, `.github/workflows/ci.yml` | `web` Vitest 2/2 passed; `mobile` `npm test` 2/2 passed + `tsc --noEmit` 0 errors |
 | 9 | Authenticated k6 Stress Suite & Optimized Docker Build | `k6/marketplace-load.js`, `backend/Dockerfile` | Authenticated k6 scenarios (wallet, cart, orders, flash sales, related) + Cargo dependency layer cache & `HEALTHCHECK` |
 | 10 | Kubernetes Production Deployment Pack | `deploy/k8s/*.yaml`, `deploy/k8s/README.md` | Namespace, ConfigMap/Secret template, non-root Deployments, Prometheus scrape annotations, Ingress (WS/SSE), and HPA |
+
+---
+
+## Enterprise Marketplace Maturity & Ops (Batch 5, Small → Big)
+
+| # | Task | Key Files | Verification |
+|---:|---|---|---|
+| 1 | Playwright E2E Script & Web Test Harness | `web/package.json`, `web/e2e/marketplace.spec.ts` | `test:e2e` script wired; Vitest & `oxlint` 0 errors / 0 warnings |
+| 2 | Seller Console Gallery & SKU Variant Manager | `web/src/components/SellerConsoleView.tsx` | Direct UI forms to add SKU variants and gallery images to any product |
+| 3 | Verified-Purchase Reviews, Review Images & Seller Replies | `backend/migrations/20261227000008_batch5_enterprise_marketplace.sql`, `backend/src/modules/reviews/mod.rs` | `verified_purchase` auto-check + `POST /api/v1/seller/reviews/{id}/reply` verified in `batch5_integration` |
+| 4 | Low-Stock Alerts & Seller Low-Stock KPI | `backend/src/modules/orders/mod.rs`, `backend/src/modules/shops/mod.rs` | Emits `LowStockAlert` outbox event when stock ≤ `low_stock_threshold` + `low_stock_products` KPI |
+| 5 | Shop Followers & Public Shop Storefront | `backend/src/modules/shops/mod.rs` | `GET /api/v1/shops/{slug}`, `POST/DELETE /api/v1/shops/{id}/follow` verified in `batch5_integration` |
+| 6 | Dynamic Per-Shop Shipping Profiles | `backend/src/modules/shops/mod.rs`, `backend/src/modules/orders/mod.rs` | `PUT /api/v1/shops/{id}/shipping` + Standard/Express & free-shipping threshold in checkout |
+| 7 | i18n (TH/EN) & Multi-Currency Display Rates | `backend/src/modules/system/mod.rs`, `web/src/lib/i18n.ts`, `web/src/App.tsx` | Redis-cached `GET /api/v1/currency/rates` + TH/EN & THB/USD/JPY/EUR header controls |
+| 8 | 2FA TOTP & Active Session Management | `backend/src/modules/auth/mod.rs` | `/auth/2fa/setup`, `/verify`, `/disable` + `GET/DELETE /api/v1/auth/sessions` verified in `batch5_integration` |
+| 9 | Advanced Promotions (Fixed Amount & Auto-Apply) | `backend/src/modules/coupons/mod.rs`, `backend/src/modules/orders/mod.rs` | Supports `discount_type: fixed|percent`, `fixed_discount_cents`, and `auto_apply` fallback |
+| 10 | Outbox/DLQ Replay & OpenTelemetry Tempo Stack | `backend/src/modules/system/mod.rs`, `web/src/components/InfraNotificationsView.tsx`, `docker/otel/**`, `docker/tempo/**`, `compose.yaml` | `POST /api/v1/admin/outbox/{id}/retry` + Replay UI button + OTel Collector & Tempo services |

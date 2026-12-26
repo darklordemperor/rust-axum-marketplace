@@ -127,6 +127,29 @@ services:
     ports:
       - "3005:3000"
 
+  tempo:
+    profiles: ["monitoring"]
+    image: grafana/tempo:latest
+    container_name: rust-marketplace-tempo
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./docker/tempo/tempo.yaml:/etc/tempo.yaml:ro
+    ports:
+      - "3205:3200"
+
+  otel-collector:
+    profiles: ["monitoring"]
+    image: otel/opentelemetry-collector:latest
+    container_name: rust-marketplace-otel
+    command: ["--config=/etc/otel-collector.yaml"]
+    volumes:
+      - ./docker/otel/otel-collector.yaml:/etc/otel-collector.yaml:ro
+    depends_on:
+      - tempo
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+
 volumes:
   postgres_data:
   seaweed_data:
