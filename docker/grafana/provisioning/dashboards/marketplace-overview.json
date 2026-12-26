@@ -1,0 +1,37 @@
+{
+  "title": "Rust Axum Marketplace Overview",
+  "uid": "rust-axum-marketplace",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "HTTP Requests Total",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "marketplace_http_requests_total" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Kafka Outbox Published",
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "marketplace_outbox_published_total" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Kafka Consumed (Deduped)",
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "marketplace_kafka_consumed_total" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Redis Cache Hits",
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "expr": "marketplace_redis_cache_hits_total" }]
+    }
+  ]
+}
