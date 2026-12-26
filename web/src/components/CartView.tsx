@@ -7,21 +7,32 @@ import {
   apiRequest,
 } from '../lib/api'
 import { type CartItem, cartLineKey } from '../lib/cart'
+import { type DisplayCurrency, formatDisplayPrice } from '../lib/i18n'
 import { notifyToast } from '../lib/toast'
 import { Select } from './Select'
 
 interface Props {
   token: string | null
   items: CartItem[]
+  currency?: DisplayCurrency
+  rates?: Record<string, number>
   onUpdateQty: (lineKey: string, delta: number) => void
   onClear: () => void
 }
 
-export function CartView({ token, items, onUpdateQty, onClear }: Props) {
+export function CartView({
+  token,
+  items,
+  currency = 'THB',
+  rates = { THB: 1, USD: 0.029, JPY: 4.45, EUR: 0.027 },
+  onUpdateQty,
+  onClear,
+}: Props) {
   const queryClient = useQueryClient()
   const [couponCode, setCouponCode] = useState('WELCOME10')
   const [useWallet, setUseWallet] = useState(false)
   const [paymentMode, setPaymentMode] = useState<'instant' | 'intent'>('instant')
+  const [shippingMethod, setShippingMethod] = useState<'standard' | 'express'>('standard')
   const [simulateFailure, setSimulateFailure] = useState(false)
   const [lastCheckout, setLastCheckout] = useState<CheckoutResponse | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -49,6 +60,7 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
           coupon_code: couponCode.trim() || undefined,
           use_wallet: useWallet,
           payment_mode: paymentMode,
+          shipping_method: shippingMethod,
           simulate_payment_failure: simulateFailure,
         }),
       })
@@ -77,6 +89,36 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
     },
   })
 
+  const simulatePayment = useMutation({
+    mutationFn: ({ intentId, outcome }: { intentId: string; outcome: 'succeeded' | 'failed' }) =>
+      apiRequest<{ status: string; already_processed: boolean }>(
+        `/api/v1/dev/payments/${intentId}/simulate`,
+        {
+          method: 'POST',
+          token,
+          body: JSON.stringify({ outcome }),
+        },
+      ),
+    onSuccess: (res) => {
+      setLastCheckout((prev) =>
+        prev ? { ...prev, payment_status: res.status === 'succeeded' ? 'paid' : 'failed' } : prev,
+      )
+      notifyToast({
+        title: `Payment ${res.status.toUpperCase()}`,
+        subtitle:
+          res.status === 'succeeded'
+            ? 'Signed webhook confirmed order payment'
+            : 'Reserved stock restored automatically',
+        tone: res.status === 'succeeded' ? 'success' : 'info',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['my-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['products'] })
+    },
+    onError: (err: Error) => {
+      notifyToast({ title: 'Simulation Failed', subtitle: err.message, tone: 'error' })
+    },
+  })
+
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-3 lg:col-span-2">
@@ -89,15 +131,44 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
                 : `Checkout Paid & Split Across ${lastCheckout.orders.length} Shop Order(s)`}
             </div>
             <p className="text-xs text-emerald-300/90">
-              Total: {(lastCheckout.total_cents / 100).toLocaleString()}{' '}
-              {lastCheckout.currency}
+              Total: {formatDisplayPrice(lastCheckout.total_cents, currency, rates)}
               {lastCheckout.discount_cents > 0
-                ? ` (Saved ${(lastCheckout.discount_cents / 100).toLocaleString()} with ${lastCheckout.coupon_code})`
+                ? ` (Saved ${formatDisplayPrice(lastCheckout.discount_cents, currency, rates)} with ${lastCheckout.coupon_code})`
                 : ''}
               {lastCheckout.payment_status === 'pending'
                 ? ' · Awaiting signed webhook confirmation (/api/v1/webhooks/payments).'
                 : ' · Kafka Outbox event enqueued!'}
             </p>
+            {lastCheckout.payment_status === 'pending' && lastCheckout.payment_intent_id && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={simulatePayment.isPending}
+                  onClick={() =>
+                    simulatePayment.mutate({
+                      intentId: lastCheckout.payment_intent_id!,
+                      outcome: 'succeeded',
+                    })
+                  }
+                  className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                >
+                  Simulate Payment Succeeded (HMAC)
+                </button>
+                <button
+                  type="button"
+                  disabled={simulatePayment.isPending}
+                  onClick={() =>
+                    simulatePayment.mutate({
+                      intentId: lastCheckout.payment_intent_id!,
+                      outcome: 'failed',
+                    })
+                  }
+                  className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
+                >
+                  Simulate Payment Failed (Release Stock)
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -163,9 +234,24 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
           <div className="flex justify-between text-slate-200">
             <span>Subtotal</span>
             <span className="font-mono font-bold text-emerald-400">
-              {(subtotalCents / 100).toLocaleString()} THB
+              {formatDisplayPrice(subtotalCents, currency, rates)}
             </span>
           </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="text-xs text-slate-400">Shipping Method</label>
+          <Select
+            ariaLabel="Shipping Method"
+            size="sm"
+            className="w-full"
+            value={shippingMethod}
+            onChange={(v) => setShippingMethod(v as 'standard' | 'express')}
+            options={[
+              { value: 'standard', label: 'Standard Shipping (Free over 1,000 THB)' },
+              { value: 'express', label: 'Express Shipping (+120 THB / shop)' },
+            ]}
+          />
         </div>
 
         <div className="space-y-1.5">

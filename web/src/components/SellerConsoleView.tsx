@@ -60,7 +60,46 @@ export function SellerConsoleView({ token }: Props) {
   const [varPriceThb, setVarPriceThb] = useState('590')
   const [varStock, setVarStock] = useState('5')
   const [galleryUrl, setGalleryUrl] = useState('')
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const breakdown = useQuery({
+    queryKey: ['seller-analytics-breakdown', token],
+    queryFn: () =>
+      apiRequest<{
+        daily_revenue: { day: string; orders: number; revenue_cents: number }[]
+        top_products: { product_id: string; title: string; units_sold: number; revenue_cents: number }[]
+      }>('/api/v1/seller/analytics/breakdown', { token }),
+  })
+
+  const sellerReviews = useQuery({
+    queryKey: ['seller-reviews', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          buyer_name: string
+          rating: number
+          comment: string
+          seller_reply?: string | null
+        }[]
+      >('/api/v1/seller/reviews', { token }),
+  })
+
+  const replyReview = useMutation({
+    mutationFn: ({ id, reply }: { id: string; reply: string }) =>
+      apiRequest(`/api/v1/seller/reviews/${id}/reply`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ reply }),
+      }),
+    onSuccess: (_d, vars) => {
+      setReplyDrafts((prev) => ({ ...prev, [vars.id]: '' }))
+      notifyToast({ title: 'Reply Posted', subtitle: 'Visible on product reviews' })
+      void queryClient.invalidateQueries({ queryKey: ['seller-reviews'] })
+    },
+    onError: (e: Error) => notifyToast({ title: 'Reply Failed', subtitle: e.message, tone: 'error' }),
+  })
 
   const productsList = useQuery({
     queryKey: ['seller-products-picker'],
@@ -664,6 +703,109 @@ export function SellerConsoleView({ token }: Props) {
               </button>
             </form>
           </div>
+        </section>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
+          <h3 className="flex items-center gap-2 text-sm font-semibold">
+            <BarChart3 className="h-4 w-4 text-emerald-400" />
+            7-Day Revenue Trend &amp; Top Selling Products
+          </h3>
+          {breakdown.data && (
+            <>
+              <div className="flex h-28 items-end gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                {(() => {
+                  const maxRev = Math.max(
+                    1,
+                    ...breakdown.data.daily_revenue.map((d) => d.revenue_cents),
+                  )
+                  return breakdown.data.daily_revenue.map((d) => {
+                    const pct = Math.max(8, Math.round((d.revenue_cents / maxRev) * 100))
+                    return (
+                      <div key={d.day} className="flex flex-1 flex-col items-center gap-1">
+                        <div
+                          title={`${d.day}: ${(d.revenue_cents / 100).toLocaleString()} THB (${d.orders} orders)`}
+                          style={{ height: `${pct}%` }}
+                          className="w-full rounded-t bg-emerald-500/70 transition hover:bg-emerald-400"
+                        />
+                        <span className="font-mono text-[10px] text-slate-400">{d.day}</span>
+                      </div>
+                    )
+                  })
+                })()}
+              </div>
+              <ul className="space-y-1.5 text-xs">
+                {breakdown.data.top_products.length === 0 ? (
+                  <li className="text-slate-400">No completed sales yet.</li>
+                ) : (
+                  breakdown.data.top_products.map((tp) => (
+                    <li
+                      key={tp.product_id}
+                      className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-1.5"
+                    >
+                      <span className="truncate text-slate-200">
+                        {tp.title} ({tp.units_sold} sold)
+                      </span>
+                      <span className="font-mono text-emerald-400">
+                        {(tp.revenue_cents / 100).toLocaleString()} THB
+                      </span>
+                    </li>
+                  ))
+                )}
+              </ul>
+            </>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Customer Reviews &amp; Seller Replies ({sellerReviews.data?.length ?? 0})
+          </h3>
+          {sellerReviews.data?.length === 0 ? (
+            <p className="text-xs text-slate-400">No customer reviews yet.</p>
+          ) : (
+            <ul className="space-y-2.5 text-xs">
+              {sellerReviews.data?.slice(0, 6).map((rev) => (
+                <li
+                  key={rev.id}
+                  className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+                >
+                  <div className="flex justify-between">
+                    <span className="font-semibold text-slate-200">{rev.buyer_name}</span>
+                    <span className="text-amber-300">{'★'.repeat(rev.rating)}</span>
+                  </div>
+                  <p className="text-slate-300">{rev.comment}</p>
+                  {rev.seller_reply ? (
+                    <p className="rounded bg-slate-900 px-2 py-1 text-emerald-300">
+                      Replied: {rev.seller_reply}
+                    </p>
+                  ) : (
+                    <div className="flex gap-2">
+                      <input
+                        value={replyDrafts[rev.id] ?? ''}
+                        onChange={(e) =>
+                          setReplyDrafts((prev) => ({ ...prev, [rev.id]: e.target.value }))
+                        }
+                        placeholder="Write merchant reply..."
+                        className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={!(replyDrafts[rev.id] ?? '').trim()}
+                        onClick={() =>
+                          replyReview.mutate({ id: rev.id, reply: replyDrafts[rev.id] ?? '' })
+                        }
+                        className="rounded bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 disabled:opacity-40"
+                      >
+                        Reply
+                      </button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       </div>
     </div>

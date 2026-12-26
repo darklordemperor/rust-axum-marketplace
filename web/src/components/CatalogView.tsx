@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Heart, Search, ShoppingCart, Sparkles } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronLeft, ChevronRight, Heart, Search, ShoppingCart, Sparkles, Store } from 'lucide-react'
+import { useEffect, useState } from 'react'
 
 import {
   type CategoryDto,
@@ -10,26 +10,67 @@ import {
   type ShopDto,
   apiRequest,
 } from '../lib/api'
+import { type DisplayCurrency, formatDisplayPrice } from '../lib/i18n'
+import { notifyToast } from '../lib/toast'
 import { ProductDetailModal } from './ProductDetailModal'
 import { Select } from './Select'
+import { ShopStorefrontModal } from './ShopStorefrontModal'
 import { ProductGridSkeleton } from './Skeleton'
-import { notifyToast } from '../lib/toast'
+
+const RECENT_SEARCHES_KEY = 'marketplace_recent_searches_v1'
+const PAGE_SIZE = 24
 
 interface Props {
   token: string | null
   wishlistIds: Set<string>
+  currency?: DisplayCurrency
+  rates?: Record<string, number>
   onAddToCart: (p: ProductSummary, variant?: ProductVariantDto) => void
 }
 
-export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
+export function CatalogView({
+  token,
+  wishlistIds,
+  currency = 'THB',
+  rates = { THB: 1, USD: 0.029, JPY: 4.45, EUR: 0.027 },
+  onAddToCart,
+}: Props) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [searchFocused, setSearchFocused] = useState(false)
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_SEARCHES_KEY)
+      return raw ? (JSON.parse(raw) as string[]) : []
+    } catch {
+      return []
+    }
+  })
+  const [page, setPage] = useState(1)
   const [categoryId, setCategoryId] = useState('')
   const [shopId, setShopId] = useState('')
   const [minPrice, setMinPrice] = useState('')
   const [maxPrice, setMaxPrice] = useState('')
   const [sort, setSort] = useState<'newest' | 'price_asc' | 'price_desc'>('newest')
   const [selectedProduct, setSelectedProduct] = useState<ProductSummary | null>(null)
+  const [storefrontSlug, setStorefrontSlug] = useState<string | null>(null)
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const trimmed = search.trim()
+      setDebouncedSearch(trimmed)
+      setPage(1)
+      if (trimmed.length >= 2) {
+        setRecentSearches((prev) => {
+          const next = [trimmed, ...prev.filter((s) => s !== trimmed)].slice(0, 5)
+          localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next))
+          return next
+        })
+      }
+    }, 250)
+    return () => window.clearTimeout(id)
+  }, [search])
 
   const categories = useQuery({
     queryKey: ['categories'],
@@ -41,18 +82,37 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
     queryFn: () => apiRequest<ShopDto[]>('/api/v1/shops'),
   })
 
+  const suggestions = useQuery({
+    queryKey: ['search-suggestions', debouncedSearch],
+    queryFn: () =>
+      apiRequest<ProductListResponse>(
+        `/api/v1/products?q=${encodeURIComponent(debouncedSearch)}&page_size=5`,
+      ),
+    enabled: debouncedSearch.length >= 2 && searchFocused,
+  })
+
   const products = useQuery({
-    queryKey: ['products', search, categoryId, shopId, minPrice, maxPrice, sort],
+    queryKey: [
+      'products',
+      debouncedSearch,
+      categoryId,
+      shopId,
+      minPrice,
+      maxPrice,
+      sort,
+      page,
+    ],
     queryFn: () => {
       const params = new URLSearchParams()
-      if (search.trim()) params.set('q', search.trim())
+      params.set('page', String(page))
+      params.set('page_size', String(PAGE_SIZE))
+      if (debouncedSearch) params.set('q', debouncedSearch)
       if (categoryId) params.set('category_id', categoryId)
       if (shopId) params.set('shop_id', shopId)
       if (minPrice.trim()) params.set('min_price', String(Math.round(Number(minPrice) * 100)))
       if (maxPrice.trim()) params.set('max_price', String(Math.round(Number(maxPrice) * 100)))
       if (sort !== 'newest') params.set('sort', sort)
-      const qs = params.toString()
-      return apiRequest<ProductListResponse>(`/api/v1/products${qs ? `?${qs}` : ''}`)
+      return apiRequest<ProductListResponse>(`/api/v1/products?${params.toString()}`)
     },
   })
 
@@ -71,23 +131,79 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
     },
   })
 
+  const selectedShop = shops.data?.find((s) => s.id === shopId)
+  const total = products.data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const startIdx = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1
+  const endIdx = Math.min(page * PAGE_SIZE, total)
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-        <div className="relative min-w-[220px] flex-1">
+        <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <input
             value={search}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => window.setTimeout(() => setSearchFocused(false), 180)}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search products by title or description..."
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-9 pr-3 text-sm"
+            placeholder="Search 2,000+ products by title or description..."
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-9 pr-3 text-sm focus:border-emerald-500 focus:outline-none"
           />
+
+          {searchFocused &&
+            ((suggestions.data && suggestions.data.items.length > 0) ||
+              (search.trim().length === 0 && recentSearches.length > 0)) && (
+              <div className="absolute left-0 right-0 z-40 mt-1.5 rounded-xl border border-slate-700 bg-slate-900/95 p-2 shadow-2xl backdrop-blur">
+                {search.trim().length === 0 && recentSearches.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <p className="px-2 text-[11px] font-semibold uppercase text-slate-400">
+                      Recent Searches
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 px-1">
+                      {recentSearches.map((term) => (
+                        <button
+                          key={term}
+                          type="button"
+                          onMouseDown={() => setSearch(term)}
+                          className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 hover:border-emerald-500"
+                        >
+                          {term}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <ul className="space-y-1">
+                    {suggestions.data?.items.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          onMouseDown={() => setSelectedProduct(item)}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-slate-800"
+                        >
+                          <span className="truncate font-medium text-slate-100">
+                            {item.title}
+                          </span>
+                          <span className="shrink-0 font-mono text-emerald-400">
+                            {formatDisplayPrice(item.price_cents, currency, rates)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
         </div>
 
         <Select
           ariaLabel="Category filter"
           value={categoryId}
-          onChange={setCategoryId}
+          onChange={(v) => {
+            setCategoryId(v)
+            setPage(1)
+          }}
           options={[
             { value: '', label: 'All Categories' },
             ...(categories.data ?? []).map((c) => ({ value: c.id, label: c.name })),
@@ -97,18 +213,35 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
         <Select
           ariaLabel="Shop filter"
           value={shopId}
-          onChange={setShopId}
+          onChange={(v) => {
+            setShopId(v)
+            setPage(1)
+          }}
           options={[
             { value: '', label: 'All Shops' },
             ...(shops.data ?? []).map((s) => ({ value: s.id, label: s.name })),
           ]}
         />
 
+        {selectedShop && (
+          <button
+            type="button"
+            onClick={() => setStorefrontSlug(selectedShop.slug)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+          >
+            <Store className="h-3.5 w-3.5" />
+            Visit Storefront
+          </button>
+        )}
+
         <input
           type="number"
           min="0"
           value={minPrice}
-          onChange={(e) => setMinPrice(e.target.value)}
+          onChange={(e) => {
+            setMinPrice(e.target.value)
+            setPage(1)
+          }}
           placeholder="Min THB"
           className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm"
         />
@@ -116,7 +249,10 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
           type="number"
           min="0"
           value={maxPrice}
-          onChange={(e) => setMaxPrice(e.target.value)}
+          onChange={(e) => {
+            setMaxPrice(e.target.value)
+            setPage(1)
+          }}
           placeholder="Max THB"
           className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm"
         />
@@ -124,7 +260,10 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
         <Select
           ariaLabel="Sort products"
           value={sort}
-          onChange={(v) => setSort(v as 'newest' | 'price_asc' | 'price_desc')}
+          onChange={(v) => {
+            setSort(v as 'newest' | 'price_asc' | 'price_desc')
+            setPage(1)
+          }}
           options={[
             { value: 'newest', label: 'Sort: Newest' },
             { value: 'price_asc', label: 'Price: Low → High' },
@@ -142,82 +281,92 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
 
       {products.isLoading && <ProductGridSkeleton count={6} />}
 
-      {products.isSuccess && products.data.items.length === 0 && (
-        <p className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
-          No matching products found.
-        </p>
-      )}
-
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {products.data?.items.map((item) => {
-          const isSaved = wishlistIds.has(item.id)
+        {products.data?.items.map((product) => {
+          const isSaved = wishlistIds.has(product.id)
+          const shopForProduct = shops.data?.find((s) => s.id === product.shop_id)
           return (
             <div
-              key={item.id}
+              key={product.id}
               className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-slate-700"
             >
               <div>
-                {item.image_url ? (
-                  <img
-                    src={item.image_url}
-                    alt={item.title}
-                    className="mb-3 h-36 w-full cursor-pointer rounded-lg object-cover"
-                    onClick={() => setSelectedProduct(item)}
-                  />
-                ) : (
-                  <div
-                    onClick={() => setSelectedProduct(item)}
-                    className="mb-3 flex h-32 cursor-pointer items-center justify-center rounded-lg bg-gradient-to-br from-slate-800 to-slate-950 text-xs text-slate-500"
-                  >
-                    Click for details &amp; reviews
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedProduct(product)}
+                  className="mb-3 block w-full overflow-hidden rounded-lg bg-slate-950 text-left"
+                >
+                  {product.image_url ? (
+                    <img
+                      src={product.image_url}
+                      alt={product.title}
+                      className="h-36 w-full object-cover transition hover:scale-105"
+                    />
+                  ) : (
+                    <div className="flex h-36 items-center justify-center bg-gradient-to-br from-slate-800 to-slate-950 text-xs text-slate-400">
+                      Click for details &amp; reviews
+                    </div>
+                  )}
+                </button>
 
                 <div className="flex items-start justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedProduct(item)}
-                    className="text-left text-sm font-semibold text-slate-100 hover:text-emerald-300"
+                    onClick={() => setSelectedProduct(product)}
+                    className="text-left text-sm font-semibold text-slate-100 hover:text-emerald-400"
                   >
-                    {item.title}
+                    {product.title}
                   </button>
                   {token && (
                     <button
                       type="button"
+                      aria-label="Toggle wishlist"
                       onClick={() =>
-                        toggleWishlist.mutate({ id: item.id, saved: isSaved })
+                        toggleWishlist.mutate({ id: product.id, saved: isSaved })
                       }
-                      title={isSaved ? 'Remove from wishlist' : 'Save to wishlist'}
-                      className="rounded p-1 hover:bg-slate-800"
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-800"
                     >
                       <Heart
                         className={`h-4 w-4 ${
-                          isSaved ? 'fill-rose-500 text-rose-500' : 'text-slate-400'
+                          isSaved ? 'fill-rose-500 text-rose-500' : ''
                         }`}
                       />
                     </button>
                   )}
                 </div>
+
+                {shopForProduct && (
+                  <button
+                    type="button"
+                    onClick={() => setStorefrontSlug(shopForProduct.slug)}
+                    className="mt-1 inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
+                  >
+                    <Store className="h-3 w-3" />
+                    {shopForProduct.name}
+                  </button>
+                )}
+
                 <p className="mt-1 line-clamp-2 text-xs text-slate-400">
-                  {item.description}
+                  {product.description}
                 </p>
               </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
+              <div className="mt-4 flex items-center justify-between pt-2">
                 <div>
                   <p className="font-mono text-sm font-bold text-emerald-400">
-                    {(item.price_cents / 100).toLocaleString()} {item.currency}
+                    {formatDisplayPrice(product.price_cents, currency, rates)}
                   </p>
-                  <p className="text-[11px] text-slate-400">Stock: {item.stock}</p>
+                  <p className="text-[11px] text-slate-400">Stock: {product.stock}</p>
                 </div>
+
                 <button
                   type="button"
-                  disabled={item.stock === 0}
-                  onClick={() => onAddToCart(item)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  disabled={product.stock === 0}
+                  onClick={() => onAddToCart(product)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
                 >
                   <ShoppingCart className="h-3.5 w-3.5" />
-                  Add
+                  {product.stock === 0 ? 'Sold Out' : 'Add'}
                 </button>
               </div>
             </div>
@@ -225,12 +374,59 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
         })}
       </div>
 
+      {total > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-xs text-slate-300">
+          <span>
+            Showing <strong className="text-slate-100">{startIdx.toLocaleString()}</strong>–
+            <strong className="text-slate-100">{endIdx.toLocaleString()}</strong> of{' '}
+            <strong className="text-emerald-400">{total.toLocaleString()}</strong> products
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Prev
+            </button>
+            <span className="font-mono text-slate-200">
+              Page {page} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 disabled:opacity-40"
+            >
+              Next
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {selectedProduct && (
         <ProductDetailModal
           product={selectedProduct}
           token={token}
           onClose={() => setSelectedProduct(null)}
           onAddToCart={onAddToCart}
+        />
+      )}
+
+      {storefrontSlug && (
+        <ShopStorefrontModal
+          slug={storefrontSlug}
+          token={token}
+          currency={currency}
+          rates={rates}
+          onClose={() => setStorefrontSlug(null)}
+          onFilterShop={(sid) => {
+            setShopId(sid)
+            setPage(1)
+          }}
         />
       )}
     </div>

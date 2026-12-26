@@ -37,7 +37,74 @@ export function OrdersAddressesView({ token }: Props) {
   const [line1, setLine1] = useState('')
   const [city, setCity] = useState('Bangkok')
   const [postalCode, setPostalCode] = useState('10110')
+  const [totpCode, setTotpCode] = useState('')
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; current_dev_code: string } | null>(
+    null,
+  )
   const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const sessions = useQuery({
+    queryKey: ['auth-sessions', token],
+    queryFn: () =>
+      apiRequest<{ id: string; created_at: string; expires_at: string }[]>(
+        '/api/v1/auth/sessions',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
+  const setup2fa = useMutation({
+    mutationFn: () =>
+      apiRequest<{ secret: string; otpauth_uri: string; current_dev_code: string }>(
+        '/api/v1/auth/2fa/setup',
+        { method: 'POST', token },
+      ),
+    onSuccess: (data) => {
+      setTotpSetup({ secret: data.secret, current_dev_code: data.current_dev_code })
+      setTotpCode(data.current_dev_code)
+      notifyToast({
+        title: '2FA Secret Generated',
+        subtitle: `Dev code: ${data.current_dev_code}`,
+        tone: 'info',
+      })
+    },
+  })
+
+  const verify2fa = useMutation({
+    mutationFn: () =>
+      apiRequest<{ totp_enabled: boolean }>('/api/v1/auth/2fa/verify', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ code: totpCode }),
+      }),
+    onSuccess: () => {
+      setTotpSetup(null)
+      setTotpCode('')
+      notifyToast({ title: '2FA Enabled', subtitle: 'TOTP authenticator verified' })
+    },
+    onError: (e: Error) => notifyToast({ title: '2FA Verify Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const disable2fa = useMutation({
+    mutationFn: () =>
+      apiRequest<{ totp_enabled: boolean }>('/api/v1/auth/2fa/disable', {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: () => {
+      setTotpSetup(null)
+      notifyToast({ title: '2FA Disabled', tone: 'info' })
+    },
+  })
+
+  const revokeSession = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<void>(`/api/v1/auth/sessions/${id}`, { method: 'DELETE', token }),
+    onSuccess: () => {
+      notifyToast({ title: 'Session Revoked', tone: 'info' })
+      void queryClient.invalidateQueries({ queryKey: ['auth-sessions'] })
+    },
+  })
 
   const orders = useQuery({
     queryKey: ['my-orders', token],
@@ -426,6 +493,72 @@ export function OrdersAddressesView({ token }: Props) {
             Save Address
           </button>
         </form>
+
+        <div className="mt-6 space-y-3 border-t border-slate-800 pt-5">
+          <h4 className="text-sm font-semibold text-slate-100">
+            Account Security (2FA TOTP &amp; Active Sessions)
+          </h4>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setup2fa.mutate()}
+              className="rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
+            >
+              Setup 2FA TOTP
+            </button>
+            <button
+              type="button"
+              onClick={() => disable2fa.mutate()}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Disable 2FA
+            </button>
+          </div>
+          {totpSetup && (
+            <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-slate-950/70 p-3 text-xs">
+              <p className="font-mono text-[11px] text-slate-300">
+                Secret: {totpSetup.secret}
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="6-digit TOTP code"
+                  className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => verify2fa.mutate()}
+                  className="rounded bg-emerald-500 px-3 py-1 font-semibold text-slate-950"
+                >
+                  Verify
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="space-y-1.5 text-xs">
+            <p className="font-medium text-slate-400">
+              Active Sessions ({sessions.data?.length ?? 0})
+            </p>
+            {sessions.data?.slice(0, 5).map((s) => (
+              <div
+                key={s.id}
+                className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5"
+              >
+                <span className="font-mono text-[11px] text-slate-300">
+                  {s.id.slice(0, 8)} · exp {new Date(s.expires_at).toLocaleDateString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => revokeSession.mutate(s.id)}
+                  className="rounded bg-rose-500/15 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/25"
+                >
+                  Revoke
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
       </section>
     </div>
   )

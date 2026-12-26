@@ -22,7 +22,7 @@ import { Select } from './components/Select'
 import { SellerConsoleView } from './components/SellerConsoleView'
 import { CardListSkeleton } from './components/Skeleton'
 import { type CartItem, cartLineKey } from './lib/cart'
-import { type DisplayCurrency, LABELS, type Locale } from './lib/i18n'
+import { type DisplayCurrency, LABELS, type Locale, formatDisplayPrice } from './lib/i18n'
 import { type ToastPayload, notifyToast, subscribeToast } from './lib/toast'
 import {
   ACCESS_TOKEN_KEY,
@@ -106,6 +106,14 @@ export default function App() {
     queryFn: () => apiRequest<HealthResponse>('/health'),
     refetchInterval: 10_000,
   })
+
+  const currencyRates = useQuery({
+    queryKey: ['currency-rates'],
+    queryFn: () =>
+      apiRequest<{ base: string; rates: Record<string, number> }>('/api/v1/currency/rates'),
+    staleTime: 300_000,
+  })
+  const rates = currencyRates.data?.rates ?? { THB: 1, USD: 0.029, JPY: 4.45, EUR: 0.027 }
 
   const me = useQuery({
     queryKey: ['me', token],
@@ -649,6 +657,8 @@ export default function App() {
           <CatalogView
             token={token}
             wishlistIds={wishlistIds}
+            currency={currency}
+            rates={rates}
             onAddToCart={handleAddToCart}
           />
         )}
@@ -679,7 +689,7 @@ export default function App() {
                     <div>
                       <p className="font-medium">{item.title}</p>
                       <p className="text-xs text-slate-400">
-                        {(item.price_cents / 100).toLocaleString()} {item.currency}
+                        {formatDisplayPrice(item.price_cents, currency, rates)}
                       </p>
                     </div>
                     <button
@@ -700,6 +710,8 @@ export default function App() {
           <CartView
             token={token}
             items={cart}
+            currency={currency}
+            rates={rates}
             onUpdateQty={handleUpdateQty}
             onClear={() => setCart([])}
           />
