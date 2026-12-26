@@ -442,3 +442,43 @@ export function postOrderMessage(
     body: JSON.stringify({ body }),
   });
 }
+
+export interface ProductQuestionDto {
+  id: string;
+  product_id: string;
+  buyer_id: string;
+  buyer_name: string;
+  question: string;
+  answer: string | null;
+  created_at: string;
+}
+
+export function fetchProductQuestions(productId: string): Promise<ProductQuestionDto[]> {
+  return apiFetch<ProductQuestionDto[]>(`/api/v1/products/${productId}/questions`);
+}
+
+export function askProductQuestion(
+  token: string,
+  productId: string,
+  question: string
+): Promise<ProductQuestionDto> {
+  return apiFetch<ProductQuestionDto>(`/api/v1/products/${productId}/questions`, {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ question }),
+  });
+}
+
+export function subscribeBackInStock(token: string, productId: string): Promise<void> {
+  return apiFetch<void>(`/api/v1/products/${productId}/notify-stock`, {
+    method: 'POST',
+    token,
+  });
+}
+
+export function cancelMyOrder(token: string, orderId: string): Promise<OrderDto> {
+  return apiFetch<OrderDto>(`/api/v1/orders/${orderId}/cancel`, {
+    method: 'POST',
+    token,
+  });
+}

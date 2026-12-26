@@ -290,6 +290,48 @@
         }
       }
     },
+    "/api/v1/admin/shops/{id}/verify": {
+      "patch": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "admin_verify_shop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shop ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyShopRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Shop verification badge updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShopDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "tags": [
@@ -389,6 +431,48 @@
         "responses": {
           "200": {
             "description": "User role updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/suspend": {
+      "patch": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "admin_update_user_suspension",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserSuspensionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "User suspension status updated",
             "content": {
               "application/json": {
                 "schema": {
@@ -2250,6 +2334,48 @@
         }
       }
     },
+    "/api/v1/seller/orders/{id}/ship": {
+      "patch": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "ship_seller_order",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShipOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Order marked shipped with carrier and tracking number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/seller/orders/{id}/shipment/advance": {
       "post": {
         "tags": [
@@ -2324,6 +2450,19 @@
         }
       }
     },
+    "/api/v1/seller/products/export.csv": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "export_seller_products_csv",
+        "responses": {
+          "200": {
+            "description": "CSV export of seller products"
+          }
+        }
+      }
+    },
     "/api/v1/seller/products/import-csv": {
       "post": {
         "tags": [
@@ -2347,6 +2486,29 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CsvImportResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/questions": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_seller_questions",
+        "responses": {
+          "200": {
+            "description": "Product questions for seller shops (unanswered first)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SellerProductQuestionDto"
+                  }
                 }
               }
             }
@@ -3096,6 +3258,7 @@
           "name",
           "slug",
           "status",
+          "is_verified",
           "created_at"
         ],
         "properties": {
@@ -3106,6 +3269,9 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "is_verified": {
+            "type": "boolean"
           },
           "name": {
             "type": "string"
@@ -3131,6 +3297,7 @@
           "role",
           "email_verified",
           "totp_enabled",
+          "is_suspended",
           "created_at"
         ],
         "properties": {
@@ -3150,6 +3317,9 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "is_suspended": {
+            "type": "boolean"
           },
           "role": {
             "type": "string"
@@ -4101,6 +4271,12 @@
             "type": "string",
             "format": "uuid"
           },
+          "carrier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checkout_id": {
             "type": "string",
             "format": "uuid"
@@ -4135,6 +4311,12 @@
           "subtotal_cents": {
             "type": "integer",
             "format": "int64"
+          },
+          "tracking_number": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -4883,6 +5065,58 @@
           }
         }
       },
+      "SellerProductQuestionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "product_title",
+          "buyer_id",
+          "buyer_name",
+          "question",
+          "created_at"
+        ],
+        "properties": {
+          "answer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answered_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "buyer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "buyer_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_title": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          }
+        }
+      },
       "ServerCartItemDto": {
         "type": "object",
         "required": [
@@ -5015,6 +5249,21 @@
           }
         }
       },
+      "ShipOrderRequest": {
+        "type": "object",
+        "required": [
+          "carrier",
+          "tracking_number"
+        ],
+        "properties": {
+          "carrier": {
+            "type": "string"
+          },
+          "tracking_number": {
+            "type": "string"
+          }
+        }
+      },
       "ShipmentDto": {
         "type": "object",
         "required": [
@@ -5085,6 +5334,7 @@
           "slug",
           "description",
           "status",
+          "is_verified",
           "created_at"
         ],
         "properties": {
@@ -5104,6 +5354,9 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "is_verified": {
+            "type": "boolean"
           },
           "name": {
             "type": "string"
@@ -5382,6 +5635,17 @@
           }
         }
       },
+      "UpdateUserSuspensionRequest": {
+        "type": "object",
+        "required": [
+          "is_suspended"
+        ],
+        "properties": {
+          "is_suspended": {
+            "type": "boolean"
+          }
+        }
+      },
       "UploadResponse": {
         "type": "object",
         "required": [
@@ -5472,6 +5736,17 @@
         "properties": {
           "token": {
             "type": "string"
+          }
+        }
+      },
+      "VerifyShopRequest": {
+        "type": "object",
+        "required": [
+          "is_verified"
+        ],
+        "properties": {
+          "is_verified": {
+            "type": "boolean"
           }
         }
       },

@@ -10,6 +10,7 @@ import {
 
 import { Text } from '@/components/Themed';
 import {
+  cancelMyOrder,
   fetchAddresses,
   fetchMyOrders,
   fetchNotifications,
@@ -135,6 +136,14 @@ export default function AccountScreen() {
     },
   });
 
+  const cancelMutation = useMutation({
+    mutationFn: (orderId: string) => cancelMyOrder(token!, orderId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['products'] });
+    },
+  });
+
   const sendMsgMutation = useMutation({
     mutationFn: () => postOrderMessage(token!, chatOrderId!, chatDraft),
     onSuccess: () => {
@@ -257,7 +266,15 @@ export default function AccountScreen() {
                   }>
                   <Text style={styles.smallBtnText}>Chat</Text>
                 </Pressable>
-                {item.status === 'paid' && (
+                {(item.status === 'pending_payment' || item.status === 'paid') && (
+                  <Pressable
+                    style={styles.smallBtn}
+                    disabled={cancelMutation.isPending}
+                    onPress={() => cancelMutation.mutate(item.id)}>
+                    <Text style={styles.smallBtnText}>Cancel</Text>
+                  </Pressable>
+                )}
+                {(item.status === 'paid' || item.status === 'delivered') && (
                   <Pressable
                     style={styles.smallBtn}
                     onPress={() => returnMutation.mutate(item.id)}>

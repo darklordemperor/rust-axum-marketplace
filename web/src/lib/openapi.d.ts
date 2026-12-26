@@ -148,6 +148,22 @@ export interface paths {
         patch: operations["admin_update_shop_status"];
         trace?: never;
     };
+    "/api/v1/admin/shops/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["admin_verify_shop"];
+        trace?: never;
+    };
     "/api/v1/admin/users": {
         parameters: {
             query?: never;
@@ -178,6 +194,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["admin_update_user_role"];
+        trace?: never;
+    };
+    "/api/v1/admin/users/{id}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["admin_update_user_suspension"];
         trace?: never;
     };
     "/api/v1/auth/2fa/disable": {
@@ -932,6 +964,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/seller/orders/{id}/ship": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["ship_seller_order"];
+        trace?: never;
+    };
     "/api/v1/seller/orders/{id}/shipment/advance": {
         parameters: {
             query?: never;
@@ -964,6 +1012,22 @@ export interface paths {
         patch: operations["update_seller_order_status"];
         trace?: never;
     };
+    "/api/v1/seller/products/export.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_seller_products_csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/seller/products/import-csv": {
         parameters: {
             query?: never;
@@ -974,6 +1038,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["import_products_csv"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/seller/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_seller_questions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1350,6 +1430,7 @@ export interface components {
             created_at: string;
             /** Format: uuid */
             id: string;
+            is_verified: boolean;
             name: string;
             /** Format: uuid */
             owner_id: string;
@@ -1364,6 +1445,7 @@ export interface components {
             email_verified: boolean;
             /** Format: uuid */
             id: string;
+            is_suspended: boolean;
             role: string;
             totp_enabled: boolean;
         };
@@ -1647,6 +1729,7 @@ export interface components {
         OrderDto: {
             /** Format: uuid */
             buyer_id: string;
+            carrier?: string | null;
             /** Format: uuid */
             checkout_id: string;
             /** Format: date-time */
@@ -1661,6 +1744,7 @@ export interface components {
             status: string;
             /** Format: int64 */
             subtotal_cents: number;
+            tracking_number?: string | null;
         };
         OrderInvoiceDto: {
             buyer_email: string;
@@ -1895,6 +1979,22 @@ export interface components {
             /** Format: int64 */
             total_shops: number;
         };
+        SellerProductQuestionDto: {
+            answer?: string | null;
+            /** Format: date-time */
+            answered_at?: string | null;
+            /** Format: uuid */
+            buyer_id: string;
+            buyer_name: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            product_id: string;
+            product_title: string;
+            question: string;
+        };
         ServerCartItemDto: {
             currency: string;
             /** Format: uuid */
@@ -1938,6 +2038,10 @@ export interface components {
             shop_name: string;
             status: string;
         };
+        ShipOrderRequest: {
+            carrier: string;
+            tracking_number: string;
+        };
         ShipmentDto: {
             carrier: string;
             /** Format: uuid */
@@ -1966,6 +2070,7 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            is_verified: boolean;
             name: string;
             /** Format: uuid */
             owner_id: string;
@@ -2050,6 +2155,9 @@ export interface components {
         UpdateUserRoleRequest: {
             role: string;
         };
+        UpdateUserSuspensionRequest: {
+            is_suspended: boolean;
+        };
         UploadResponse: {
             object_key: string;
             url: string;
@@ -2075,6 +2183,9 @@ export interface components {
         };
         VerifyEmailRequest: {
             token: string;
+        };
+        VerifyShopRequest: {
+            is_verified: boolean;
         };
         VerifyTwoFaRequest: {
             code: string;
@@ -2334,6 +2445,33 @@ export interface operations {
             };
         };
     };
+    admin_verify_shop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shop ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyShopRequest"];
+            };
+        };
+        responses: {
+            /** @description Shop verification badge updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminShopDto"];
+                };
+            };
+        };
+    };
     admin_list_users: {
         parameters: {
             query?: {
@@ -2376,6 +2514,33 @@ export interface operations {
         };
         responses: {
             /** @description User role updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserDto"];
+                };
+            };
+        };
+    };
+    admin_update_user_suspension: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserSuspensionRequest"];
+            };
+        };
+        responses: {
+            /** @description User suspension status updated */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3730,6 +3895,33 @@ export interface operations {
             };
         };
     };
+    ship_seller_order: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShipOrderRequest"];
+            };
+        };
+        responses: {
+            /** @description Order marked shipped with carrier and tracking number */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderDto"];
+                };
+            };
+        };
+    };
     advance_order_shipment: {
         parameters: {
             query?: never;
@@ -3780,6 +3972,24 @@ export interface operations {
             };
         };
     };
+    export_seller_products_csv: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description CSV export of seller products */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     import_products_csv: {
         parameters: {
             query?: never;
@@ -3800,6 +4010,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CsvImportResponse"];
+                };
+            };
+        };
+    };
+    list_seller_questions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Product questions for seller shops (unanswered first) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SellerProductQuestionDto"][];
                 };
             };
         };

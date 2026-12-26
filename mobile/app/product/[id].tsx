@@ -12,11 +12,14 @@ import {
 
 import { Text } from '@/components/Themed';
 import {
+  askProductQuestion,
   fetchProduct,
+  fetchProductQuestions,
   fetchRelatedProducts,
   fetchReviews,
   fetchVariants,
   submitReview,
+  subscribeBackInStock,
 } from '@/src/lib/api';
 import { useAuthStore } from '@/src/store/auth';
 import { useCartStore } from '@/src/store/cart';
@@ -28,6 +31,8 @@ export default function ProductDetailScreen() {
   const addItem = useCartStore((s) => s.addItem);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
+  const [questionDraft, setQuestionDraft] = useState('');
+  const [waitlistMsg, setWaitlistMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
 
@@ -53,6 +58,28 @@ export default function ProductDetailScreen() {
     queryKey: ['related-products', id],
     queryFn: () => fetchRelatedProducts(id!),
     enabled: Boolean(id),
+  });
+
+  const questions = useQuery({
+    queryKey: ['product-questions', id],
+    queryFn: () => fetchProductQuestions(id!),
+    enabled: Boolean(id),
+  });
+
+  const askMutation = useMutation({
+    mutationFn: () => askProductQuestion(token!, id!, questionDraft),
+    onSuccess: () => {
+      setQuestionDraft('');
+      setErrMsg(null);
+      void queryClient.invalidateQueries({ queryKey: ['product-questions', id] });
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  });
+
+  const waitlistMutation = useMutation({
+    mutationFn: () => subscribeBackInStock(token!, id!),
+    onSuccess: () => setWaitlistMsg('Subscribed! We will alert you when back in stock.'),
+    onError: (e: Error) => setErrMsg(e.message),
   });
 
   const reviewMutation = useMutation({
@@ -115,6 +142,15 @@ export default function ProductDetailScreen() {
                   : 'Add to Cart'}
             </Text>
           </Pressable>
+          {activeStock === 0 && token && (
+            <Pressable
+              style={styles.reviewBtn}
+              disabled={waitlistMutation.isPending}
+              onPress={() => waitlistMutation.mutate()}>
+              <Text style={styles.primaryBtnText}>Notify Me When Back in Stock</Text>
+            </Pressable>
+          )}
+          {waitlistMsg ? <Text style={styles.price}>{waitlistMsg}</Text> : null}
         </View>
 
         {variants.data && variants.data.length > 0 && (
@@ -190,6 +226,41 @@ export default function ProductDetailScreen() {
                 {rev.buyer_name} · {'★'.repeat(rev.rating)}
               </Text>
               <Text style={styles.muted}>{rev.comment}</Text>
+            </View>
+          ))}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>
+            Product Q&amp;A ({questions.data?.length ?? 0})
+          </Text>
+          {token ? (
+            <View style={{ gap: 8 }}>
+              <TextInput
+                value={questionDraft}
+                onChangeText={setQuestionDraft}
+                placeholder="Ask the seller a question..."
+                placeholderTextColor="#94a3b8"
+                style={styles.input}
+              />
+              <Pressable
+                style={styles.primaryBtn}
+                disabled={questionDraft.trim().length < 4 || askMutation.isPending}
+                onPress={() => askMutation.mutate()}>
+                <Text style={styles.primaryBtnText}>Post Question</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Text style={styles.muted}>Sign in to ask a question.</Text>
+          )}
+          {questions.data?.map((q) => (
+            <View key={q.id} style={styles.reviewItem}>
+              <Text style={styles.variantLabel}>
+                Q ({q.buyer_name}): {q.question}
+              </Text>
+              <Text style={q.answer ? styles.price : styles.muted}>
+                {q.answer ? `A: ${q.answer}` : 'Awaiting seller answer...'}
+              </Text>
             </View>
           ))}
         </View>
