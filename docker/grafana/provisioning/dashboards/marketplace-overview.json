@@ -32,6 +32,30 @@
       "title": "Redis Cache Hits",
       "gridPos": { "h": 6, "w": 6, "x": 18, "y": 0 },
       "targets": [{ "expr": "marketplace_redis_cache_hits_total" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "HTTP Request Latency p95 (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(marketplace_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95 latency"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP Responses by Status Class",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "targets": [
+        {
+          "expr": "marketplace_http_responses_total",
+          "legendFormat": "{{status_class}}"
+        }
+      ]
     }
   ]
 }

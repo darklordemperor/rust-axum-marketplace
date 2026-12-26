@@ -11,9 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     config::AppConfig,
-    infra::{
-        kafka::KafkaPublisher, mailer::Mailer, redis::RedisCache, storage::ObjectStorage,
-    },
+    infra::{kafka::KafkaPublisher, mailer::Mailer, redis::RedisCache, storage::ObjectStorage},
 };
 
 #[derive(Clone, Default)]
@@ -36,6 +34,41 @@ impl ChatHub {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct NotificationHub {
+    channels: Arc<RwLock<HashMap<Uuid, broadcast::Sender<String>>>>,
+}
+
+impl NotificationHub {
+    pub fn sender_for(&self, user_id: Uuid) -> broadcast::Sender<String> {
+        if let Ok(guard) = self.channels.read()
+            && let Some(tx) = guard.get(&user_id)
+        {
+            return tx.clone();
+        }
+        let mut guard = self
+            .channels
+            .write()
+            .expect("notification hub lock poisoned");
+        guard
+            .entry(user_id)
+            .or_insert_with(|| broadcast::channel(64).0)
+            .clone()
+    }
+
+    pub fn publish(&self, user_id: Uuid, payload_json: String) {
+        if let Ok(guard) = self.channels.read()
+            && let Some(tx) = guard.get(&user_id)
+        {
+            let _ = tx.send(payload_json);
+        }
+    }
+}
+
+/// Lock-free latency histogram buckets in milliseconds:
+/// <=5ms, <=25ms, <=100ms, <=250ms, <=1000ms, +Inf.
+pub const LATENCY_BUCKET_BOUNDS_SECS: [f64; 5] = [0.005, 0.025, 0.1, 0.25, 1.0];
+
 #[derive(Debug)]
 pub struct RuntimeMetrics {
     pub started_at: Instant,
@@ -44,6 +77,12 @@ pub struct RuntimeMetrics {
     pub kafka_consumed: AtomicU64,
     pub cache_hits: AtomicU64,
     pub cache_misses: AtomicU64,
+    pub status_2xx: AtomicU64,
+    pub status_4xx: AtomicU64,
+    pub status_5xx: AtomicU64,
+    pub latency_buckets: [AtomicU64; 6],
+    pub latency_sum_micros: AtomicU64,
+    pub latency_count: AtomicU64,
 }
 
 impl RuntimeMetrics {
@@ -55,11 +94,49 @@ impl RuntimeMetrics {
             kafka_consumed: AtomicU64::new(0),
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
+            status_2xx: AtomicU64::new(0),
+            status_4xx: AtomicU64::new(0),
+            status_5xx: AtomicU64::new(0),
+            latency_buckets: [
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+            ],
+            latency_sum_micros: AtomicU64::new(0),
+            latency_count: AtomicU64::new(0),
         }
     }
 
     pub fn inc_requests(&self) {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_http_response(&self, status_code: u16, elapsed_micros: u64) {
+        match status_code {
+            200..=399 => {
+                self.status_2xx.fetch_add(1, Ordering::Relaxed);
+            }
+            400..=499 => {
+                self.status_4xx.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {
+                self.status_5xx.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.latency_sum_micros
+            .fetch_add(elapsed_micros, Ordering::Relaxed);
+        self.latency_count.fetch_add(1, Ordering::Relaxed);
+
+        let secs = elapsed_micros as f64 / 1_000_000.0;
+        for (i, bound) in LATENCY_BUCKET_BOUNDS_SECS.iter().enumerate() {
+            if secs <= *bound {
+                self.latency_buckets[i].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.latency_buckets[5].fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn inc_outbox_published(&self) {
@@ -88,6 +165,26 @@ impl RuntimeMetrics {
             self.cache_misses.load(Ordering::Relaxed),
         )
     }
+
+    pub fn http_snapshot(&self) -> (u64, u64, u64, [u64; 6], f64, u64) {
+        let buckets = [
+            self.latency_buckets[0].load(Ordering::Relaxed),
+            self.latency_buckets[1].load(Ordering::Relaxed),
+            self.latency_buckets[2].load(Ordering::Relaxed),
+            self.latency_buckets[3].load(Ordering::Relaxed),
+            self.latency_buckets[4].load(Ordering::Relaxed),
+            self.latency_buckets[5].load(Ordering::Relaxed),
+        ];
+        let sum_secs = self.latency_sum_micros.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+        (
+            self.status_2xx.load(Ordering::Relaxed),
+            self.status_4xx.load(Ordering::Relaxed),
+            self.status_5xx.load(Ordering::Relaxed),
+            buckets,
+            sum_secs,
+            self.latency_count.load(Ordering::Relaxed),
+        )
+    }
 }
 
 impl Default for RuntimeMetrics {
@@ -104,6 +201,7 @@ pub struct AppState {
     pub storage: ObjectStorage,
     pub mailer: Mailer,
     pub chat_hub: ChatHub,
+    pub notification_hub: NotificationHub,
     pub config: AppConfig,
     pub metrics: Arc<RuntimeMetrics>,
 }

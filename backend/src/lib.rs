@@ -6,17 +6,19 @@ pub mod modules;
 pub mod openapi;
 pub mod state;
 
+use std::time::Instant;
+
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::HeaderName,
+    http::{HeaderName, HeaderValue, Method, header},
     middleware::{self, Next},
     response::Response,
     routing::get,
 };
 use tower_http::{
     compression::CompressionLayer,
-    cors::CorsLayer,
+    cors::{AllowOrigin, Any, CorsLayer},
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     trace::TraceLayer,
 };
@@ -25,13 +27,97 @@ use utoipa::OpenApi;
 use crate::{infra::ratelimit::rate_limit_middleware, openapi::ApiDoc, state::AppState};
 
 const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
+const TRACEPARENT_HEADER: HeaderName = HeaderName::from_static("traceparent");
 
 async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let started = Instant::now();
+    let incoming_trace = req.headers().get(&TRACEPARENT_HEADER).cloned();
+    let incoming_req_id = req.headers().get(&REQUEST_ID_HEADER).cloned();
     state.metrics.inc_requests();
-    next.run(req).await
+    let mut response = next.run(req).await;
+    let elapsed_micros = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+    state
+        .metrics
+        .record_http_response(response.status().as_u16(), elapsed_micros);
+
+    if let Some(tp) = incoming_trace {
+        response.headers_mut().insert(TRACEPARENT_HEADER, tp);
+    } else if let Some(rid) = incoming_req_id
+        && let Ok(rid_str) = rid.to_str()
+    {
+        let clean = rid_str.replace('-', "");
+        let trace_id = format!("{:0<32}", &clean[..clean.len().min(32)]);
+        let span_id = &trace_id[..16];
+        if let Ok(val) = HeaderValue::from_str(&format!("00-{trace_id}-{span_id}-01")) {
+            response.headers_mut().insert(TRACEPARENT_HEADER, val);
+        }
+    }
+    response
+}
+
+async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    res
+}
+
+fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
+    let allow_methods = [
+        Method::GET,
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ];
+    let allow_headers = [
+        header::AUTHORIZATION,
+        header::CONTENT_TYPE,
+        HeaderName::from_static("idempotency-key"),
+        REQUEST_ID_HEADER,
+        TRACEPARENT_HEADER,
+        HeaderName::from_static("x-payment-signature"),
+    ];
+    let expose_headers = [
+        REQUEST_ID_HEADER,
+        TRACEPARENT_HEADER,
+        HeaderName::from_static("x-next-cursor"),
+    ];
+
+    if allowed_origins.iter().any(|o| o == "*") {
+        CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(allow_methods)
+            .allow_headers(allow_headers)
+            .expose_headers(expose_headers)
+    } else {
+        let origins: Vec<HeaderValue> = allowed_origins
+            .iter()
+            .filter_map(|o| HeaderValue::from_str(o).ok())
+            .collect();
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins))
+            .allow_methods(allow_methods)
+            .allow_headers(allow_headers)
+            .expose_headers(expose_headers)
+    }
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let cors = build_cors_layer(&state.config.cors_allowed_origins);
     Router::new()
         .route("/api-docs/openapi.json", get(openapi_json))
         .merge(modules::router())
@@ -39,12 +125,13 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), track_metrics))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .layer(PropagateRequestIdLayer::new(REQUEST_ID_HEADER))
         .layer(SetRequestIdLayer::new(REQUEST_ID_HEADER, MakeRequestUuid))
         .layer(CompressionLayer::new())
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -74,7 +161,7 @@ mod tests {
         config::AppConfig,
         infra::{mailer::Mailer, storage::ObjectStorage},
         modules::orders::is_valid_transition,
-        state::{AppState, ChatHub, RuntimeMetrics},
+        state::{AppState, ChatHub, NotificationHub, RuntimeMetrics},
     };
 
     fn test_state() -> AppState {
@@ -90,6 +177,7 @@ mod tests {
                 config.smtp_from.clone(),
             ),
             chat_hub: ChatHub::default(),
+            notification_hub: NotificationHub::default(),
             config,
             metrics: Arc::new(RuntimeMetrics::new()),
         }
@@ -99,7 +187,12 @@ mod tests {
     async fn health_endpoint_reports_modular_monolith_and_request_id() {
         let app = build_router(test_state());
         let response = app
-            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
 
@@ -189,10 +282,80 @@ mod tests {
 
     #[test]
     fn order_status_transition_rules_are_enforced() {
+        assert!(is_valid_transition("pending_payment", "paid"));
+        assert!(is_valid_transition("pending_payment", "cancelled"));
         assert!(is_valid_transition("paid", "processing"));
         assert!(is_valid_transition("paid", "cancelled"));
         assert!(is_valid_transition("processing", "shipped"));
         assert!(is_valid_transition("shipped", "delivered"));
         assert!(!is_valid_transition("delivered", "cancelled"));
+    }
+
+    #[tokio::test]
+    async fn security_headers_traceparent_and_latency_histogram_are_present() {
+        let app = build_router(test_state());
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(response.headers().get("x-frame-options").unwrap(), "DENY");
+        assert!(response.headers().contains_key("traceparent"));
+
+        let metrics_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics/prometheus")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = metrics_res.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains("marketplace_http_request_duration_seconds_bucket"));
+        assert!(text.contains("marketplace_http_responses_total{status_class=\"2xx\"}"));
+    }
+
+    #[test]
+    fn magic_byte_image_validation_and_hmac_webhook_work() {
+        use crate::modules::{
+            commerce::is_valid_settlement_transition,
+            orders::{compute_hmac_sha256_hex, constant_time_eq},
+            system::detect_image_format,
+        };
+
+        assert_eq!(
+            detect_image_format(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some(("jpg", "image/jpeg"))
+        );
+        assert_eq!(
+            detect_image_format(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            Some(("png", "image/png"))
+        );
+        assert_eq!(detect_image_format(b"<script>alert(1)</script>"), None);
+
+        let sig = compute_hmac_sha256_hex(
+            b"secret-key",
+            br#"{"event_type":"payment_intent.succeeded"}"#,
+        );
+        assert_eq!(sig.len(), 64);
+        assert!(constant_time_eq(sig.as_bytes(), sig.as_bytes()));
+        assert!(!constant_time_eq(sig.as_bytes(), b"wrong"));
+
+        assert!(is_valid_settlement_transition("pending", "approved"));
+        assert!(is_valid_settlement_transition("approved", "paid_out"));
+        assert!(!is_valid_settlement_transition("paid_out", "pending"));
     }
 }

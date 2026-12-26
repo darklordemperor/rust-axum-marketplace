@@ -25,18 +25,20 @@ pub async fn enqueue_event<T: Serialize>(
     payload: &T,
 ) -> Result<(), AppError> {
     let event_id = Uuid::now_v7();
+    let trace_id = event_id.simple().to_string();
     let mut payload_json = serde_json::to_value(payload)
         .map_err(|e| AppError::Internal(format!("outbox payload serialize failed: {e}")))?;
 
     if let Some(obj) = payload_json.as_object_mut() {
         obj.insert("event_id".to_string(), serde_json::json!(event_id));
         obj.insert("event_type".to_string(), serde_json::json!(event_type));
+        obj.insert("trace_id".to_string(), serde_json::json!(trace_id));
     }
 
     sqlx::query(
         r#"
-        INSERT INTO outbox_events (id, aggregate_type, aggregate_id, topic, event_type, payload)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO outbox_events (id, aggregate_type, aggregate_id, topic, event_type, payload, trace_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
     )
     .bind(event_id)
@@ -45,6 +47,7 @@ pub async fn enqueue_event<T: Serialize>(
     .bind(topic)
     .bind(event_type)
     .bind(payload_json)
+    .bind(&trace_id)
     .execute(&mut **tx)
     .await?;
 

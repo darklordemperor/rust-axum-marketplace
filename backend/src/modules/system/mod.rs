@@ -75,7 +75,10 @@ pub struct UploadResponse {
 )]
 pub async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
     let database = match &state.db {
-        Some(pool) => match sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(pool).await {
+        Some(pool) => match sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(pool)
+            .await
+        {
             Ok(_) => "up",
             Err(_) => "down",
         },
@@ -118,8 +121,14 @@ pub async fn health_check(State(state): State<AppState>) -> Json<HealthResponse>
     responses((status = 200, description = "Runtime service and outbox metrics", body = MetricsResponse))
 )]
 pub async fn runtime_metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
-    let (uptime_seconds, total_requests, outbox_published, kafka_consumed, cache_hits, cache_misses) =
-        state.metrics.snapshot();
+    let (
+        uptime_seconds,
+        total_requests,
+        outbox_published,
+        kafka_consumed,
+        cache_hits,
+        cache_misses,
+    ) = state.metrics.snapshot();
     let outbox_pending = match &state.db {
         Some(pool) => sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM outbox_events WHERE status = 'pending'",
@@ -147,6 +156,7 @@ pub async fn runtime_metrics(State(state): State<AppState>) -> Json<MetricsRespo
 
 pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoResponse {
     let (uptime, requests, outbox_pub, kafka_cons, hits, misses) = state.metrics.snapshot();
+    let (s2xx, s4xx, s5xx, buckets, latency_sum, latency_count) = state.metrics.http_snapshot();
     let body = format!(
         "# HELP marketplace_uptime_seconds API uptime in seconds\n\
          # TYPE marketplace_uptime_seconds gauge\n\
@@ -154,6 +164,21 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
          # HELP marketplace_http_requests_total Total HTTP requests handled\n\
          # TYPE marketplace_http_requests_total counter\n\
          marketplace_http_requests_total {requests}\n\
+         # HELP marketplace_http_responses_total HTTP responses grouped by status class\n\
+         # TYPE marketplace_http_responses_total counter\n\
+         marketplace_http_responses_total{{status_class=\"2xx\"}} {s2xx}\n\
+         marketplace_http_responses_total{{status_class=\"4xx\"}} {s4xx}\n\
+         marketplace_http_responses_total{{status_class=\"5xx\"}} {s5xx}\n\
+         # HELP marketplace_http_request_duration_seconds HTTP request latency histogram\n\
+         # TYPE marketplace_http_request_duration_seconds histogram\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.005\"}} {b0}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.025\"}} {b1}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.1\"}} {b2}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.25\"}} {b3}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"1\"}} {b4}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"+Inf\"}} {b5}\n\
+         marketplace_http_request_duration_seconds_sum {latency_sum:.6}\n\
+         marketplace_http_request_duration_seconds_count {latency_count}\n\
          # HELP marketplace_outbox_published_total Outbox events published to Kafka\n\
          # TYPE marketplace_outbox_published_total counter\n\
          marketplace_outbox_published_total {outbox_pub}\n\
@@ -165,7 +190,13 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
          marketplace_redis_cache_hits_total {hits}\n\
          # HELP marketplace_redis_cache_misses_total Catalog Redis cache misses\n\
          # TYPE marketplace_redis_cache_misses_total counter\n\
-         marketplace_redis_cache_misses_total {misses}\n"
+         marketplace_redis_cache_misses_total {misses}\n",
+        b0 = buckets[0],
+        b1 = buckets[1],
+        b2 = buckets[2],
+        b3 = buckets[3],
+        b4 = buckets[4],
+        b5 = buckets[5],
     );
 
     (
@@ -204,6 +235,25 @@ pub async fn list_outbox_events(
     Ok(Json(rows))
 }
 
+const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Detects allowed image formats strictly by magic bytes so spoofed MIME headers or extensions are rejected.
+pub fn detect_image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF] {
+        return Some(("jpg", "image/jpeg"));
+    }
+    if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some(("png", "image/png"));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("webp", "image/webp"));
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        return Some(("gif", "image/gif"));
+    }
+    None
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/uploads/product-image",
@@ -223,25 +273,39 @@ pub async fn upload_product_image(
         .map_err(|e| AppError::BadRequest(format!("invalid multipart form: {e}")))?
     {
         if field.name() == Some("file") {
-            let content_type = field
-                .content_type()
-                .unwrap_or("application/octet-stream")
-                .to_string();
-            let file_name = field.file_name().unwrap_or("image.bin").to_string();
-            let ext = file_name.rsplit('.').next().unwrap_or("bin");
             let bytes = field
                 .bytes()
                 .await
                 .map_err(|e| AppError::BadRequest(format!("failed reading file: {e}")))?;
 
+            if bytes.is_empty() {
+                return Err(AppError::BadRequest("uploaded file is empty".to_string()));
+            }
+            if bytes.len() > MAX_IMAGE_BYTES {
+                return Err(AppError::BadRequest(format!(
+                    "image exceeds maximum allowed size of {} bytes",
+                    MAX_IMAGE_BYTES
+                )));
+            }
+
+            let (ext, content_type) = detect_image_format(&bytes).ok_or_else(|| {
+                AppError::BadRequest(
+                    "unsupported file format; only JPEG, PNG, WEBP, and GIF images are allowed"
+                        .to_string(),
+                )
+            })?;
+
             let object_key = format!("products/{}.{}", Uuid::now_v7(), ext);
             let url = state
                 .storage
-                .upload_bytes(&object_key, &content_type, bytes.to_vec())
+                .upload_bytes(&object_key, content_type, bytes.to_vec())
                 .await
                 .map_err(AppError::Internal)?;
 
-            return Ok((StatusCode::CREATED, Json(UploadResponse { object_key, url })));
+            return Ok((
+                StatusCode::CREATED,
+                Json(UploadResponse { object_key, url }),
+            ));
         }
     }
 

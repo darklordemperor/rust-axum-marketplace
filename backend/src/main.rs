@@ -4,14 +4,10 @@ use marketplace_api::{
     build_router,
     config::AppConfig,
     infra::{
-        kafka::KafkaPublisher,
-        kafka_consumer::spawn_kafka_consumer,
-        mailer::Mailer,
-        outbox::spawn_outbox_worker,
-        redis::RedisCache,
-        storage::ObjectStorage,
+        kafka::KafkaPublisher, kafka_consumer::spawn_kafka_consumer, mailer::Mailer,
+        outbox::spawn_outbox_worker, redis::RedisCache, storage::ObjectStorage,
     },
-    state::{AppState, ChatHub, RuntimeMetrics},
+    state::{AppState, ChatHub, NotificationHub, RuntimeMetrics},
 };
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -20,15 +16,22 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 async fn main() {
     dotenvy::dotenv().ok();
 
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,marketplace_api=debug,tower_http=debug".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
-
     let config = AppConfig::from_env();
+
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,marketplace_api=debug,tower_http=debug".into());
+
+    if config.log_format.eq_ignore_ascii_case("json") {
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer().json())
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer())
+            .init();
+    }
 
     let db = match PgPoolOptions::new()
         .max_connections(10)
@@ -60,7 +63,9 @@ async fn main() {
         }
     };
 
-    let kafka = match KafkaPublisher::connect(&config.kafka_brokers, &config.kafka_topic_orders).await {
+    let kafka = match KafkaPublisher::connect(&config.kafka_brokers, &config.kafka_topic_orders)
+        .await
+    {
         Ok(pub_client) => {
             tracing::info!(brokers = %config.kafka_brokers, "connected to Kafka (KRaft)");
             Some(Arc::new(pub_client))
@@ -90,6 +95,7 @@ async fn main() {
         storage,
         mailer,
         chat_hub: ChatHub::default(),
+        notification_hub: NotificationHub::default(),
         config,
         metrics: Arc::new(RuntimeMetrics::new()),
     };

@@ -15,6 +15,9 @@ pub struct AppConfig {
     pub smtp_from: String,
     pub jwt_secret: String,
     pub jwt_access_ttl_seconds: i64,
+    pub cors_allowed_origins: Vec<String>,
+    pub payment_webhook_secret: String,
+    pub log_format: String,
 }
 
 impl AppConfig {
@@ -31,25 +34,36 @@ impl AppConfig {
             env::var("REDIS_URL").unwrap_or_else(|_| "redis://localhost:6395".to_string());
         let kafka_brokers =
             env::var("KAFKA_BROKERS").unwrap_or_else(|_| "localhost:9096".to_string());
-        let kafka_topic_orders = env::var("KAFKA_TOPIC_ORDERS")
-            .unwrap_or_else(|_| "marketplace.orders".to_string());
+        let kafka_topic_orders =
+            env::var("KAFKA_TOPIC_ORDERS").unwrap_or_else(|_| "marketplace.orders".to_string());
         let s3_endpoint =
             env::var("S3_ENDPOINT").unwrap_or_else(|_| "http://localhost:8340".to_string());
-        let s3_bucket =
-            env::var("S3_BUCKET").unwrap_or_else(|_| "product-images".to_string());
+        let s3_bucket = env::var("S3_BUCKET").unwrap_or_else(|_| "product-images".to_string());
         let smtp_host = env::var("SMTP_HOST").unwrap_or_else(|_| "localhost".to_string());
         let smtp_port = env::var("SMTP_PORT")
             .ok()
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(1035);
-        let smtp_from = env::var("SMTP_FROM")
-            .unwrap_or_else(|_| "no-reply@rust-marketplace.local".to_string());
+        let smtp_from =
+            env::var("SMTP_FROM").unwrap_or_else(|_| "no-reply@rust-marketplace.local".to_string());
         let jwt_secret = env::var("JWT_SECRET")
             .unwrap_or_else(|_| "dev-only-change-me-at-least-32-chars-secret".to_string());
         let jwt_access_ttl_seconds = env::var("JWT_ACCESS_TTL_SECONDS")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(3600);
+        let cors_allowed_origins = env::var("CORS_ALLOWED_ORIGINS")
+            .unwrap_or_else(|_| {
+                "http://localhost:5173,http://localhost:5174,http://localhost:8081,http://localhost:19006"
+                    .to_string()
+            })
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let payment_webhook_secret = env::var("PAYMENT_WEBHOOK_SECRET")
+            .unwrap_or_else(|_| "dev-payment-webhook-secret-change-me".to_string());
+        let log_format = env::var("LOG_FORMAT").unwrap_or_else(|_| "text".to_string());
 
         Self {
             host,
@@ -65,6 +79,9 @@ impl AppConfig {
             smtp_from,
             jwt_secret,
             jwt_access_ttl_seconds,
+            cors_allowed_origins,
+            payment_webhook_secret,
+            log_format,
         }
     }
 

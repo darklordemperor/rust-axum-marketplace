@@ -81,18 +81,41 @@ pub fn spawn_kafka_consumer(state: AppState) {
                         .and_then(|v| v.as_str())
                         .unwrap_or("Order event processed.");
 
+                    let notif_id = Uuid::now_v7();
+                    let trace_id = payload
+                        .get("trace_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("none");
+                    tracing::info!(
+                        %event_id,
+                        %buyer_id,
+                        trace_id,
+                        "kafka consumer delivering notification"
+                    );
+
                     let _ = sqlx::query(
                         r#"
                         INSERT INTO notifications (id, user_id, title, body, kind)
                         VALUES ($1, $2, $3, $4, 'order')
                         "#,
                     )
-                    .bind(Uuid::now_v7())
+                    .bind(notif_id)
                     .bind(buyer_id)
                     .bind(title)
                     .bind(body)
                     .execute(pool)
                     .await;
+
+                    let sse_payload = serde_json::json!({
+                        "id": notif_id,
+                        "title": title,
+                        "body": body,
+                        "kind": "order",
+                        "is_read": false,
+                        "created_at": chrono::Utc::now(),
+                    })
+                    .to_string();
+                    state.notification_hub.publish(buyer_id, sse_payload);
 
                     if let Ok(Some(email)) =
                         sqlx::query_scalar::<_, String>("SELECT email FROM users WHERE id = $1")
