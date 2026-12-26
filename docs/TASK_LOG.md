@@ -69,3 +69,20 @@ Stack: **Rust (Axum 0.8 + Tokio + SQLx)** · **PostgreSQL 18** · **Redis 7** ·
 | 8 | End-to-End OpenAPI TypeScript Codegen | `scripts/generate-api-types.ps1`, `shared/openapi.json`, `web/src/lib/openapi.d.ts`, `mobile/src/lib/openapi.d.ts` | Generated via `openapi-typescript 7.13.0` |
 | 9 | Mobile Feature Parity | `mobile/app/product/[id].tsx`, `mobile/app/(tabs)/index.tsx`, `mobile/app/(tabs)/two.tsx`, `mobile/src/lib/api.ts` | `npx tsc --noEmit` (0 errors) |
 | 10 | Concurrency Test, k6 Load Script, Prometheus & Compose App/Monitoring Profiles | `backend/tests/concurrency_checkout.rs`, `k6/marketplace-load.js`, `docker/prometheus/prometheus.yml`, `compose.yaml` | 5-way race test passed (`1` created, `4` conflict, `0` stock); `PROMETHEUS_OK: True`; `COMPOSE_PROFILES: OK`; `cargo clippy -- -D warnings` (0 warnings) |
+
+---
+
+## Commerce Platform 10-Task Expansion (Batch 2, Small → Big)
+
+| # | Task | Key Files | Verification |
+|---:|---|---|---|
+| 1 | Variant-Aware Cart & Checkout | `migrations/20261226000005_commerce_platform.sql`, `modules/orders/mod.rs` | Live `VARIANT_WALLET_CHECKOUT` deducted variant SKU stock + recorded `variant_id` |
+| 2 | Email Verification & Password Reset (Mailpit) | `modules/auth/mod.rs` (`request-verify`, `verify-email`, `forgot-password`, `reset-password`) | Live `EMAIL_VERIFY_AND_RESET: OK` |
+| 3 | Admin Shop Moderation Queue | `modules/commerce/mod.rs` (`GET /admin/shops`, `PATCH /admin/shops/{id}/status`), `CommerceHubView.tsx` | Live `ADMIN_MODERATION: active (total_shops=2)` |
+| 4 | Flash Sales & Time-Boxed Campaigns | `modules/commerce/mod.rs`, `modules/orders/mod.rs`, `bin/seed.rs`, `CommerceHubView.tsx` | Live `FLASH_SALES: 1` (Sony WH-1000XM5 24h promo) |
+| 5 | Buyer Loyalty Points & Wallet Credits | `modules/commerce/mod.rs` (`/wallet`, `/wallet/topup`), `modules/orders/mod.rs` (`use_wallet`), `CartView.tsx` | Live wallet redeemed `50,000` cents (`total=599000`) & earned points on delivery (`BUYER_POINTS: 769`) |
+| 6 | CSV Bulk Product Import & Order Export | `modules/commerce/mod.rs` (`import-csv`, `export-csv`), `CommerceHubView.tsx` | Live `CSV_IMPORT: 1`, `CSV_EXPORT_HEADER: True` |
+| 7 | Simulated Carrier Parcel Tracking | `modules/orders/mod.rs` (auto-create on `shipped`), `modules/commerce/mod.rs` (`shipment/advance`) | Live `PARCEL_FINAL: delivered` (`packed → in_transit → out_for_delivery → delivered`) |
+| 8 | Seller Payout Settlements (5% Fee) | `modules/commerce/mod.rs` (`GET /seller/settlements`), `CommerceHubView.tsx` | Live `SETTLEMENTS: 1` auto-generated on parcel delivery |
+| 9 | Web Frontend Vitest Suite & Commerce Hub | `web/vitest.config.ts`, `web/src/components/CartView.test.tsx`, `web/src/components/CommerceHubView.tsx` | `npm test` (2/2 passed) + `npm run build` (1.75 s) |
+| 10 | Provisioned Grafana Dashboard & OpenAPI Sync | `docker/grafana/provisioning/**`, `compose.yaml`, `shared/openapi.json`, `web/src/lib/openapi.d.ts`, `mobile/src/lib/openapi.d.ts` | `cargo clippy -- -D warnings` (0 warnings); `openapi-typescript` synced both web & mobile |
