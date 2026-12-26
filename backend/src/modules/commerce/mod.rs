@@ -30,7 +30,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/wallet", get(get_my_wallet))
         .route("/api/v1/wallet/topup", post(topup_wallet_dev))
         // Task 6: CSV Bulk Product Import & Order Export
-        .route("/api/v1/seller/products/import-csv", post(import_products_csv))
+        .route(
+            "/api/v1/seller/products/import-csv",
+            post(import_products_csv),
+        )
         .route("/api/v1/seller/orders/export-csv", get(export_orders_csv))
         // Task 7: Carrier Parcel Tracking
         .route("/api/v1/orders/{id}/shipment", get(get_order_shipment))
@@ -38,8 +41,17 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/orders/{id}/shipment/advance",
             post(advance_order_shipment),
         )
-        // Task 8: Seller Payout Settlements
+        // Task 8: Seller Payout Settlements + Admin Payout Lifecycle
         .route("/api/v1/seller/settlements", get(list_seller_settlements))
+        .route(
+            "/api/v1/seller/settlements/export-csv",
+            get(export_settlements_csv),
+        )
+        .route("/api/v1/admin/settlements", get(admin_list_settlements))
+        .route(
+            "/api/v1/admin/settlements/{id}/status",
+            patch(admin_update_settlement_status),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -128,11 +140,21 @@ pub struct SettlementDto {
     pub shop_id: Uuid,
     pub shop_name: String,
     pub order_id: Uuid,
+    pub kind: String,
     pub gross_cents: i64,
     pub platform_fee_cents: i64,
     pub net_payout_cents: i64,
     pub status: String,
+    pub payout_reference: Option<String>,
+    pub approved_at: Option<DateTime<Utc>>,
+    pub paid_out_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateSettlementStatusRequest {
+    pub status: String,
+    pub payout_reference: Option<String>,
 }
 
 #[utoipa::path(
@@ -264,7 +286,9 @@ pub async fn create_flash_sale(
     let (owner_id, product_title, original_price_cents) =
         info.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
     if owner_id != auth.user_id && auth.role != "admin" {
-        return Err(AppError::Forbidden("you do not own this product".to_string()));
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
     }
     if payload.sale_price_cents < 0 || payload.max_qty <= 0 {
         return Err(AppError::BadRequest(
@@ -274,7 +298,8 @@ pub async fn create_flash_sale(
 
     let id = Uuid::now_v7();
     let starts_at = Utc::now();
-    let ends_at = starts_at + chrono::Duration::hours(payload.duration_hours.unwrap_or(24).clamp(1, 168));
+    let ends_at =
+        starts_at + chrono::Duration::hours(payload.duration_hours.unwrap_or(24).clamp(1, 168));
 
     sqlx::query(
         r#"
@@ -521,7 +546,11 @@ pub async fn export_orders_csv(
 
     let mut csv = String::from("order_id,shop_name,subtotal_cents,currency,status,created_at\n");
     for (id, shop, sub, cur, st, dt) in rows {
-        csv.push_str(&format!("{id},\"{}\",{sub},{cur},{st},{}\n", shop.replace('"', "\"\""), dt.to_rfc3339()));
+        csv.push_str(&format!(
+            "{id},\"{}\",{sub},{cur},{st},{}\n",
+            shop.replace('"', "\"\""),
+            dt.to_rfc3339()
+        ));
     }
 
     Ok(([(CONTENT_TYPE, "text/csv; charset=utf-8")], csv))
@@ -620,9 +649,9 @@ pub async fn advance_order_shipment(
 
         sqlx::query(
             r#"
-            INSERT INTO settlements (id, shop_id, order_id, gross_cents, platform_fee_cents, net_payout_cents, status)
-            VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-            ON CONFLICT (order_id) DO NOTHING
+            INSERT INTO settlements (id, shop_id, order_id, kind, gross_cents, platform_fee_cents, net_payout_cents, status)
+            VALUES ($1, $2, $3, 'order_payout', $4, $5, $6, 'pending')
+            ON CONFLICT (order_id, kind) DO NOTHING
             "#,
         )
         .bind(Uuid::now_v7())
@@ -680,8 +709,9 @@ pub async fn list_seller_settlements(
 
     let rows = sqlx::query_as::<_, SettlementDto>(
         r#"
-        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id,
-               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status, st.created_at
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
         FROM settlements st
         JOIN shops s ON s.id = st.shop_id
         WHERE s.owner_id = $1 OR $2 = 'admin'
@@ -695,4 +725,191 @@ pub async fn list_seller_settlements(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/settlements/export-csv",
+    tag = "Commerce",
+    responses((status = 200, description = "Downloadable CSV payout statement for seller"))
+)]
+pub async fn export_settlements_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SettlementDto>(
+        r#"
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
+        FROM settlements st
+        JOIN shops s ON s.id = st.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY st.created_at DESC
+        LIMIT 500
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = String::from(
+        "settlement_id,shop_name,order_id,kind,gross_cents,platform_fee_cents,net_payout_cents,status,payout_reference,created_at\n",
+    );
+    for r in rows {
+        let shop = r.shop_name.replace(',', " ");
+        let pref = r.payout_reference.unwrap_or_default().replace(',', " ");
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            r.id,
+            shop,
+            r.order_id,
+            r.kind,
+            r.gross_cents,
+            r.platform_fee_cents,
+            r.net_payout_cents,
+            r.status,
+            pref,
+            r.created_at.to_rfc3339()
+        ));
+    }
+
+    Ok(([(CONTENT_TYPE, "text/csv; charset=utf-8")], out))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/settlements",
+    tag = "Commerce",
+    responses((status = 200, description = "All platform settlements for admin payout operations", body = [SettlementDto]))
+)]
+pub async fn admin_list_settlements(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SettlementDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SettlementDto>(
+        r#"
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
+        FROM settlements st
+        JOIN shops s ON s.id = st.shop_id
+        ORDER BY st.created_at DESC
+        LIMIT 200
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub fn is_valid_settlement_transition(current: &str, next: &str) -> bool {
+    matches!(
+        (current, next),
+        ("pending", "approved") | ("approved", "paid_out") | ("pending", "paid_out")
+    )
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/settlements/{id}/status",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "Settlement ID")),
+    request_body = UpdateSettlementStatusRequest,
+    responses((status = 200, description = "Settlement payout status updated", body = SettlementDto))
+)]
+pub async fn admin_update_settlement_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(settlement_id): Path<Uuid>,
+    Json(payload): Json<UpdateSettlementStatusRequest>,
+) -> Result<Json<SettlementDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let next_status = payload.status.trim().to_lowercase();
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT status FROM settlements WHERE id = $1")
+            .bind(settlement_id)
+            .fetch_optional(pool)
+            .await?;
+
+    let current_status =
+        current.ok_or_else(|| AppError::NotFound("settlement not found".to_string()))?;
+
+    if !is_valid_settlement_transition(&current_status, &next_status) {
+        return Err(AppError::BadRequest(format!(
+            "cannot transition settlement from '{current_status}' to '{next_status}'"
+        )));
+    }
+
+    let payout_ref = payload
+        .payout_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if next_status == "paid_out" {
+                Some(format!(
+                    "PAYOUT-{}",
+                    settlement_id.simple().to_string()[..10].to_uppercase()
+                ))
+            } else {
+                None
+            }
+        });
+
+    sqlx::query(
+        r#"
+        UPDATE settlements
+        SET status = $1,
+            payout_reference = COALESCE($2, payout_reference),
+            approved_at = CASE WHEN $1 = 'approved' THEN COALESCE(approved_at, NOW()) ELSE approved_at END,
+            paid_out_at = CASE WHEN $1 = 'paid_out' THEN COALESCE(paid_out_at, NOW()) ELSE paid_out_at END
+        WHERE id = $3
+        "#,
+    )
+    .bind(&next_status)
+    .bind(&payout_ref)
+    .bind(settlement_id)
+    .execute(pool)
+    .await?;
+
+    let dto = sqlx::query_as::<_, SettlementDto>(
+        r#"
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
+        FROM settlements st
+        JOIN shops s ON s.id = st.shop_id
+        WHERE st.id = $1
+        "#,
+    )
+    .bind(settlement_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

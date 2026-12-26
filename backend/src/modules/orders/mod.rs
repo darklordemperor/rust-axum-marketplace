@@ -2,26 +2,28 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
     routing::{get, patch, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::{
-    auth::AuthUser,
-    error::AppError,
-    infra::outbox::enqueue_event,
-    state::AppState,
-};
+use crate::{auth::AuthUser, error::AppError, infra::outbox::enqueue_event, state::AppState};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/checkouts", post(create_checkout))
+        .route("/api/v1/webhooks/payments", post(handle_payment_webhook))
+        .route(
+            "/api/v1/admin/payments/expire-stale",
+            post(expire_stale_payment_intents),
+        )
         .route("/api/v1/orders", get(list_my_orders))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -30,10 +32,57 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/orders/{id}/status",
             patch(update_seller_order_status),
         )
-        .route(
-            "/api/v1/seller/returns/{id}",
-            patch(resolve_return_request),
-        )
+        .route("/api/v1/seller/returns/{id}", patch(resolve_return_request))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct OrderListQuery {
+    pub limit: Option<i64>,
+    pub cursor: Option<Uuid>,
+}
+
+/// Computes lowercase hex HMAC-SHA256 (RFC 2104) using `sha2::Sha256`.
+pub fn compute_hmac_sha256_hex(secret: &[u8], message: &[u8]) -> String {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if secret.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(secret);
+        key_block[..hashed.len()].copy_from_slice(&hashed);
+    } else {
+        key_block[..secret.len()].copy_from_slice(secret);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5Cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -52,6 +101,8 @@ pub struct CreateCheckoutRequest {
     pub use_wallet: bool,
     #[serde(default)]
     pub simulate_payment_failure: bool,
+    /// `"instant"` (default) or `"intent"` (async payment gateway flow with webhook confirmation).
+    pub payment_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -88,7 +139,29 @@ pub struct CheckoutResponse {
     pub currency: String,
     pub coupon_code: Option<String>,
     pub payment_status: String,
+    pub payment_intent_id: Option<Uuid>,
+    pub payment_client_secret: Option<String>,
     pub orders: Vec<OrderDto>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PaymentWebhookEvent {
+    pub event_type: String,
+    pub payment_intent_id: Uuid,
+    pub external_ref: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PaymentWebhookResponse {
+    pub payment_intent_id: Uuid,
+    pub checkout_id: Uuid,
+    pub status: String,
+    pub already_processed: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExpireIntentsResponse {
+    pub expired_count: usize,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -243,7 +316,12 @@ pub async fn create_checkout(
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
-        .or_else(|| payload.idempotency_key.clone().map(|s| s.trim().to_string()))
+        .or_else(|| {
+            payload
+                .idempotency_key
+                .clone()
+                .map(|s| s.trim().to_string())
+        })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| Uuid::now_v7().to_string());
 
@@ -277,6 +355,12 @@ pub async fn create_checkout(
         .fetch_all(pool)
         .await?;
         let orders = hydrate_orders(pool, rows).await?;
+        let intent_info: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, client_secret FROM payment_intents WHERE checkout_id = $1",
+        )
+        .bind(existing.id)
+        .fetch_optional(pool)
+        .await?;
         return Ok((
             StatusCode::OK,
             Json(CheckoutResponse {
@@ -288,6 +372,8 @@ pub async fn create_checkout(
                 currency: existing.currency,
                 coupon_code: existing.coupon_code,
                 payment_status: existing.payment_status,
+                payment_intent_id: intent_info.as_ref().map(|(id, _)| *id),
+                payment_client_secret: intent_info.map(|(_, secret)| secret),
                 orders,
             }),
         ));
@@ -392,7 +478,10 @@ pub async fn create_checkout(
                 prod.title, prod.stock, qty
             )));
         }
-        let eff_price = unit_price_override.get(&prod.id).copied().unwrap_or(prod.price_cents);
+        let eff_price = unit_price_override
+            .get(&prod.id)
+            .copied()
+            .unwrap_or(prod.price_cents);
         grand_subtotal += eff_price * i64::from(qty);
         items_by_shop
             .entry(prod.shop_id)
@@ -509,10 +598,22 @@ pub async fn create_checkout(
         }
     }
 
+    let is_intent_mode = payload
+        .payment_mode
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("intent"))
+        && final_total > 0;
+    let checkout_payment_status = if is_intent_mode { "pending" } else { "paid" };
+    let initial_order_status = if is_intent_mode {
+        "pending_payment"
+    } else {
+        "paid"
+    };
+
     sqlx::query(
         r#"
         INSERT INTO checkouts (id, buyer_id, idempotency_key, total_cents, discount_cents, wallet_used_cents, currency, coupon_code, payment_status)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'paid')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         "#,
     )
     .bind(checkout_id)
@@ -523,22 +624,45 @@ pub async fn create_checkout(
     .bind(wallet_used_cents)
     .bind(&currency)
     .bind(&applied_coupon)
+    .bind(checkout_payment_status)
     .execute(&mut *tx)
     .await?;
 
+    let mut payment_intent_id: Option<Uuid> = None;
+    let mut payment_client_secret: Option<String> = None;
+    if is_intent_mode {
+        let pi_id = Uuid::now_v7();
+        let secret = format!("pi_secret_{}", Uuid::now_v7().simple());
+        let expires_at = Utc::now() + chrono::Duration::minutes(15);
+        sqlx::query(
+            r#"
+            INSERT INTO payment_intents (id, checkout_id, buyer_id, provider, amount_cents, currency, status, client_secret, expires_at)
+            VALUES ($1, $2, $3, 'mock_gateway', $4, $5, 'pending_payment', $6, $7)
+            "#,
+        )
+        .bind(pi_id)
+        .bind(checkout_id)
+        .bind(auth.user_id)
+        .bind(final_total)
+        .bind(&currency)
+        .bind(&secret)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+        payment_intent_id = Some(pi_id);
+        payment_client_secret = Some(secret);
+    }
+
     let mut created_order_ids = Vec::new();
     for (shop_id, shop_items) in &items_by_shop {
-        let shop_subtotal: i64 = shop_items
-            .iter()
-            .map(|(_, q, ep)| ep * i64::from(*q))
-            .sum();
+        let shop_subtotal: i64 = shop_items.iter().map(|(_, q, ep)| ep * i64::from(*q)).sum();
         let order_id = Uuid::now_v7();
         created_order_ids.push(order_id);
 
         sqlx::query(
             r#"
             INSERT INTO orders (id, checkout_id, buyer_id, shop_id, subtotal_cents, currency, status)
-            VALUES ($1, $2, $3, $4, $5, $6, 'paid')
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
         )
         .bind(order_id)
@@ -547,6 +671,7 @@ pub async fn create_checkout(
         .bind(shop_id)
         .bind(shop_subtotal)
         .bind(&currency)
+        .bind(initial_order_status)
         .execute(&mut *tx)
         .await?;
 
@@ -648,84 +773,400 @@ pub async fn create_checkout(
             total_cents: final_total,
             currency,
             coupon_code: applied_coupon,
-            payment_status: "paid".to_string(),
+            payment_status: checkout_payment_status.to_string(),
+            payment_intent_id,
+            payment_client_secret,
             orders,
         }),
     ))
 }
 
 #[utoipa::path(
-    get,
-    path = "/api/v1/orders",
+    post,
+    path = "/api/v1/webhooks/payments",
     tag = "Orders",
-    responses((status = 200, description = "Buyer's split per-shop orders", body = [OrderDto]))
+    request_body = PaymentWebhookEvent,
+    responses(
+        (status = 200, description = "HMAC-verified payment webhook processed idempotently", body = PaymentWebhookResponse),
+        (status = 401, description = "Missing or invalid X-Payment-Signature", body = crate::error::ErrorEnvelope)
+    )
 )]
-pub async fn list_my_orders(
+pub async fn handle_payment_webhook(
     State(state): State<AppState>,
-    auth: AuthUser,
-) -> Result<Json<Vec<OrderDto>>, AppError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<PaymentWebhookResponse>, AppError> {
+    let provided_sig = headers
+        .get("x-payment-signature")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .ok_or_else(|| AppError::Unauthorized("missing X-Payment-Signature header".to_string()))?;
+
+    let expected_sig =
+        compute_hmac_sha256_hex(state.config.payment_webhook_secret.as_bytes(), &body);
+    let provided_clean = provided_sig.strip_prefix("sha256=").unwrap_or(provided_sig);
+    if !constant_time_eq(expected_sig.as_bytes(), provided_clean.as_bytes()) {
+        return Err(AppError::Unauthorized(
+            "invalid X-Payment-Signature".to_string(),
+        ));
+    }
+
+    let event: PaymentWebhookEvent = serde_json::from_slice(&body)
+        .map_err(|e| AppError::BadRequest(format!("invalid webhook JSON: {e}")))?;
+
     let pool = state
         .db
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
-    let rows = sqlx::query_as::<_, OrderRow>(
+    let mut tx = pool.begin().await?;
+    let pi_row: Option<(Uuid, Uuid, String, i64, String)> = sqlx::query_as(
+        r#"
+        SELECT checkout_id, buyer_id, status, amount_cents, TRIM(currency)
+        FROM payment_intents
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(event.payment_intent_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (checkout_id, buyer_id, current_status, amount_cents, currency) =
+        pi_row.ok_or_else(|| AppError::NotFound("payment intent not found".to_string()))?;
+
+    if current_status != "pending_payment" {
+        tx.commit().await?;
+        return Ok(Json(PaymentWebhookResponse {
+            payment_intent_id: event.payment_intent_id,
+            checkout_id,
+            status: current_status,
+            already_processed: true,
+        }));
+    }
+
+    let new_status = match event.event_type.as_str() {
+        "payment_intent.succeeded" => {
+            sqlx::query(
+                "UPDATE payment_intents SET status = 'succeeded', external_ref = COALESCE($1, external_ref), updated_at = NOW() WHERE id = $2",
+            )
+            .bind(&event.external_ref)
+            .bind(event.payment_intent_id)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query("UPDATE checkouts SET payment_status = 'paid' WHERE id = $1")
+                .bind(checkout_id)
+                .execute(&mut *tx)
+                .await?;
+
+            sqlx::query(
+                "UPDATE orders SET status = 'paid', updated_at = NOW() WHERE checkout_id = $1 AND status = 'pending_payment'",
+            )
+            .bind(checkout_id)
+            .execute(&mut *tx)
+            .await?;
+
+            let payload = serde_json::json!({
+                "checkout_id": checkout_id,
+                "payment_intent_id": event.payment_intent_id,
+                "buyer_id": buyer_id,
+                "amount_cents": amount_cents,
+                "currency": currency,
+                "notification_title": "Payment Confirmed",
+                "notification_body": format!("Your payment of {:.2} {} was confirmed.", amount_cents as f64 / 100.0, currency)
+            });
+            enqueue_event(
+                &mut tx,
+                "payment_intent",
+                event.payment_intent_id,
+                &state.config.kafka_topic_orders,
+                "PaymentSucceeded",
+                &payload,
+            )
+            .await?;
+
+            "succeeded"
+        }
+        "payment_intent.failed" => {
+            sqlx::query(
+                "UPDATE payment_intents SET status = 'failed', external_ref = COALESCE($1, external_ref), updated_at = NOW() WHERE id = $2",
+            )
+            .bind(&event.external_ref)
+            .bind(event.payment_intent_id)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query("UPDATE checkouts SET payment_status = 'failed' WHERE id = $1")
+                .bind(checkout_id)
+                .execute(&mut *tx)
+                .await?;
+
+            let order_ids: Vec<Uuid> = sqlx::query_scalar(
+                "UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE checkout_id = $1 AND status = 'pending_payment' RETURNING id",
+            )
+            .bind(checkout_id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            for oid in order_ids {
+                let items: Vec<(Uuid, Option<Uuid>, i32)> = sqlx::query_as(
+                    "SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = $1",
+                )
+                .bind(oid)
+                .fetch_all(&mut *tx)
+                .await?;
+
+                for (pid, vid, qty) in items {
+                    sqlx::query(
+                        "UPDATE products SET stock = stock + $1, updated_at = NOW() WHERE id = $2",
+                    )
+                    .bind(qty)
+                    .bind(pid)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    if let Some(variant_id) = vid {
+                        sqlx::query("UPDATE product_variants SET stock = stock + $1 WHERE id = $2")
+                            .bind(qty)
+                            .bind(variant_id)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+
+                    sqlx::query(
+                        "INSERT INTO stock_movements (id, product_id, variant_id, delta, reason, reference_id) VALUES ($1, $2, $3, $4, 'payment_failed_release', $5)",
+                    )
+                    .bind(Uuid::now_v7())
+                    .bind(pid)
+                    .bind(vid)
+                    .bind(qty)
+                    .bind(oid)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+
+            "failed"
+        }
+        other => {
+            return Err(AppError::BadRequest(format!(
+                "unsupported payment webhook event_type '{other}'"
+            )));
+        }
+    };
+
+    tx.commit().await?;
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix("catalog:products:default").await;
+    }
+
+    Ok(Json(PaymentWebhookResponse {
+        payment_intent_id: event.payment_intent_id,
+        checkout_id,
+        status: new_status.to_string(),
+        already_processed: false,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/payments/expire-stale",
+    tag = "Orders",
+    responses((status = 200, description = "Expired stale pending payment intents and restored reserved stock", body = ExpireIntentsResponse))
+)]
+pub async fn expire_stale_payment_intents(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ExpireIntentsResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let stale: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT id, checkout_id
+        FROM payment_intents
+        WHERE status = 'pending_payment' AND expires_at < NOW()
+        FOR UPDATE SKIP LOCKED
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let expired_count = stale.len();
+    for (pi_id, checkout_id) in stale {
+        sqlx::query(
+            "UPDATE payment_intents SET status = 'expired', updated_at = NOW() WHERE id = $1",
+        )
+        .bind(pi_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE checkouts SET payment_status = 'failed' WHERE id = $1")
+            .bind(checkout_id)
+            .execute(&mut *tx)
+            .await?;
+
+        let order_ids: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE checkout_id = $1 AND status = 'pending_payment' RETURNING id",
+        )
+        .bind(checkout_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        for oid in order_ids {
+            let items: Vec<(Uuid, Option<Uuid>, i32)> = sqlx::query_as(
+                "SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = $1",
+            )
+            .bind(oid)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            for (pid, vid, qty) in items {
+                sqlx::query(
+                    "UPDATE products SET stock = stock + $1, updated_at = NOW() WHERE id = $2",
+                )
+                .bind(qty)
+                .bind(pid)
+                .execute(&mut *tx)
+                .await?;
+                if let Some(variant_id) = vid {
+                    sqlx::query("UPDATE product_variants SET stock = stock + $1 WHERE id = $2")
+                        .bind(qty)
+                        .bind(variant_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(
+                    "INSERT INTO stock_movements (id, product_id, variant_id, delta, reason, reference_id) VALUES ($1, $2, $3, $4, 'payment_expired_release', $5)",
+                )
+                .bind(Uuid::now_v7())
+                .bind(pid)
+                .bind(vid)
+                .bind(qty)
+                .bind(oid)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+    }
+
+    tx.commit().await?;
+    Ok(Json(ExpireIntentsResponse { expired_count }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders",
+    tag = "Orders",
+    params(OrderListQuery),
+    responses((status = 200, description = "Cursor-paginated buyer split per-shop orders", body = [OrderDto]))
+)]
+pub async fn list_my_orders(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<OrderListQuery>,
+) -> Result<(HeaderMap, Json<Vec<OrderDto>>), AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let mut rows = sqlx::query_as::<_, OrderRow>(
         r#"
         SELECT o.id, o.checkout_id, o.buyer_id, o.shop_id, s.name AS shop_name,
                o.subtotal_cents, TRIM(o.currency) AS currency, o.status, o.created_at
         FROM orders o
         JOIN shops s ON s.id = o.shop_id
         WHERE o.buyer_id = $1
-        ORDER BY o.created_at DESC
-        LIMIT 50
+          AND ($2::uuid IS NULL OR o.id < $2)
+        ORDER BY o.id DESC
+        LIMIT $3
         "#,
     )
     .bind(auth.user_id)
+    .bind(query.cursor)
+    .bind(limit + 1)
     .fetch_all(pool)
     .await?;
 
-    Ok(Json(hydrate_orders(pool, rows).await?))
+    let mut headers = HeaderMap::new();
+    if rows.len() as i64 > limit {
+        rows.truncate(limit as usize);
+        if let Some(last) = rows.last()
+            && let Ok(val) = HeaderValue::from_str(&last.id.to_string())
+        {
+            headers.insert("x-next-cursor", val);
+        }
+    }
+
+    Ok((headers, Json(hydrate_orders(pool, rows).await?)))
 }
 
 #[utoipa::path(
     get,
     path = "/api/v1/seller/orders",
     tag = "Orders",
-    responses((status = 200, description = "Incoming orders for seller's shops", body = [OrderDto]))
+    params(OrderListQuery),
+    responses((status = 200, description = "Cursor-paginated incoming orders for seller's shops", body = [OrderDto]))
 )]
 pub async fn list_seller_orders(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<Vec<OrderDto>>, AppError> {
+    Query(query): Query<OrderListQuery>,
+) -> Result<(HeaderMap, Json<Vec<OrderDto>>), AppError> {
     auth.require_seller_or_admin()?;
     let pool = state
         .db
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
-    let rows = sqlx::query_as::<_, OrderRow>(
+    let limit = query.limit.unwrap_or(100).clamp(1, 100);
+    let mut rows = sqlx::query_as::<_, OrderRow>(
         r#"
         SELECT o.id, o.checkout_id, o.buyer_id, o.shop_id, s.name AS shop_name,
                o.subtotal_cents, TRIM(o.currency) AS currency, o.status, o.created_at
         FROM orders o
         JOIN shops s ON s.id = o.shop_id
-        WHERE s.owner_id = $1 OR $2 = 'admin'
-        ORDER BY o.created_at DESC
-        LIMIT 100
+        WHERE (s.owner_id = $1 OR $2 = 'admin')
+          AND ($3::uuid IS NULL OR o.id < $3)
+        ORDER BY o.id DESC
+        LIMIT $4
         "#,
     )
     .bind(auth.user_id)
     .bind(&auth.role)
+    .bind(query.cursor)
+    .bind(limit + 1)
     .fetch_all(pool)
     .await?;
 
-    Ok(Json(hydrate_orders(pool, rows).await?))
+    let mut headers = HeaderMap::new();
+    if rows.len() as i64 > limit {
+        rows.truncate(limit as usize);
+        if let Some(last) = rows.last()
+            && let Ok(val) = HeaderValue::from_str(&last.id.to_string())
+        {
+            headers.insert("x-next-cursor", val);
+        }
+    }
+
+    Ok((headers, Json(hydrate_orders(pool, rows).await?)))
 }
 
 pub fn is_valid_transition(current: &str, next: &str) -> bool {
     matches!(
         (current, next),
-        ("paid", "processing")
+        ("pending_payment", "paid")
+            | ("pending_payment", "cancelled")
+            | ("paid", "processing")
             | ("paid", "cancelled")
             | ("processing", "shipped")
             | ("processing", "cancelled")
@@ -1070,6 +1511,31 @@ pub async fn resolve_return_request(
             .bind(pid)
             .bind(qty)
             .bind(order_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // Reconcile seller ledger: if an order_payout settlement already exists, record a negative refund_clawback entry
+        if let Some((shop_id, gross_cents, fee_cents, net_cents)) = sqlx::query_as::<_, (Uuid, i64, i64, i64)>(
+            "SELECT shop_id, gross_cents, platform_fee_cents, net_payout_cents FROM settlements WHERE order_id = $1 AND kind = 'order_payout'",
+        )
+        .bind(order_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            sqlx::query(
+                r#"
+                INSERT INTO settlements (id, shop_id, order_id, kind, gross_cents, platform_fee_cents, net_payout_cents, status)
+                VALUES ($1, $2, $3, 'refund_clawback', $4, $5, $6, 'pending')
+                ON CONFLICT (order_id, kind) DO NOTHING
+                "#,
+            )
+            .bind(Uuid::now_v7())
+            .bind(shop_id)
+            .bind(order_id)
+            .bind(-gross_cents)
+            .bind(-fee_cents)
+            .bind(-net_cents)
             .execute(&mut *tx)
             .await?;
         }

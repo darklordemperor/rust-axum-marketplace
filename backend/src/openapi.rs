@@ -15,14 +15,15 @@ use crate::{
         chat::{self, OrderMessageDto, PostMessageRequest},
         commerce::{
             self, AdminShopDto, CreateFlashSaleRequest, CsvImportRequest, CsvImportResponse,
-            FlashSaleDto, SettlementDto, ShipmentDto, UpdateShopStatusRequest, WalletLedgerDto,
-            WalletResponse, WalletTopupRequest,
+            FlashSaleDto, SettlementDto, ShipmentDto, UpdateSettlementStatusRequest,
+            UpdateShopStatusRequest, WalletLedgerDto, WalletResponse, WalletTopupRequest,
         },
         coupons::{self, CouponDto, CreateCouponRequest},
         notifications::{self, NotificationDto},
         orders::{
             self, CheckoutItemInput, CheckoutResponse, CreateCheckoutRequest, CreateReturnRequest,
-            OrderDto, OrderItemDto, ResolveReturnRequest, ReturnRequestDto,
+            ExpireIntentsResponse, OrderDto, OrderItemDto, PaymentWebhookEvent,
+            PaymentWebhookResponse, ResolveReturnRequest, ReturnRequestDto,
             UpdateOrderStatusRequest,
         },
         reviews::{self, ProductReviewsResponse, ReviewDto, UpsertReviewRequest},
@@ -72,6 +73,8 @@ use crate::{
         catalog::add_to_wishlist,
         catalog::remove_from_wishlist,
         orders::create_checkout,
+        orders::handle_payment_webhook,
+        orders::expire_stale_payment_intents,
         orders::list_my_orders,
         orders::list_seller_orders,
         orders::update_seller_order_status,
@@ -97,7 +100,10 @@ use crate::{
         commerce::export_orders_csv,
         commerce::get_order_shipment,
         commerce::advance_order_shipment,
-        commerce::list_seller_settlements
+        commerce::list_seller_settlements,
+        commerce::export_settlements_csv,
+        commerce::admin_list_settlements,
+        commerce::admin_update_settlement_status
     ),
     components(schemas(
         HealthResponse,
@@ -155,6 +161,10 @@ use crate::{
         CsvImportResponse,
         ShipmentDto,
         SettlementDto,
+        UpdateSettlementStatusRequest,
+        PaymentWebhookEvent,
+        PaymentWebhookResponse,
+        ExpireIntentsResponse,
         ErrorEnvelope,
         ErrorDetail
     )),

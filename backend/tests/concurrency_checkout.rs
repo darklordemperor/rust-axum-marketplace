@@ -9,7 +9,7 @@ use marketplace_api::{
     build_router,
     config::AppConfig,
     infra::{mailer::Mailer, storage::ObjectStorage},
-    state::{AppState, ChatHub, RuntimeMetrics},
+    state::{AppState, ChatHub, NotificationHub, RuntimeMetrics},
 };
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
@@ -83,6 +83,7 @@ async fn concurrent_checkouts_do_not_oversell_last_item() {
             config.smtp_from.clone(),
         ),
         chat_hub: ChatHub::default(),
+        notification_hub: NotificationHub::default(),
         config,
         metrics: Arc::new(RuntimeMetrics::new()),
     };

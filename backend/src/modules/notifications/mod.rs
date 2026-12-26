@@ -1,22 +1,42 @@
+use std::{convert::Infallible, time::Duration};
+
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::sse::{Event, KeepAlive, Sse},
     routing::{get, patch, post},
 };
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use futures_util::stream::{self, Stream};
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{
+    auth::{AuthUser, decode_access_token},
+    error::AppError,
+    state::AppState,
+};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/notifications", get(list_notifications))
+        .route("/api/v1/notifications/stream", get(stream_notifications))
         .route("/api/v1/notifications/read-all", post(mark_all_read))
         .route("/api/v1/notifications/{id}/read", patch(mark_read))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct NotificationQuery {
+    pub limit: Option<i64>,
+    pub cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StreamQuery {
+    pub token: String,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -33,31 +53,79 @@ pub struct NotificationDto {
     get,
     path = "/api/v1/notifications",
     tag = "Notifications",
-    responses((status = 200, description = "User notifications fed by outbox/Kafka", body = [NotificationDto]))
+    params(NotificationQuery),
+    responses((status = 200, description = "Cursor-paginated user notifications fed by outbox/Kafka", body = [NotificationDto]))
 )]
 pub async fn list_notifications(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<Vec<NotificationDto>>, AppError> {
+    Query(query): Query<NotificationQuery>,
+) -> Result<(HeaderMap, Json<Vec<NotificationDto>>), AppError> {
     let pool = state
         .db
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
-    let items = sqlx::query_as::<_, NotificationDto>(
+    let limit = query.limit.unwrap_or(30).clamp(1, 100);
+    let mut items = sqlx::query_as::<_, NotificationDto>(
         r#"
         SELECT id, title, body, kind, is_read, created_at
         FROM notifications
         WHERE user_id = $1
-        ORDER BY created_at DESC
-        LIMIT 30
+          AND ($2::uuid IS NULL OR id < $2)
+        ORDER BY id DESC
+        LIMIT $3
         "#,
     )
     .bind(auth.user_id)
+    .bind(query.cursor)
+    .bind(limit + 1)
     .fetch_all(pool)
     .await?;
 
-    Ok(Json(items))
+    let mut headers = HeaderMap::new();
+    if items.len() as i64 > limit {
+        items.truncate(limit as usize);
+        if let Some(last) = items.last()
+            && let Ok(val) = HeaderValue::from_str(&last.id.to_string())
+        {
+            headers.insert("x-next-cursor", val);
+        }
+    }
+
+    Ok((headers, Json(items)))
+}
+
+pub async fn stream_notifications(
+    State(state): State<AppState>,
+    Query(query): Query<StreamQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, AppError> {
+    let claims = decode_access_token(&query.token, &state.config.jwt_secret)?;
+    if let Some(redis) = &state.redis
+        && redis.is_jti_revoked(&claims.jti.to_string()).await
+    {
+        return Err(AppError::Unauthorized("token has been revoked".to_string()));
+    }
+
+    let rx = state.notification_hub.sender_for(claims.sub).subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(payload) => {
+                    let event = Event::default().event("notification").data(payload);
+                    return Some((Ok(event), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    ))
 }
 
 #[utoipa::path(

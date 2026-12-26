@@ -47,6 +47,7 @@ pub struct CategoryDto {
 pub struct ProductListQuery {
     pub page: Option<i64>,
     pub page_size: Option<i64>,
+    pub cursor: Option<Uuid>,
     pub q: Option<String>,
     pub shop_id: Option<Uuid>,
     pub category_id: Option<Uuid>,
@@ -78,6 +79,7 @@ pub struct ProductListResponse {
     pub page_size: i64,
     pub total: i64,
     pub cached: bool,
+    pub next_cursor: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -154,11 +156,10 @@ pub async fn list_categories(
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
-    let cats = sqlx::query_as::<_, CategoryDto>(
-        "SELECT id, name, slug FROM categories ORDER BY name ASC",
-    )
-    .fetch_all(pool)
-    .await?;
+    let cats =
+        sqlx::query_as::<_, CategoryDto>("SELECT id, name, slug FROM categories ORDER BY name ASC")
+            .fetch_all(pool)
+            .await?;
 
     Ok(Json(cats))
 }
@@ -182,12 +183,18 @@ pub async fn list_products(
     let page = query.page.unwrap_or(1).max(1);
     let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * page_size;
-    let raw_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let raw_q = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let ilike_q = raw_q.as_ref().map(|s| format!("%{s}%"));
     let sort = query.sort.as_deref().unwrap_or("newest");
 
     let is_default_query = page == 1
         && page_size == 20
+        && query.cursor.is_none()
         && raw_q.is_none()
         && query.shop_id.is_none()
         && query.category_id.is_none()
@@ -196,7 +203,10 @@ pub async fn list_products(
         && sort == "newest";
 
     if is_default_query && let Some(redis) = &state.redis {
-        if let Some(mut cached) = redis.get_json::<ProductListResponse>(CATALOG_CACHE_KEY).await {
+        if let Some(mut cached) = redis
+            .get_json::<ProductListResponse>(CATALOG_CACHE_KEY)
+            .await
+        {
             state.metrics.inc_cache_hit();
             cached.cached = true;
             return Ok(Json(cached));
@@ -205,9 +215,9 @@ pub async fn list_products(
     }
 
     let order_clause = match sort {
-        "price_asc" => "price_cents ASC, created_at DESC",
-        "price_desc" => "price_cents DESC, created_at DESC",
-        _ => "created_at DESC",
+        "price_asc" => "price_cents ASC, id DESC",
+        "price_desc" => "price_cents DESC, id DESC",
+        _ => "id DESC",
     };
 
     let sql = format!(
@@ -225,22 +235,32 @@ pub async fn list_products(
           AND ($4::uuid IS NULL OR category_id = $4)
           AND ($5::bigint IS NULL OR price_cents >= $5)
           AND ($6::bigint IS NULL OR price_cents <= $6)
+          AND ($7::uuid IS NULL OR id < $7)
         ORDER BY {order_clause}
-        LIMIT $7 OFFSET $8
+        LIMIT $8 OFFSET $9
         "#
     );
 
-    let items = sqlx::query_as::<_, ProductSummaryDto>(&sql)
+    let effective_offset = if query.cursor.is_some() { 0 } else { offset };
+    let mut items = sqlx::query_as::<_, ProductSummaryDto>(&sql)
         .bind(&raw_q)
         .bind(&ilike_q)
         .bind(query.shop_id)
         .bind(query.category_id)
         .bind(query.min_price)
         .bind(query.max_price)
-        .bind(page_size)
-        .bind(offset)
+        .bind(query.cursor)
+        .bind(page_size + 1)
+        .bind(effective_offset)
         .fetch_all(pool)
         .await?;
+
+    let next_cursor = if items.len() as i64 > page_size {
+        items.truncate(page_size as usize);
+        items.last().map(|p| p.id)
+    } else {
+        None
+    };
 
     let total: i64 = sqlx::query_scalar(
         r#"
@@ -273,6 +293,7 @@ pub async fn list_products(
         page_size,
         total,
         cached: false,
+        next_cursor,
     };
 
     if is_default_query && let Some(redis) = &state.redis {
@@ -599,7 +620,9 @@ pub async fn create_product_variant(
     match owner_id {
         None => return Err(AppError::NotFound("product not found".to_string())),
         Some(owner) if owner != auth.user_id && auth.role != "admin" => {
-            return Err(AppError::Forbidden("you do not own this product".to_string()));
+            return Err(AppError::Forbidden(
+                "you do not own this product".to_string(),
+            ));
         }
         _ => {}
     }
