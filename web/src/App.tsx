@@ -2,14 +2,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   Bell,
+  CheckCircle2,
   Heart,
   LogOut,
   Package,
   ShoppingCart,
   Store,
   UserCheck,
+  X,
 } from 'lucide-react'
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 
 import { CartView } from './components/CartView'
 import { CatalogView } from './components/CatalogView'
@@ -58,6 +60,27 @@ export default function App() {
   const [verifyToken, setVerifyToken] = useState('')
   const [authMessage, setAuthMessage] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ title: string; subtitle: string } | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+
+  const showCartToast = (title: string, subtitle: string) => {
+    setToast({ title, subtitle })
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+      toastTimerRef.current = null
+    }, 3000)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     registerTokenListener((next) => setToken(next))
@@ -215,6 +238,10 @@ export default function App() {
       syncServerCart(next)
       return next
     })
+    showCartToast(
+      locale === 'th' ? 'เพิ่มลงตะกร้าแล้ว' : 'Added to Cart',
+      variant ? `${product.title} (${variant.label})` : product.title,
+    )
   }
 
   const handleUpdateQty = (lineKey: string, delta: number) => {
@@ -256,6 +283,37 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed right-5 top-5 z-50 flex max-w-sm items-center gap-3 rounded-xl border border-emerald-500/40 bg-slate-900/95 px-4 py-3 shadow-2xl shadow-black/60 backdrop-blur"
+        >
+          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-emerald-300">{toast.title}</p>
+            <p className="truncate text-xs text-slate-200">{toast.subtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('cart')
+              setToast(null)
+            }}
+            className="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+          >
+            {locale === 'th' ? 'ดูตะกร้า' : 'View Cart'}
+          </button>
+          <button
+            type="button"
+            aria-label="Close notification"
+            onClick={() => setToast(null)}
+            className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-4">
           <div className="flex items-center gap-3">
