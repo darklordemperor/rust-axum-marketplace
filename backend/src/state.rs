@@ -12,8 +12,8 @@ use uuid::Uuid;
 use crate::{
     config::AppConfig,
     infra::{
-        kafka::KafkaPublisher, mailer::Mailer, redis::RedisCache, resilience::CircuitBreaker,
-        singleflight::Singleflight, storage::ObjectStorage,
+        kafka::KafkaPublisher, loki::LokiShipper, mailer::Mailer, redis::RedisCache,
+        resilience::CircuitBreaker, singleflight::Singleflight, storage::ObjectStorage,
     },
 };
 
@@ -97,6 +97,7 @@ pub struct RuntimeMetrics {
     pub storage_cb: CircuitBreaker,
     pub mailer_cb: CircuitBreaker,
     pub catalog_sf: Singleflight<String>,
+    pub loki: RwLock<Option<LokiShipper>>,
 }
 
 impl RuntimeMetrics {
@@ -132,6 +133,21 @@ impl RuntimeMetrics {
             storage_cb: CircuitBreaker::new("storage", 3, Duration::from_secs(30)),
             mailer_cb: CircuitBreaker::new("mailer", 3, Duration::from_secs(30)),
             catalog_sf: Singleflight::new(),
+            loki: RwLock::new(None),
+        }
+    }
+
+    pub fn set_loki(&self, shipper: LokiShipper) {
+        if let Ok(mut g) = self.loki.write() {
+            *g = Some(shipper);
+        }
+    }
+
+    pub fn log_to_loki(&self, level: &'static str, line: String) {
+        if let Ok(g) = self.loki.read()
+            && let Some(shipper) = g.as_ref()
+        {
+            shipper.push(level, line);
         }
     }
 

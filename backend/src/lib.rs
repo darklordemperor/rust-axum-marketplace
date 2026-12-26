@@ -56,18 +56,49 @@ async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) 
         .metrics
         .record_http_response(response.status().as_u16(), elapsed_micros);
 
+    let mut trace_id_for_log = String::new();
+    let req_id_for_log = incoming_req_id
+        .as_ref()
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
     if let Some(tp) = incoming_trace {
+        if let Ok(tp_str) = tp.to_str() {
+            trace_id_for_log = tp_str.split('-').nth(1).unwrap_or("").to_string();
+        }
         response.headers_mut().insert(TRACEPARENT_HEADER, tp);
-    } else if let Some(rid) = incoming_req_id
-        && let Ok(rid_str) = rid.to_str()
-    {
-        let clean = rid_str.replace('-', "");
+    } else if !req_id_for_log.is_empty() {
+        let clean = req_id_for_log.replace('-', "");
         let trace_id = format!("{:0<32}", &clean[..clean.len().min(32)]);
+        trace_id_for_log = trace_id.clone();
         let span_id = &trace_id[..16];
         if let Ok(val) = HeaderValue::from_str(&format!("00-{trace_id}-{span_id}-01")) {
             response.headers_mut().insert(TRACEPARENT_HEADER, val);
         }
     }
+
+    let status_u16 = response.status().as_u16();
+    let log_level = if status_u16 >= 500 {
+        "error"
+    } else if status_u16 >= 400 || elapsed_micros > 250_000 {
+        "warn"
+    } else {
+        "info"
+    };
+    state.metrics.log_to_loki(
+        log_level,
+        serde_json::json!({
+            "msg": "http_request",
+            "method": method.as_str(),
+            "path": path,
+            "status": status_u16,
+            "elapsed_ms": elapsed_micros / 1000,
+            "request_id": req_id_for_log,
+            "trace_id": trace_id_for_log,
+        })
+        .to_string(),
+    );
     response
 }
 

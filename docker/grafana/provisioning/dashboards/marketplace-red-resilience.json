@@ -1,0 +1,116 @@
+{
+  "title": "Rust Axum Marketplace — RED & Infra Resilience",
+  "uid": "rust-axum-marketplace-red",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP Request Rate by Status Class (req/s)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum by (status_class) (rate(marketplace_http_responses_total[1m]))",
+          "legendFormat": "{{status_class}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP Latency P50 / P95 / P99 (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(marketplace_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(marketplace_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(marketplace_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "PostgreSQL Connection Pool (Active / Idle / Size)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "marketplace_db_pool_connections",
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Outbox Relay, Retries & Dead-Letter",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "rate(marketplace_outbox_published_total[5m])",
+          "legendFormat": "published/s"
+        },
+        {
+          "expr": "rate(marketplace_outbox_retries_total[5m])",
+          "legendFormat": "retries/s"
+        },
+        {
+          "expr": "increase(marketplace_outbox_dead_letter_total[5m])",
+          "legendFormat": "dead_letter (5m)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Cache Hits / Misses / Singleflight Coalesced",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        { "expr": "marketplace_redis_cache_hits_total", "legendFormat": "Hits" },
+        { "expr": "marketplace_redis_cache_misses_total", "legendFormat": "Misses" },
+        { "expr": "marketplace_cache_singleflight_coalesced_total", "legendFormat": "Coalesced" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Load Shed / Timeouts / Slow Requests",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        { "expr": "marketplace_load_shed_total", "legendFormat": "Load Shed (503)" },
+        { "expr": "marketplace_http_timeouts_total", "legendFormat": "Timeouts (504)" },
+        { "expr": "marketplace_slow_requests_total", "legendFormat": "Slow (>250ms)" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Live API Structured Logs (Loki)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 22 },
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{service=\"marketplace-api\"}",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

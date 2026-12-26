@@ -25,6 +25,7 @@ pub struct AppConfig {
     pub cors_allowed_origins: Vec<String>,
     pub payment_webhook_secret: String,
     pub log_format: String,
+    pub loki_url: String,
 }
 
 const DEFAULT_DEV_JWT_SECRET: &str = "dev-only-change-me-at-least-32-chars-secret";
@@ -105,6 +106,7 @@ impl AppConfig {
         let payment_webhook_secret = env::var("PAYMENT_WEBHOOK_SECRET")
             .unwrap_or_else(|_| DEFAULT_DEV_WEBHOOK_SECRET.to_string());
         let log_format = env::var("LOG_FORMAT").unwrap_or_else(|_| "text".to_string());
+        let loki_url = env::var("LOKI_URL").unwrap_or_else(|_| "http://localhost:3100".to_string());
 
         Self {
             app_env,
@@ -130,6 +132,7 @@ impl AppConfig {
             cors_allowed_origins,
             payment_webhook_secret,
             log_format,
+            loki_url,
         }
     }
 

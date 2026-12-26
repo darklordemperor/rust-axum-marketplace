@@ -90,6 +90,27 @@
         { "expr": "marketplace_http_timeouts_total", "legendFormat": "Timeouts (504)" },
         { "expr": "marketplace_slow_requests_total", "legendFormat": "Slow (>250ms)" }
       ]
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Live API Structured Logs (Loki)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 22 },
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{service=\"marketplace-api\"}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

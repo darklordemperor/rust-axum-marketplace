@@ -110,10 +110,21 @@ services:
     container_name: rust-marketplace-prometheus
     volumes:
       - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/prometheus-alerts.yml:/etc/prometheus/alerts.yml:ro
     ports:
       - "9095:9090"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  loki:
+    profiles: ["monitoring"]
+    image: grafana/loki:3.3.2
+    container_name: rust-marketplace-loki
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - ./docker/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
+    ports:
+      - "3100:3100"
 
   grafana:
     profiles: ["monitoring"]
@@ -122,8 +133,14 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
     volumes:
       - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
     ports:
       - "3005:3000"
 

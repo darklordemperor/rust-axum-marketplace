@@ -4,8 +4,8 @@ use marketplace_api::{
     build_router,
     config::AppConfig,
     infra::{
-        kafka::KafkaPublisher, kafka_consumer::spawn_kafka_consumer, mailer::Mailer,
-        outbox::spawn_outbox_worker, redis::RedisCache, storage::ObjectStorage,
+        kafka::KafkaPublisher, kafka_consumer::spawn_kafka_consumer, loki::LokiShipper,
+        mailer::Mailer, outbox::spawn_outbox_worker, redis::RedisCache, storage::ObjectStorage,
     },
     state::{AppState, ChatHub, NotificationHub, RuntimeMetrics},
 };
@@ -119,6 +119,25 @@ async fn main() {
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (loki_shipper, loki_handle) = LokiShipper::spawn(
+        state.config.loki_url.clone(),
+        state.config.app_env.clone(),
+        shutdown_rx.clone(),
+    );
+    state.metrics.set_loki(loki_shipper);
+    state.metrics.log_to_loki(
+        "info",
+        serde_json::json!({
+            "msg": "marketplace-api started",
+            "addr": addr.to_string(),
+            "env": state.config.app_env,
+            "db_connected": state.db.is_some(),
+            "redis_connected": state.redis.is_some(),
+            "kafka_connected": state.kafka.is_some(),
+        })
+        .to_string(),
+    );
+
     let outbox_handle = spawn_outbox_worker(state.clone(), shutdown_rx.clone());
     let kafka_handle = spawn_kafka_consumer(state.clone(), shutdown_rx.clone());
     let reaper_handle =
@@ -140,6 +159,7 @@ async fn main() {
         let _ = outbox_handle.await;
         let _ = kafka_handle.await;
         let _ = reaper_handle.await;
+        let _ = loki_handle.await;
     })
     .await;
 
