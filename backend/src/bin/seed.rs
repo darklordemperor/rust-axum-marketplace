@@ -249,6 +249,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Seed demo buyer wallet credit (500 THB) and a 24h flash sale on Sony headphones
+    sqlx::query(
+        "INSERT INTO wallet_accounts (user_id, balance_cents, points) VALUES ($1, 50000, 120) ON CONFLICT DO NOTHING",
+    )
+    .bind(buyer_id)
+    .execute(&pool)
+    .await?;
+
+    if let Some(sony_id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM products WHERE slug = 'sony-wh-1000xm5' LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await?
+    {
+        let existing_fs: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM flash_sales WHERE product_id = $1 AND is_active = TRUE LIMIT 1",
+        )
+        .bind(sony_id)
+        .fetch_optional(&pool)
+        .await?;
+
+        if existing_fs.is_none() {
+            sqlx::query(
+                "INSERT INTO flash_sales (id, product_id, sale_price_cents, max_qty, starts_at, ends_at) VALUES ($1, $2, 999000, 5, NOW(), NOW() + INTERVAL '24 hours')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(sony_id)
+            .execute(&pool)
+            .await?;
+        }
+    }
+
     println!("Seed complete! Demo accounts (password: Password123!):");
     println!("  buyer@demo.local  (buyer)");
     println!("  seller@demo.local (seller)");

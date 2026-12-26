@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod chat;
+pub mod commerce;
 pub mod coupons;
 pub mod notifications;
 pub mod orders;
@@ -23,4 +24,5 @@ pub fn router() -> Router<AppState> {
         .merge(coupons::router())
         .merge(notifications::router())
         .merge(chat::router())
+        .merge(commerce::router())
 }
