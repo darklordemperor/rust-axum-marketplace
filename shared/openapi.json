@@ -108,6 +108,38 @@
         }
       }
     },
+    "/api/v1/admin/outbox/{id}/retry": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "retry_outbox_event",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Outbox event ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Outbox event reset to pending for Kafka replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxEventDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/payments/expire-stale": {
       "post": {
         "tags": [
@@ -251,6 +283,76 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminShopDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/2fa/disable": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "disable_2fa",
+        "responses": {
+          "200": {
+            "description": "2FA TOTP disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoFaStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/2fa/setup": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "setup_2fa",
+        "responses": {
+          "200": {
+            "description": "Generated TOTP secret and otpauth URI",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoFaSetupResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/2fa/verify": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "verify_2fa",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyTwoFaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "2FA TOTP verified and enabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoFaStatusResponse"
                 }
               }
             }
@@ -474,6 +576,54 @@
         }
       }
     },
+    "/api/v1/auth/sessions": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "list_active_sessions",
+        "responses": {
+          "200": {
+            "description": "Active refresh-token sessions for current user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ActiveSessionDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "revoke_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session revoked"
+          }
+        }
+      }
+    },
     "/api/v1/auth/verify-email": {
       "post": {
         "tags": [
@@ -670,7 +820,7 @@
         "operationId": "list_coupons",
         "responses": {
           "200": {
-            "description": "Active promo coupons",
+            "description": "Active promo coupons & auto-apply promotions",
             "content": {
               "application/json": {
                 "schema": {
@@ -701,11 +851,31 @@
         },
         "responses": {
           "201": {
-            "description": "Coupon created",
+            "description": "Coupon or auto-apply promotion created",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CouponDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/currency/rates": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "get_currency_rates",
+        "responses": {
+          "200": {
+            "description": "Redis-cached multi-currency display rates (THB base)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyRatesResponse"
                 }
               }
             }
@@ -1548,7 +1718,7 @@
         },
         "responses": {
           "201": {
-            "description": "Review saved",
+            "description": "Review saved with verified-purchase check",
             "content": {
               "application/json": {
                 "schema": {
@@ -1666,7 +1836,7 @@
         "operationId": "seller_analytics",
         "responses": {
           "200": {
-            "description": "Seller/Admin KPI summary",
+            "description": "Seller/Admin KPI summary including low-stock count",
             "content": {
               "application/json": {
                 "schema": {
@@ -1911,6 +2081,48 @@
         }
       }
     },
+    "/api/v1/seller/reviews/{id}/reply": {
+      "post": {
+        "tags": [
+          "Reviews"
+        ],
+        "operationId": "reply_to_review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Review ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Seller reply posted to review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/seller/settlements": {
       "get": {
         "tags": [
@@ -2037,6 +2249,127 @@
                   "items": {
                     "$ref": "#/components/schemas/ShopDto"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/shops/{id}/follow": {
+      "post": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "follow_shop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shop ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Followed shop"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "unfollow_shop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shop ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unfollowed shop"
+          }
+        }
+      }
+    },
+    "/api/v1/shops/{id}/shipping": {
+      "put": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "update_shipping_profile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shop ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateShippingProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Shop shipping rates updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingProfileDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/shops/{slug}": {
+      "get": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "get_shop_storefront",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Shop slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public shop storefront with followers, rating, and shipping profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopStorefrontDto"
                 }
               }
             }
@@ -2308,6 +2641,28 @@
           }
         }
       },
+      "ActiveSessionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "AddressDto": {
         "type": "object",
         "required": [
@@ -2573,7 +2928,10 @@
         "required": [
           "id",
           "code",
+          "discount_type",
           "discount_percent",
+          "fixed_discount_cents",
+          "auto_apply",
           "min_subtotal_cents",
           "max_uses",
           "used_count",
@@ -2581,6 +2939,9 @@
           "created_at"
         ],
         "properties": {
+          "auto_apply": {
+            "type": "boolean"
+          },
           "code": {
             "type": "string"
           },
@@ -2592,12 +2953,19 @@
             "type": "integer",
             "format": "int32"
           },
+          "discount_type": {
+            "type": "string"
+          },
           "expires_at": {
             "type": [
               "string",
               "null"
             ],
             "format": "date-time"
+          },
+          "fixed_discount_cents": {
+            "type": "integer",
+            "format": "int64"
           },
           "id": {
             "type": "string",
@@ -2691,6 +3059,13 @@
             ],
             "description": "`\"instant\"` (default) or `\"intent\"` (async payment gateway flow with webhook confirmation)."
           },
+          "shipping_method": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`\"standard\"` (default) or `\"express\"` dynamic per-shop shipping."
+          },
           "simulate_payment_failure": {
             "type": "boolean"
           },
@@ -2702,16 +3077,25 @@
       "CreateCouponRequest": {
         "type": "object",
         "required": [
-          "code",
-          "discount_percent"
+          "code"
         ],
         "properties": {
+          "auto_apply": {
+            "type": "boolean"
+          },
           "code": {
             "type": "string"
           },
           "discount_percent": {
             "type": "integer",
             "format": "int32"
+          },
+          "discount_type": {
+            "type": "string"
+          },
+          "fixed_discount_cents": {
+            "type": "integer",
+            "format": "int64"
           },
           "max_uses": {
             "type": "integer",
@@ -2850,6 +3234,12 @@
           "slug"
         ],
         "properties": {
+          "banner_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "description": {
             "type": "string"
           },
@@ -2916,6 +3306,32 @@
           "skipped": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "CurrencyRatesResponse": {
+        "type": "object",
+        "required": [
+          "base",
+          "rates",
+          "cached"
+        ],
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "cached": {
+            "type": "boolean"
+          },
+          "rates": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -3717,6 +4133,17 @@
           }
         }
       },
+      "ReplyReviewRequest": {
+        "type": "object",
+        "required": [
+          "reply"
+        ],
+        "properties": {
+          "reply": {
+            "type": "string"
+          }
+        }
+      },
       "ResetPasswordRequest": {
         "type": "object",
         "required": [
@@ -3798,6 +4225,7 @@
           "buyer_name",
           "rating",
           "comment",
+          "verified_purchase",
           "created_at"
         ],
         "properties": {
@@ -3819,6 +4247,12 @@
             "type": "string",
             "format": "uuid"
           },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "product_id": {
             "type": "string",
             "format": "uuid"
@@ -3826,6 +4260,22 @@
           "rating": {
             "type": "integer",
             "format": "int32"
+          },
+          "seller_replied_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "seller_reply": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verified_purchase": {
+            "type": "boolean"
           }
         }
       },
@@ -3834,6 +4284,7 @@
         "required": [
           "total_shops",
           "active_products",
+          "low_stock_products",
           "total_orders",
           "gross_revenue_cents",
           "pending_fulfillment_orders",
@@ -3845,6 +4296,10 @@
             "format": "int64"
           },
           "gross_revenue_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "low_stock_products": {
             "type": "integer",
             "format": "int64"
           },
@@ -4032,6 +4487,33 @@
           }
         }
       },
+      "ShippingProfileDto": {
+        "type": "object",
+        "required": [
+          "shop_id",
+          "standard_fee_cents",
+          "express_fee_cents",
+          "free_shipping_threshold_cents"
+        ],
+        "properties": {
+          "express_fee_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "free_shipping_threshold_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "standard_fee_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ShopDto": {
         "type": "object",
         "required": [
@@ -4044,6 +4526,12 @@
           "created_at"
         ],
         "properties": {
+          "banner_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -4067,6 +4555,36 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "ShopStorefrontDto": {
+        "type": "object",
+        "required": [
+          "shop",
+          "follower_count",
+          "product_count",
+          "average_rating",
+          "shipping_profile"
+        ],
+        "properties": {
+          "average_rating": {
+            "type": "number",
+            "format": "double"
+          },
+          "follower_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "product_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shipping_profile": {
+            "$ref": "#/components/schemas/ShippingProfileDto"
+          },
+          "shop": {
+            "$ref": "#/components/schemas/ShopDto"
           }
         }
       },
@@ -4116,6 +4634,36 @@
               "null"
             ],
             "format": "uuid"
+          }
+        }
+      },
+      "TwoFaSetupResponse": {
+        "type": "object",
+        "required": [
+          "secret",
+          "otpauth_uri",
+          "current_dev_code"
+        ],
+        "properties": {
+          "current_dev_code": {
+            "type": "string"
+          },
+          "otpauth_uri": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          }
+        }
+      },
+      "TwoFaStatusResponse": {
+        "type": "object",
+        "required": [
+          "totp_enabled"
+        ],
+        "properties": {
+          "totp_enabled": {
+            "type": "boolean"
           }
         }
       },
@@ -4190,6 +4738,28 @@
           }
         }
       },
+      "UpdateShippingProfileRequest": {
+        "type": "object",
+        "required": [
+          "standard_fee_cents",
+          "express_fee_cents",
+          "free_shipping_threshold_cents"
+        ],
+        "properties": {
+          "express_fee_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "free_shipping_threshold_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "standard_fee_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "UpdateShopStatusRequest": {
         "type": "object",
         "required": [
@@ -4242,6 +4812,12 @@
           "comment": {
             "type": "string"
           },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "rating": {
             "type": "integer",
             "format": "int32"
@@ -4284,6 +4860,17 @@
         ],
         "properties": {
           "token": {
+            "type": "string"
+          }
+        }
+      },
+      "VerifyTwoFaRequest": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
             "type": "string"
           }
         }

@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/outbox/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retry_outbox_event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/payments/expire-stale": {
         parameters: {
             query?: never;
@@ -130,6 +146,54 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["admin_update_shop_status"];
+        trace?: never;
+    };
+    "/api/v1/auth/2fa/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["disable_2fa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/2fa/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["setup_2fa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/2fa/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["verify_2fa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/auth/forgot-password": {
@@ -260,6 +324,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_active_sessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke_session"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/verify-email": {
         parameters: {
             query?: never;
@@ -366,6 +462,22 @@ export interface paths {
         get: operations["list_coupons"];
         put?: never;
         post: operations["create_coupon"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/currency/rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_currency_rates"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -772,6 +884,22 @@ export interface paths {
         patch: operations["resolve_return_request"];
         trace?: never;
     };
+    "/api/v1/seller/reviews/{id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reply_to_review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/seller/settlements": {
         parameters: {
             query?: never;
@@ -844,6 +972,54 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_my_shops"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/shops/{id}/follow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["follow_shop"];
+        delete: operations["unfollow_shop"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/shops/{id}/shipping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_shipping_profile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/shops/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_shop_storefront"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1004,6 +1180,14 @@ export interface components {
             dev_token?: string | null;
             message: string;
         };
+        ActiveSessionDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+        };
         AddressDto: {
             city: string;
             /** Format: date-time */
@@ -1082,13 +1266,17 @@ export interface components {
             total_cents: number;
         };
         CouponDto: {
+            auto_apply: boolean;
             code: string;
             /** Format: date-time */
             created_at: string;
             /** Format: int32 */
             discount_percent: number;
+            discount_type: string;
             /** Format: date-time */
             expires_at?: string | null;
+            /** Format: int64 */
+            fixed_discount_cents: number;
             /** Format: uuid */
             id: string;
             is_active: boolean;
@@ -1116,13 +1304,19 @@ export interface components {
             items: components["schemas"]["CheckoutItemInput"][];
             /** @description `"instant"` (default) or `"intent"` (async payment gateway flow with webhook confirmation). */
             payment_mode?: string | null;
+            /** @description `"standard"` (default) or `"express"` dynamic per-shop shipping. */
+            shipping_method?: string | null;
             simulate_payment_failure?: boolean;
             use_wallet?: boolean;
         };
         CreateCouponRequest: {
+            auto_apply?: boolean;
             code: string;
             /** Format: int32 */
-            discount_percent: number;
+            discount_percent?: number;
+            discount_type?: string;
+            /** Format: int64 */
+            fixed_discount_cents?: number;
             /** Format: int32 */
             max_uses?: number;
             /** Format: int64 */
@@ -1166,6 +1360,7 @@ export interface components {
             reason: string;
         };
         CreateShopRequest: {
+            banner_url?: string | null;
             description?: string;
             name: string;
             slug: string;
@@ -1186,6 +1381,13 @@ export interface components {
         CsvImportResponse: {
             imported: number;
             skipped: number;
+        };
+        CurrencyRatesResponse: {
+            base: string;
+            cached: boolean;
+            rates: {
+                [key: string]: number;
+            };
         };
         ErrorDetail: {
             code: string;
@@ -1436,6 +1638,9 @@ export interface components {
             password: string;
             role?: string;
         };
+        ReplyReviewRequest: {
+            reply: string;
+        };
         ResetPasswordRequest: {
             new_password: string;
             token: string;
@@ -1467,16 +1672,23 @@ export interface components {
             created_at: string;
             /** Format: uuid */
             id: string;
+            image_url?: string | null;
             /** Format: uuid */
             product_id: string;
             /** Format: int32 */
             rating: number;
+            /** Format: date-time */
+            seller_replied_at?: string | null;
+            seller_reply?: string | null;
+            verified_purchase: boolean;
         };
         SellerAnalyticsDto: {
             /** Format: int64 */
             active_products: number;
             /** Format: int64 */
             gross_revenue_cents: number;
+            /** Format: int64 */
+            low_stock_products: number;
             /** Format: int64 */
             open_return_requests: number;
             /** Format: int64 */
@@ -1540,7 +1752,18 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        ShippingProfileDto: {
+            /** Format: int64 */
+            express_fee_cents: number;
+            /** Format: int64 */
+            free_shipping_threshold_cents: number;
+            /** Format: uuid */
+            shop_id: string;
+            /** Format: int64 */
+            standard_fee_cents: number;
+        };
         ShopDto: {
+            banner_url?: string | null;
             /** Format: date-time */
             created_at: string;
             description: string;
@@ -1551,6 +1774,16 @@ export interface components {
             owner_id: string;
             slug: string;
             status: string;
+        };
+        ShopStorefrontDto: {
+            /** Format: double */
+            average_rating: number;
+            /** Format: int64 */
+            follower_count: number;
+            /** Format: int64 */
+            product_count: number;
+            shipping_profile: components["schemas"]["ShippingProfileDto"];
+            shop: components["schemas"]["ShopDto"];
         };
         StockMovementDto: {
             /** Format: date-time */
@@ -1567,6 +1800,14 @@ export interface components {
             reference_id?: string | null;
             /** Format: uuid */
             variant_id?: string | null;
+        };
+        TwoFaSetupResponse: {
+            current_dev_code: string;
+            otpauth_uri: string;
+            secret: string;
+        };
+        TwoFaStatusResponse: {
+            totp_enabled: boolean;
         };
         UpdateOrderStatusRequest: {
             status: string;
@@ -1585,6 +1826,14 @@ export interface components {
             payout_reference?: string | null;
             status: string;
         };
+        UpdateShippingProfileRequest: {
+            /** Format: int64 */
+            express_fee_cents: number;
+            /** Format: int64 */
+            free_shipping_threshold_cents: number;
+            /** Format: int64 */
+            standard_fee_cents: number;
+        };
         UpdateShopStatusRequest: {
             status: string;
         };
@@ -1598,6 +1847,7 @@ export interface components {
         };
         UpsertReviewRequest: {
             comment?: string;
+            image_url?: string | null;
             /** Format: int32 */
             rating: number;
         };
@@ -1612,6 +1862,9 @@ export interface components {
         };
         VerifyEmailRequest: {
             token: string;
+        };
+        VerifyTwoFaRequest: {
+            code: string;
         };
         WalletLedgerDto: {
             /** Format: date-time */
@@ -1731,6 +1984,29 @@ export interface operations {
             };
         };
     };
+    retry_outbox_event: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Outbox event ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outbox event reset to pending for Kafka replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboxEventDto"];
+                };
+            };
+        };
+    };
     expire_stale_payment_intents: {
         parameters: {
             query?: never;
@@ -1841,6 +2117,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminShopDto"];
+                };
+            };
+        };
+    };
+    disable_2fa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 2FA TOTP disabled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFaStatusResponse"];
+                };
+            };
+        };
+    };
+    setup_2fa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Generated TOTP secret and otpauth URI */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFaSetupResponse"];
+                };
+            };
+        };
+    };
+    verify_2fa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyTwoFaRequest"];
+            };
+        };
+        responses: {
+            /** @description 2FA TOTP verified and enabled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFaStatusResponse"];
                 };
             };
         };
@@ -2034,6 +2374,47 @@ export interface operations {
             };
         };
     };
+    list_active_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active refresh-token sessions for current user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveSessionDto"][];
+                };
+            };
+        };
+    };
+    revoke_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     verify_email: {
         parameters: {
             query?: never;
@@ -2210,7 +2591,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active promo coupons */
+            /** @description Active promo coupons & auto-apply promotions */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2234,13 +2615,33 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Coupon created */
+            /** @description Coupon or auto-apply promotion created */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["CouponDto"];
+                };
+            };
+        };
+    };
+    get_currency_rates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redis-cached multi-currency display rates (THB base) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrencyRatesResponse"];
                 };
             };
         };
@@ -2759,7 +3160,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Review saved */
+            /** @description Review saved with verified-purchase check */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -2849,7 +3250,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Seller/Admin KPI summary */
+            /** @description Seller/Admin KPI summary including low-stock count */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3023,6 +3424,33 @@ export interface operations {
             };
         };
     };
+    reply_to_review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Review ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Seller reply posted to review */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewDto"];
+                };
+            };
+        };
+    };
     list_seller_settlements: {
         parameters: {
             query?: never;
@@ -3141,6 +3569,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ShopDto"][];
+                };
+            };
+        };
+    };
+    follow_shop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shop ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Followed shop */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    unfollow_shop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shop ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unfollowed shop */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_shipping_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shop ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateShippingProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Shop shipping rates updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShippingProfileDto"];
+                };
+            };
+        };
+    };
+    get_shop_storefront: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shop slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Public shop storefront with followers, rating, and shipping profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShopStorefrontDto"];
                 };
             };
         };
