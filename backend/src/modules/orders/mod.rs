@@ -39,6 +39,7 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CheckoutItemInput {
     pub product_id: Uuid,
+    pub variant_id: Option<Uuid>,
     pub quantity: i32,
 }
 
@@ -47,6 +48,8 @@ pub struct CreateCheckoutRequest {
     pub items: Vec<CheckoutItemInput>,
     pub idempotency_key: Option<String>,
     pub coupon_code: Option<String>,
+    #[serde(default)]
+    pub use_wallet: bool,
     #[serde(default)]
     pub simulate_payment_failure: bool,
 }
@@ -291,6 +294,7 @@ pub async fn create_checkout(
     }
 
     let mut qty_by_product: BTreeMap<Uuid, i32> = BTreeMap::new();
+    let mut variant_by_product: BTreeMap<Uuid, Uuid> = BTreeMap::new();
     for item in &payload.items {
         if item.quantity <= 0 {
             return Err(AppError::BadRequest(
@@ -298,6 +302,9 @@ pub async fn create_checkout(
             ));
         }
         *qty_by_product.entry(item.product_id).or_insert(0) += item.quantity;
+        if let Some(vid) = item.variant_id {
+            variant_by_product.insert(item.product_id, vid);
+        }
     }
 
     let mut tx = pool.begin().await?;
@@ -322,7 +329,52 @@ pub async fn create_checkout(
         ));
     }
 
-    let mut items_by_shop: BTreeMap<Uuid, Vec<(&LockedProductRow, i32)>> = BTreeMap::new();
+    // Optional flash-sale price overrides & variant stock checks
+    let mut unit_price_override: BTreeMap<Uuid, i64> = BTreeMap::new();
+    let mut variant_labels: BTreeMap<Uuid, String> = BTreeMap::new();
+
+    for prod in &locked_products {
+        let qty = qty_by_product[&prod.id];
+        if let Some(vid) = variant_by_product.get(&prod.id) {
+            let vrow: Option<(String, i64, i32)> = sqlx::query_as(
+                "SELECT label, price_cents, stock FROM product_variants WHERE id = $1 AND product_id = $2 FOR UPDATE",
+            )
+            .bind(vid)
+            .bind(prod.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let (label, vprice, vstock) =
+                vrow.ok_or_else(|| AppError::NotFound("product variant not found".to_string()))?;
+            if vstock < qty {
+                return Err(AppError::Conflict(format!(
+                    "insufficient stock for variant '{label}'"
+                )));
+            }
+            sqlx::query("UPDATE product_variants SET stock = stock - $1 WHERE id = $2")
+                .bind(qty)
+                .bind(vid)
+                .execute(&mut *tx)
+                .await?;
+            unit_price_override.insert(prod.id, vprice);
+            variant_labels.insert(prod.id, label);
+        } else if let Some((fs_id, fs_price, fs_max, fs_sold)) = sqlx::query_as::<_, (Uuid, i64, i32, i32)>(
+            "SELECT id, sale_price_cents, max_qty, sold_qty FROM flash_sales WHERE product_id = $1 AND is_active = TRUE AND starts_at <= NOW() AND ends_at > NOW() AND sold_qty < max_qty FOR UPDATE LIMIT 1",
+        )
+        .bind(prod.id)
+        .fetch_optional(&mut *tx)
+        .await?
+            && fs_sold + qty <= fs_max
+        {
+            sqlx::query("UPDATE flash_sales SET sold_qty = sold_qty + $1 WHERE id = $2")
+                .bind(qty)
+                .bind(fs_id)
+                .execute(&mut *tx)
+                .await?;
+            unit_price_override.insert(prod.id, fs_price);
+        }
+    }
+
+    let mut items_by_shop: BTreeMap<Uuid, Vec<(&LockedProductRow, i32, i64)>> = BTreeMap::new();
     let mut grand_subtotal: i64 = 0;
     let currency = locked_products[0].currency.clone();
 
@@ -340,8 +392,12 @@ pub async fn create_checkout(
                 prod.title, prod.stock, qty
             )));
         }
-        grand_subtotal += prod.price_cents * i64::from(qty);
-        items_by_shop.entry(prod.shop_id).or_default().push((prod, qty));
+        let eff_price = unit_price_override.get(&prod.id).copied().unwrap_or(prod.price_cents);
+        grand_subtotal += eff_price * i64::from(qty);
+        items_by_shop
+            .entry(prod.shop_id)
+            .or_default()
+            .push((prod, qty, eff_price));
     }
 
     let mut discount_cents: i64 = 0;
@@ -382,7 +438,7 @@ pub async fn create_checkout(
         let eligible_subtotal: i64 = match coupon.shop_id {
             Some(sid) => items_by_shop
                 .get(&sid)
-                .map(|list| list.iter().map(|(p, q)| p.price_cents * i64::from(*q)).sum())
+                .map(|list| list.iter().map(|(_, q, ep)| ep * i64::from(*q)).sum())
                 .unwrap_or(0),
             None => grand_subtotal,
         };
@@ -416,13 +472,47 @@ pub async fn create_checkout(
         ));
     }
 
-    let final_total = (grand_subtotal - discount_cents).max(0);
+    let mut final_total = (grand_subtotal - discount_cents).max(0);
     let checkout_id = Uuid::now_v7();
+    let mut wallet_used_cents: i64 = 0;
+
+    if payload.use_wallet && final_total > 0 {
+        let wbal: Option<i64> = sqlx::query_scalar(
+            "SELECT balance_cents FROM wallet_accounts WHERE user_id = $1 FOR UPDATE",
+        )
+        .bind(auth.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(bal) = wbal
+            && bal > 0
+        {
+            wallet_used_cents = bal.min(final_total);
+            final_total -= wallet_used_cents;
+            sqlx::query(
+                "UPDATE wallet_accounts SET balance_cents = balance_cents - $1, updated_at = NOW() WHERE user_id = $2",
+            )
+            .bind(wallet_used_cents)
+            .bind(auth.user_id)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason, reference_id) VALUES ($1, $2, $3, 0, 'checkout_redeem', $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(auth.user_id)
+            .bind(-wallet_used_cents)
+            .bind(checkout_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
 
     sqlx::query(
         r#"
-        INSERT INTO checkouts (id, buyer_id, idempotency_key, total_cents, discount_cents, currency, coupon_code, payment_status)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'paid')
+        INSERT INTO checkouts (id, buyer_id, idempotency_key, total_cents, discount_cents, wallet_used_cents, currency, coupon_code, payment_status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'paid')
         "#,
     )
     .bind(checkout_id)
@@ -430,6 +520,7 @@ pub async fn create_checkout(
     .bind(&idempotency_key)
     .bind(final_total)
     .bind(discount_cents)
+    .bind(wallet_used_cents)
     .bind(&currency)
     .bind(&applied_coupon)
     .execute(&mut *tx)
@@ -439,7 +530,7 @@ pub async fn create_checkout(
     for (shop_id, shop_items) in &items_by_shop {
         let shop_subtotal: i64 = shop_items
             .iter()
-            .map(|(p, q)| p.price_cents * i64::from(*q))
+            .map(|(_, q, ep)| ep * i64::from(*q))
             .sum();
         let order_id = Uuid::now_v7();
         created_order_ids.push(order_id);
@@ -459,7 +550,10 @@ pub async fn create_checkout(
         .execute(&mut *tx)
         .await?;
 
-        for (prod, qty) in shop_items {
+        for (prod, qty, eff_price) in shop_items {
+            let vid = variant_by_product.get(&prod.id).copied();
+            let vlabel = variant_labels.get(&prod.id).cloned();
+
             sqlx::query("UPDATE products SET stock = stock - $1, updated_at = NOW() WHERE id = $2")
                 .bind(qty)
                 .bind(prod.id)
@@ -467,10 +561,11 @@ pub async fn create_checkout(
                 .await?;
 
             sqlx::query(
-                "INSERT INTO stock_movements (id, product_id, delta, reason, reference_id) VALUES ($1, $2, $3, 'checkout', $4)",
+                "INSERT INTO stock_movements (id, product_id, variant_id, delta, reason, reference_id) VALUES ($1, $2, $3, $4, 'checkout', $5)",
             )
             .bind(Uuid::now_v7())
             .bind(prod.id)
+            .bind(vid)
             .bind(-*qty)
             .bind(order_id)
             .execute(&mut *tx)
@@ -478,15 +573,17 @@ pub async fn create_checkout(
 
             sqlx::query(
                 r#"
-                INSERT INTO order_items (id, order_id, product_id, product_title_snapshot, unit_price_cents, quantity)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO order_items (id, order_id, product_id, variant_id, variant_label_snapshot, product_title_snapshot, unit_price_cents, quantity)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 "#,
             )
             .bind(Uuid::now_v7())
             .bind(order_id)
             .bind(prod.id)
+            .bind(vid)
+            .bind(vlabel)
             .bind(&prod.title)
-            .bind(prod.price_cents)
+            .bind(eff_price)
             .bind(qty)
             .execute(&mut *tx)
             .await?;
@@ -718,6 +815,18 @@ pub async fn update_seller_order_status(
         .bind(order_id)
         .execute(&mut *tx)
         .await?;
+
+    if next_status == "shipped" {
+        let tracking = format!("AP-{}", order_id.simple().to_string()[..10].to_uppercase());
+        sqlx::query(
+            "INSERT INTO shipments (id, order_id, carrier, tracking_number, stage) VALUES ($1, $2, 'Apirat Express', $3, 'packed') ON CONFLICT (order_id) DO NOTHING",
+        )
+        .bind(Uuid::now_v7())
+        .bind(order_id)
+        .bind(&tracking)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     let event_payload = serde_json::json!({
         "order_id": order_id,

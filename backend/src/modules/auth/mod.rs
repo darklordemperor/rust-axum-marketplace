@@ -1,4 +1,4 @@
-use axum::{
+﻿use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
@@ -25,6 +25,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/refresh", post(refresh_session))
         .route("/api/v1/auth/logout", post(logout))
+        .route("/api/v1/auth/request-verify", post(request_email_verification))
+        .route("/api/v1/auth/verify-email", post(verify_email))
+        .route("/api/v1/auth/forgot-password", post(forgot_password))
+        .route("/api/v1/auth/reset-password", post(reset_password))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/addresses", get(list_addresses).post(create_address))
         .route("/api/v1/addresses/{id}", delete(delete_address))
@@ -57,6 +61,28 @@ pub struct RefreshRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LogoutRequest {
     pub refresh_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ForgotPasswordRequest {
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VerifyEmailRequest {
+    pub token: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActionTokenResponse {
+    pub message: String,
+    pub dev_token: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -397,6 +423,192 @@ pub async fn logout(
         .await;
     }
 
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/request-verify",
+    tag = "Auth",
+    responses((status = 200, description = "Verification email sent to Mailpit", body = ActionTokenResponse))
+)]
+pub async fn request_email_verification(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ActionTokenResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let raw = format!("ve_{}", Uuid::now_v7().simple());
+    let hash = hash_refresh_token(&raw);
+    sqlx::query(
+        "INSERT INTO auth_action_tokens (id, user_id, token_hash, purpose, expires_at) VALUES ($1, $2, $3, 'verify_email', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&hash)
+    .bind(Utc::now() + Duration::hours(24))
+    .execute(pool)
+    .await?;
+
+    state
+        .mailer
+        .send_plain(
+            &auth.email,
+            "Verify your Marketplace email",
+            &format!("Use verification token: {raw}"),
+        )
+        .await;
+
+    Ok(Json(ActionTokenResponse {
+        message: "Verification email dispatched to Mailpit".to_string(),
+        dev_token: Some(raw),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/verify-email",
+    tag = "Auth",
+    request_body = VerifyEmailRequest,
+    responses((status = 204, description = "Email verified"))
+)]
+pub async fn verify_email(
+    State(state): State<AppState>,
+    Json(payload): Json<VerifyEmailRequest>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let hash = hash_refresh_token(payload.token.trim());
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, user_id FROM auth_action_tokens WHERE token_hash = $1 AND purpose = 'verify_email' AND used_at IS NULL AND expires_at > NOW() FOR UPDATE",
+    )
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (tid, uid) =
+        row.ok_or_else(|| AppError::BadRequest("invalid or expired verification token".to_string()))?;
+    sqlx::query("UPDATE auth_action_tokens SET used_at = NOW() WHERE id = $1")
+        .bind(tid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE users SET email_verified = TRUE, updated_at = NOW() WHERE id = $1")
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/forgot-password",
+    tag = "Auth",
+    request_body = ForgotPasswordRequest,
+    responses((status = 200, description = "Password reset token sent to Mailpit", body = ActionTokenResponse))
+)]
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    Json(payload): Json<ForgotPasswordRequest>,
+) -> Result<Json<ActionTokenResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let email = payload.email.trim().to_lowercase();
+    let uid: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_optional(pool)
+        .await?;
+
+    let mut dev_token = None;
+    if let Some(user_id) = uid {
+        let raw = format!("pr_{}", Uuid::now_v7().simple());
+        let hash = hash_refresh_token(&raw);
+        sqlx::query(
+            "INSERT INTO auth_action_tokens (id, user_id, token_hash, purpose, expires_at) VALUES ($1, $2, $3, 'reset_password', $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(user_id)
+        .bind(&hash)
+        .bind(Utc::now() + Duration::hours(1))
+        .execute(pool)
+        .await?;
+
+        state
+            .mailer
+            .send_plain(
+                &email,
+                "Reset your Marketplace password",
+                &format!("Use password reset token: {raw}"),
+            )
+            .await;
+        dev_token = Some(raw);
+    }
+
+    Ok(Json(ActionTokenResponse {
+        message: "If that email exists, a reset token was sent to Mailpit".to_string(),
+        dev_token,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/reset-password",
+    tag = "Auth",
+    request_body = ResetPasswordRequest,
+    responses((status = 204, description = "Password updated"))
+)]
+pub async fn reset_password(
+    State(state): State<AppState>,
+    Json(payload): Json<ResetPasswordRequest>,
+) -> Result<StatusCode, AppError> {
+    if payload.new_password.len() < 8 {
+        return Err(AppError::BadRequest(
+            "new_password must be at least 8 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let hash = hash_refresh_token(payload.token.trim());
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, user_id FROM auth_action_tokens WHERE token_hash = $1 AND purpose = 'reset_password' AND used_at IS NULL AND expires_at > NOW() FOR UPDATE",
+    )
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (tid, uid) =
+        row.ok_or_else(|| AppError::BadRequest("invalid or expired reset token".to_string()))?;
+    let new_pw_hash = hash_password(&payload.new_password)?;
+
+    sqlx::query("UPDATE auth_action_tokens SET used_at = NOW() WHERE id = $1")
+        .bind(tid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2")
+        .bind(&new_pw_hash)
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
