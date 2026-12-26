@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
@@ -10,7 +10,11 @@ use sqlx::FromRow;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{
+    auth::{AuthUser, decode_access_token},
+    error::AppError,
+    state::AppState,
+};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -41,6 +45,7 @@ pub struct ProductReviewsResponse {
     pub product_id: Uuid,
     pub average_rating: f64,
     pub review_count: i64,
+    pub can_review: bool,
     pub items: Vec<ReviewDto>,
 }
 
@@ -66,6 +71,7 @@ pub struct ReplyReviewRequest {
 )]
 pub async fn list_product_reviews(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(product_id): Path<Uuid>,
 ) -> Result<Json<ProductReviewsResponse>, AppError> {
     let pool = state
@@ -87,6 +93,30 @@ pub async fn list_product_reviews(
     .fetch_all(pool)
     .await?;
 
+    let mut can_review = false;
+    if let Some(auth_val) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(token) = auth_val.strip_prefix("Bearer ")
+        && let Ok(claims) = decode_access_token(token, &state.config.jwt_secret)
+    {
+        can_review = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM orders o
+                JOIN order_items oi ON oi.order_id = o.id
+                WHERE o.buyer_id = $1
+                  AND oi.product_id = $2
+                  AND o.status IN ('paid', 'processing', 'shipped', 'delivered')
+            )
+            "#,
+        )
+        .bind(claims.sub)
+        .bind(product_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+    }
+
     let review_count = items.len() as i64;
     let average_rating = if review_count == 0 {
         0.0
@@ -99,6 +129,7 @@ pub async fn list_product_reviews(
         product_id,
         average_rating,
         review_count,
+        can_review,
         items,
     }))
 }
@@ -155,7 +186,7 @@ pub async fn upsert_product_review(
     .fetch_one(pool)
     .await?;
 
-    if !verified_purchase && auth.role != "admin" {
+    if !verified_purchase {
         return Err(AppError::Forbidden(
             "you can only review products you have purchased".to_string(),
         ));

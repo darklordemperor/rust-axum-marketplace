@@ -134,6 +134,7 @@ export interface ProductReviewsResponse {
   product_id: string
   average_rating: number
   review_count: number
+  can_review?: boolean
   items: ReviewDto[]
 }
 

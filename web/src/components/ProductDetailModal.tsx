@@ -64,9 +64,11 @@ export function ProductDetailModal({
   const displayStock = selectedVariant?.stock ?? product.stock
 
   const reviews = useQuery({
-    queryKey: ['reviews', product.id],
+    queryKey: ['reviews', product.id, token],
     queryFn: () =>
-      apiRequest<ProductReviewsResponse>(`/api/v1/products/${product.id}/reviews`),
+      apiRequest<ProductReviewsResponse>(`/api/v1/products/${product.id}/reviews`, {
+        token,
+      }),
   })
 
   const reviewMutation = useMutation({
@@ -202,7 +204,11 @@ export function ProductDetailModal({
             )}
           </div>
 
-          {token ? (
+          {!token ? (
+            <p className="rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-400">
+              Sign in after purchasing this product to write a verified review.
+            </p>
+          ) : reviews.data?.can_review ? (
             <form onSubmit={handleSubmit} className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -262,7 +268,9 @@ export function ProductDetailModal({
               </button>
             </form>
           ) : (
-            <p className="text-xs text-slate-400">Sign in after purchasing to write a review.</p>
+            <p className="rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-400">
+              Only verified buyers who have purchased this product can submit a review.
+            </p>
           )}
 
           <ul className="space-y-2">

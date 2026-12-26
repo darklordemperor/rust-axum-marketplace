@@ -205,7 +205,7 @@ async fn batch5_totp_storefront_shipping_reviews_and_currency_work() {
         serde_json::from_slice(&sf_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert!(sf_json["follower_count"].as_i64().unwrap() >= 1);
 
-    // 3. Enforce purchase-only review: unpurchased product is rejected with 403, admin/verified succeeds
+    // 3. Enforce purchase-only review strictly (even for admin if unpurchased), then verify after purchase
     let unbought_product: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT p.id FROM products p
@@ -217,7 +217,7 @@ async fn batch5_totp_storefront_shipping_reviews_and_currency_work() {
         LIMIT 1
         "#,
     )
-    .bind(buyer_id)
+    .bind(admin_id)
     .fetch_optional(&pool)
     .await
     .unwrap();
@@ -229,7 +229,7 @@ async fn batch5_totp_storefront_shipping_reviews_and_currency_work() {
                     .method("POST")
                     .uri(format!("/api/v1/products/{unbought_id}/reviews"))
                     .header("content-type", "application/json")
-                    .header(AUTHORIZATION, format!("Bearer {buyer_token}"))
+                    .header(AUTHORIZATION, format!("Bearer {admin_token}"))
                     .body(Body::from(r#"{"rating":5,"comment":"Should be denied"}"#))
                     .unwrap(),
             )
@@ -238,6 +238,27 @@ async fn batch5_totp_storefront_shipping_reviews_and_currency_work() {
         assert_eq!(denied_res.status(), StatusCode::FORBIDDEN);
     }
 
+    // Buy product_id as buyer so buyer has a verified purchase, then review + seller reply
+    let buy_body = serde_json::json!({
+        "items": [{ "product_id": product_id, "quantity": 1 }],
+        "idempotency_key": format!("b5-rev-{}", Uuid::now_v7().simple())
+    })
+    .to_string();
+    let buy_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/checkouts")
+                .header("content-type", "application/json")
+                .header(AUTHORIZATION, format!("Bearer {buyer_token}"))
+                .body(Body::from(buy_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(buy_res.status(), StatusCode::CREATED);
+
     let rev_res = app
         .clone()
         .oneshot(
@@ -245,7 +266,7 @@ async fn batch5_totp_storefront_shipping_reviews_and_currency_work() {
                 .method("POST")
                 .uri(format!("/api/v1/products/{product_id}/reviews"))
                 .header("content-type", "application/json")
-                .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(AUTHORIZATION, format!("Bearer {buyer_token}"))
                 .body(Body::from(
                     r#"{"rating":5,"comment":"Batch 5 verified review test","image_url":"https://example.com/rev.jpg"}"#,
                 ))
