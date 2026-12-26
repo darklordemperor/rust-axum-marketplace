@@ -36,6 +36,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/shops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_list_shops"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/shops/{id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["admin_update_shop_status"];
+        trace?: never;
+    };
+    "/api/v1/auth/forgot-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["forgot_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -116,6 +164,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/request-verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["request_email_verification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/reset-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reset_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/verify-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["verify_email"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/categories": {
         parameters: {
             query?: never;
@@ -158,6 +254,22 @@ export interface paths {
         get: operations["list_coupons"];
         put?: never;
         post: operations["create_coupon"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/flash-sales": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_flash_sales"];
+        put?: never;
+        post: operations["create_flash_sale"];
         delete?: never;
         options?: never;
         head?: never;
@@ -254,6 +366,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["request_return"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orders/{id}/shipment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_order_shipment"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -372,6 +500,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/seller/orders/export-csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_orders_csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/seller/orders/{id}/shipment/advance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["advance_order_shipment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/seller/orders/{id}/status": {
         parameters: {
             query?: never;
@@ -388,6 +548,22 @@ export interface paths {
         patch: operations["update_seller_order_status"];
         trace?: never;
     };
+    "/api/v1/seller/products/import-csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["import_products_csv"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/seller/returns/{id}": {
         parameters: {
             query?: never;
@@ -402,6 +578,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["resolve_return_request"];
+        trace?: never;
+    };
+    "/api/v1/seller/settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_seller_settlements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/seller/stock-movements": {
@@ -484,6 +676,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wallet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_my_wallet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wallet/topup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["topup_wallet_dev"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wishlist": {
         parameters: {
             query?: never;
@@ -552,6 +776,10 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ActionTokenResponse: {
+            dev_token?: string | null;
+            message: string;
+        };
         AddressDto: {
             city: string;
             /** Format: date-time */
@@ -564,6 +792,17 @@ export interface components {
             phone: string;
             postal_code: string;
             recipient_name: string;
+        };
+        AdminShopDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            owner_id: string;
+            slug: string;
+            status: string;
         };
         AuthResponse: {
             access_token: string;
@@ -582,6 +821,8 @@ export interface components {
             product_id: string;
             /** Format: int32 */
             quantity: number;
+            /** Format: uuid */
+            variant_id?: string | null;
         };
         CheckoutResponse: {
             /** Format: uuid */
@@ -632,6 +873,7 @@ export interface components {
             idempotency_key?: string | null;
             items: components["schemas"]["CheckoutItemInput"][];
             simulate_payment_failure?: boolean;
+            use_wallet?: boolean;
         };
         CreateCouponRequest: {
             code: string;
@@ -643,6 +885,16 @@ export interface components {
             min_subtotal_cents?: number;
             /** Format: uuid */
             shop_id?: string | null;
+        };
+        CreateFlashSaleRequest: {
+            /** Format: int64 */
+            duration_hours?: number | null;
+            /** Format: int32 */
+            max_qty: number;
+            /** Format: uuid */
+            product_id: string;
+            /** Format: int64 */
+            sale_price_cents: number;
         };
         CreateProductRequest: {
             /** Format: uuid */
@@ -675,12 +927,43 @@ export interface components {
             /** Format: int32 */
             stock: number;
         };
+        CsvImportRequest: {
+            csv_text: string;
+            /** Format: uuid */
+            shop_id: string;
+        };
+        CsvImportResponse: {
+            imported: number;
+            skipped: number;
+        };
         ErrorDetail: {
             code: string;
             message: string;
         };
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
+        };
+        FlashSaleDto: {
+            /** Format: date-time */
+            ends_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            max_qty: number;
+            /** Format: int64 */
+            original_price_cents: number;
+            /** Format: uuid */
+            product_id: string;
+            product_title: string;
+            /** Format: int64 */
+            sale_price_cents: number;
+            /** Format: int32 */
+            sold_qty: number;
+            /** Format: date-time */
+            starts_at: string;
+        };
+        ForgotPasswordRequest: {
+            email: string;
         };
         HealthResponse: {
             architecture: string;
@@ -852,6 +1135,10 @@ export interface components {
             password: string;
             role?: string;
         };
+        ResetPasswordRequest: {
+            new_password: string;
+            token: string;
+        };
         ResolveReturnRequest: {
             decision: string;
             resolution_note?: string;
@@ -898,6 +1185,35 @@ export interface components {
             /** Format: int64 */
             total_shops: number;
         };
+        SettlementDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            gross_cents: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            net_payout_cents: number;
+            /** Format: uuid */
+            order_id: string;
+            /** Format: int64 */
+            platform_fee_cents: number;
+            /** Format: uuid */
+            shop_id: string;
+            shop_name: string;
+            status: string;
+        };
+        ShipmentDto: {
+            carrier: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            order_id: string;
+            stage: string;
+            tracking_number: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         ShopDto: {
             /** Format: date-time */
             created_at: string;
@@ -939,6 +1255,9 @@ export interface components {
             stock?: number | null;
             title?: string | null;
         };
+        UpdateShopStatusRequest: {
+            status: string;
+        };
         UploadResponse: {
             object_key: string;
             url: string;
@@ -956,6 +1275,33 @@ export interface components {
             /** Format: uuid */
             id: string;
             role: string;
+        };
+        VerifyEmailRequest: {
+            token: string;
+        };
+        WalletLedgerDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            delta_cents: number;
+            /** Format: int32 */
+            delta_points: number;
+            /** Format: uuid */
+            id: string;
+            reason: string;
+            /** Format: uuid */
+            reference_id?: string | null;
+        };
+        WalletResponse: {
+            /** Format: int64 */
+            balance_cents: number;
+            ledger: components["schemas"]["WalletLedgerDto"][];
+            /** Format: int32 */
+            points: number;
+        };
+        WalletTopupRequest: {
+            /** Format: int64 */
+            amount_cents: number;
         };
     };
     responses: never;
@@ -1028,6 +1374,77 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    admin_list_shops: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All shops for admin moderation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminShopDto"][];
+                };
+            };
+        };
+    };
+    admin_update_shop_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shop ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateShopStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description Shop moderation status updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminShopDto"];
+                };
+            };
+        };
+    };
+    forgot_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgotPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Password reset token sent to Mailpit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionTokenResponse"];
+                };
             };
         };
     };
@@ -1154,6 +1571,70 @@ export interface operations {
             };
         };
     };
+    request_email_verification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verification email sent to Mailpit */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionTokenResponse"];
+                };
+            };
+        };
+    };
+    reset_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Password updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    verify_email: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyEmailRequest"];
+            };
+        };
+        responses: {
+            /** @description Email verified */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_categories: {
         parameters: {
             query?: never;
@@ -1256,6 +1737,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CouponDto"];
+                };
+            };
+        };
+    };
+    list_flash_sales: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active time-boxed flash sales */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlashSaleDto"][];
+                };
+            };
+        };
+    };
+    create_flash_sale: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFlashSaleRequest"];
+            };
+        };
+        responses: {
+            /** @description Flash sale created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlashSaleDto"];
                 };
             };
         };
@@ -1412,6 +1937,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReturnRequestDto"];
+                };
+            };
+        };
+    };
+    get_order_shipment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Order parcel tracking shipment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShipmentDto"];
                 };
             };
         };
@@ -1700,6 +2248,47 @@ export interface operations {
             };
         };
     };
+    export_orders_csv: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description CSV export of seller orders */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    advance_order_shipment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Simulated carrier moved parcel to next stage */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShipmentDto"];
+                };
+            };
+        };
+    };
     update_seller_order_status: {
         parameters: {
             query?: never;
@@ -1727,6 +2316,30 @@ export interface operations {
             };
         };
     };
+    import_products_csv: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CsvImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Bulk CSV product import summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsvImportResponse"];
+                };
+            };
+        };
+    };
     resolve_return_request: {
         parameters: {
             query?: never;
@@ -1750,6 +2363,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReturnRequestDto"];
+                };
+            };
+        };
+    };
+    list_seller_settlements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Seller payout settlements and platform commission ledger */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettlementDto"][];
                 };
             };
         };
@@ -1874,6 +2507,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadResponse"];
+                };
+            };
+        };
+    };
+    get_my_wallet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Buyer loyalty points and wallet credits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WalletResponse"];
+                };
+            };
+        };
+    };
+    topup_wallet_dev: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WalletTopupRequest"];
+            };
+        };
+        responses: {
+            /** @description Simulated wallet top-up */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WalletResponse"];
                 };
             };
         };

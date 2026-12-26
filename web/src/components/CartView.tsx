@@ -23,6 +23,7 @@ interface Props {
 export function CartView({ token, items, onUpdateQty, onClear }: Props) {
   const queryClient = useQueryClient()
   const [couponCode, setCouponCode] = useState('WELCOME10')
+  const [useWallet, setUseWallet] = useState(false)
   const [simulateFailure, setSimulateFailure] = useState(false)
   const [lastCheckout, setLastCheckout] = useState<CheckoutResponse | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -47,6 +48,7 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
             quantity: e.quantity,
           })),
           coupon_code: couponCode.trim() || undefined,
+          use_wallet: useWallet,
           simulate_payment_failure: simulateFailure,
         }),
       })
@@ -153,6 +155,15 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm uppercase"
           />
         </div>
+
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={useWallet}
+            onChange={(e) => setUseWallet(e.target.checked)}
+          />
+          Apply Wallet Credits (auto-deducts available THB balance)
+        </label>
 
         <label className="flex items-center gap-2 text-xs text-slate-400">
           <input

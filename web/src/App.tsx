@@ -13,6 +13,7 @@ import { type FormEvent, useState } from 'react'
 
 import { type CartItem, CartView } from './components/CartView'
 import { CatalogView } from './components/CatalogView'
+import { CommerceHubView } from './components/CommerceHubView'
 import { InfraNotificationsView } from './components/InfraNotificationsView'
 import { OrdersAddressesView } from './components/OrdersAddressesView'
 import { SellerConsoleView } from './components/SellerConsoleView'
@@ -27,7 +28,7 @@ import {
 
 const TOKEN_STORAGE_KEY = 'marketplace_console_token'
 
-type TabKey = 'catalog' | 'wishlist' | 'cart' | 'orders' | 'seller' | 'infra'
+type TabKey = 'catalog' | 'wishlist' | 'cart' | 'orders' | 'commerce' | 'seller' | 'infra'
 
 export default function App() {
   const queryClient = useQueryClient()
@@ -197,6 +198,7 @@ export default function App() {
             },
             { id: 'cart', label: `Cart (${cartCount})`, icon: ShoppingCart },
             { id: 'orders', label: 'Orders & Addresses', icon: Package },
+            { id: 'commerce', label: 'Flash Sales & Wallet', icon: Store },
             ...(isSellerOrAdmin
               ? [{ id: 'seller', label: 'Seller & Admin Console', icon: Store }]
               : []),
@@ -387,6 +389,10 @@ export default function App() {
         )}
 
         {activeTab === 'orders' && <OrdersAddressesView token={token} />}
+
+        {activeTab === 'commerce' && (
+          <CommerceHubView token={token} role={me.data?.role} />
+        )}
 
         {activeTab === 'seller' && token && isSellerOrAdmin && (
           <SellerConsoleView token={token} />
