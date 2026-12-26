@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header::CONTENT_TYPE},
     response::IntoResponse,
     routing::{get, patch, post},
@@ -8,7 +8,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{auth::AuthUser, error::AppError, state::AppState};
@@ -54,6 +54,44 @@ pub fn router() -> Router<AppState> {
         )
         // Batch 4: Immutable Admin & Seller Audit Logs
         .route("/api/v1/admin/audit-logs", get(admin_list_audit_logs))
+        // Batch 7: Admin User Directory (500 Users)
+        .route("/api/v1/admin/users", get(admin_list_users))
+        .route(
+            "/api/v1/admin/users/{id}/role",
+            patch(admin_update_user_role),
+        )
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct AdminUsersQuery {
+    pub q: Option<String>,
+    pub role: Option<String>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AdminUserDto {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub email_verified: bool,
+    pub totp_enabled: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminUserListResponse {
+    pub items: Vec<AdminUserDto>,
+    pub page: i64,
+    pub page_size: i64,
+    pub total: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateUserRoleRequest {
+    pub role: String,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -1012,4 +1050,134 @@ pub async fn admin_list_audit_logs(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/users",
+    tag = "Commerce",
+    params(AdminUsersQuery),
+    responses((status = 200, description = "Paginated admin user directory", body = AdminUserListResponse))
+)]
+pub async fn admin_list_users(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<AdminUsersQuery>,
+) -> Result<Json<AdminUserListResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let page = query.page.unwrap_or(1).max(1);
+    let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * page_size;
+    let q_like = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let role_filter = query
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
+    let items = sqlx::query_as::<_, AdminUserDto>(
+        r#"
+        SELECT id, email, display_name, role, email_verified, totp_enabled, created_at
+        FROM users
+        WHERE ($1::text IS NULL OR email ILIKE $1 OR display_name ILIKE $1)
+          AND ($2::text IS NULL OR role = $2)
+        ORDER BY created_at DESC
+        LIMIT $3 OFFSET $4
+        "#,
+    )
+    .bind(&q_like)
+    .bind(&role_filter)
+    .bind(page_size)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+
+    let total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM users
+        WHERE ($1::text IS NULL OR email ILIKE $1 OR display_name ILIKE $1)
+          AND ($2::text IS NULL OR role = $2)
+        "#,
+    )
+    .bind(&q_like)
+    .bind(&role_filter)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(AdminUserListResponse {
+        items,
+        page,
+        page_size,
+        total,
+    }))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/users/{id}/role",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "User ID")),
+    request_body = UpdateUserRoleRequest,
+    responses((status = 200, description = "User role updated", body = AdminUserDto))
+)]
+pub async fn admin_update_user_role(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(user_id): Path<Uuid>,
+    Json(payload): Json<UpdateUserRoleRequest>,
+) -> Result<Json<AdminUserDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let role = payload.role.trim().to_lowercase();
+    if role != "buyer" && role != "seller" && role != "admin" {
+        return Err(AppError::BadRequest(
+            "role must be buyer, seller, or admin".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, AdminUserDto>(
+        r#"
+        UPDATE users SET role = $1, updated_at = NOW()
+        WHERE id = $2
+        RETURNING id, email, display_name, role, email_verified, totp_enabled, created_at
+        "#,
+    )
+    .bind(&role)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "user.role_updated",
+        "user",
+        Some(user_id),
+        serde_json::json!({ "role": role }),
+        None,
+    )
+    .await;
+
+    Ok(Json(dto))
 }

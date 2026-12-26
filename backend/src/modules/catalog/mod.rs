@@ -10,7 +10,7 @@ use sqlx::FromRow;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{auth::AuthUser, error::AppError, infra::outbox::enqueue_event, state::AppState};
 
 const CATALOG_CACHE_KEY: &str = "catalog:products:default";
 
@@ -37,6 +37,18 @@ pub fn router() -> Router<AppState> {
             delete(delete_product_image),
         )
         .route("/api/v1/products/{id}/related", get(list_related_products))
+        .route(
+            "/api/v1/products/{id}/questions",
+            get(list_product_questions).post(ask_product_question),
+        )
+        .route(
+            "/api/v1/seller/questions/{id}/answer",
+            post(answer_product_question),
+        )
+        .route(
+            "/api/v1/products/{id}/notify-stock",
+            post(subscribe_back_in_stock),
+        )
         .route("/api/v1/seller/stock-movements", get(list_stock_movements))
         .route("/api/v1/wishlist", get(list_wishlist))
         .route(
@@ -62,6 +74,7 @@ pub struct ProductListQuery {
     pub category_id: Option<Uuid>,
     pub min_price: Option<i64>,
     pub max_price: Option<i64>,
+    pub in_stock: Option<bool>,
     pub sort: Option<String>,
 }
 
@@ -161,6 +174,28 @@ pub struct CreateProductImageRequest {
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductQuestionDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub buyer_id: Uuid,
+    pub buyer_name: String,
+    pub question: String,
+    pub answer: Option<String>,
+    pub answered_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AskQuestionRequest {
+    pub question: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AnswerQuestionRequest {
+    pub answer: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct StockMovementDto {
     pub id: Uuid,
     pub product_id: Uuid,
@@ -222,6 +257,7 @@ pub async fn list_products(
     let ilike_q = raw_q.as_ref().map(|s| format!("%{s}%"));
     let sort = query.sort.as_deref().unwrap_or("newest");
 
+    let in_stock_only = query.in_stock.unwrap_or(false);
     let is_default_query = page == 1
         && page_size == 20
         && query.cursor.is_none()
@@ -230,6 +266,7 @@ pub async fn list_products(
         && query.category_id.is_none()
         && query.min_price.is_none()
         && query.max_price.is_none()
+        && !in_stock_only
         && sort == "newest";
 
     if is_default_query && let Some(redis) = &state.redis {
@@ -266,8 +303,9 @@ pub async fn list_products(
           AND ($5::bigint IS NULL OR price_cents >= $5)
           AND ($6::bigint IS NULL OR price_cents <= $6)
           AND ($7::uuid IS NULL OR id < $7)
+          AND ($8::bool IS NOT TRUE OR stock > 0)
         ORDER BY {order_clause}
-        LIMIT $8 OFFSET $9
+        LIMIT $9 OFFSET $10
         "#
     );
 
@@ -280,6 +318,7 @@ pub async fn list_products(
         .bind(query.min_price)
         .bind(query.max_price)
         .bind(query.cursor)
+        .bind(in_stock_only)
         .bind(page_size + 1)
         .bind(effective_offset)
         .fetch_all(pool)
@@ -306,6 +345,7 @@ pub async fn list_products(
           AND ($4::uuid IS NULL OR category_id = $4)
           AND ($5::bigint IS NULL OR price_cents >= $5)
           AND ($6::bigint IS NULL OR price_cents <= $6)
+          AND ($7::bool IS NOT TRUE OR stock > 0)
         "#,
     )
     .bind(&raw_q)
@@ -314,6 +354,7 @@ pub async fn list_products(
     .bind(query.category_id)
     .bind(query.min_price)
     .bind(query.max_price)
+    .bind(in_stock_only)
     .fetch_one(pool)
     .await?;
 
@@ -1027,4 +1068,217 @@ pub async fn list_related_products(
     }
 
     Ok(Json(items))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/products/{id}/questions",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    responses((status = 200, description = "Product Q&A list", body = [ProductQuestionDto]))
+)]
+pub async fn list_product_questions(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductQuestionDto>>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductQuestionDto>(
+        r#"
+        SELECT q.id, q.product_id, q.buyer_id, u.display_name AS buyer_name,
+               q.question, q.answer, q.answered_at, q.created_at
+        FROM product_questions q
+        JOIN users u ON u.id = q.buyer_id
+        WHERE q.product_id = $1
+        ORDER BY q.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(product_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/products/{id}/questions",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    request_body = AskQuestionRequest,
+    responses((status = 201, description = "Question posted", body = ProductQuestionDto))
+)]
+pub async fn ask_product_question(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<AskQuestionRequest>,
+) -> Result<(StatusCode, Json<ProductQuestionDto>), AppError> {
+    let question = payload.question.trim().to_string();
+    if question.len() < 4 {
+        return Err(AppError::BadRequest(
+            "question must be at least 4 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO product_questions (id, product_id, buyer_id, question) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(product_id)
+    .bind(auth.user_id)
+    .bind(&question)
+    .execute(pool)
+    .await?;
+
+    let dto = sqlx::query_as::<_, ProductQuestionDto>(
+        r#"
+        SELECT q.id, q.product_id, q.buyer_id, u.display_name AS buyer_name,
+               q.question, q.answer, q.answered_at, q.created_at
+        FROM product_questions q
+        JOIN users u ON u.id = q.buyer_id
+        WHERE q.id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/seller/questions/{id}/answer",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Question ID")),
+    request_body = AnswerQuestionRequest,
+    responses((status = 200, description = "Seller answer saved", body = ProductQuestionDto))
+)]
+pub async fn answer_product_question(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(question_id): Path<Uuid>,
+    Json(payload): Json<AnswerQuestionRequest>,
+) -> Result<Json<ProductQuestionDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let answer = payload.answer.trim().to_string();
+    if answer.len() < 2 {
+        return Err(AppError::BadRequest(
+            "answer must be at least 2 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM product_questions q JOIN products p ON p.id = q.product_id JOIN shops s ON s.id = p.shop_id WHERE q.id = $1",
+    )
+    .bind(question_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("question not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this question".to_string(),
+        ));
+    }
+
+    sqlx::query("UPDATE product_questions SET answer = $1, answered_at = NOW() WHERE id = $2")
+        .bind(&answer)
+        .bind(question_id)
+        .execute(pool)
+        .await?;
+
+    let dto = sqlx::query_as::<_, ProductQuestionDto>(
+        r#"
+        SELECT q.id, q.product_id, q.buyer_id, u.display_name AS buyer_name,
+               q.question, q.answer, q.answered_at, q.created_at
+        FROM product_questions q
+        JOIN users u ON u.id = q.buyer_id
+        WHERE q.id = $1
+        "#,
+    )
+    .bind(question_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/products/{id}/notify-stock",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    responses((status = 204, description = "Subscribed to back-in-stock alert"))
+)]
+pub async fn subscribe_back_in_stock(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let prod: Option<(String, i32)> =
+        sqlx::query_as("SELECT title, stock FROM products WHERE id = $1")
+            .bind(product_id)
+            .fetch_optional(pool)
+            .await?;
+    let (title, stock) = prod.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO stock_subscriptions (user_id, product_id, notified_at)
+        VALUES ($1, $2, NULL)
+        ON CONFLICT (user_id, product_id) DO UPDATE SET notified_at = NULL
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .execute(pool)
+    .await?;
+
+    if stock > 0 {
+        let mut tx = pool.begin().await?;
+        let ev = serde_json::json!({
+            "product_id": product_id,
+            "buyer_id": auth.user_id,
+            "notification_title": format!("Back in Stock: {title}"),
+            "notification_body": format!("{title} is currently available ({stock} units).")
+        });
+        let _ = enqueue_event(
+            &mut tx,
+            "product",
+            product_id,
+            &state.config.kafka_topic_orders,
+            "BackInStockAlert",
+            &ev,
+        )
+        .await;
+        sqlx::query(
+            "UPDATE stock_subscriptions SET notified_at = NOW() WHERE user_id = $1 AND product_id = $2",
+        )
+        .bind(auth.user_id)
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/orders", get(list_my_orders))
         .route("/api/v1/orders/{id}/invoice", get(get_order_invoice))
+        .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
         .route("/api/v1/seller/orders", get(list_seller_orders))
@@ -1555,6 +1556,119 @@ pub async fn update_seller_order_status(
     .await?;
 
     tx.commit().await?;
+
+    let updated = sqlx::query_as::<_, OrderRow>(
+        r#"
+        SELECT o.id, o.checkout_id, o.buyer_id, o.shop_id, s.name AS shop_name,
+               o.subtotal_cents, TRIM(o.currency) AS currency, o.status, o.created_at
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.id = $1
+        "#,
+    )
+    .bind(order_id)
+    .fetch_one(pool)
+    .await?;
+
+    let mut hydrated = hydrate_orders(pool, vec![updated]).await?;
+    Ok(Json(hydrated.remove(0)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/cancel",
+    tag = "Orders",
+    params(("id" = Uuid, Path, description = "Order ID")),
+    responses((status = 200, description = "Order cancelled by buyer and stock restored", body = OrderDto))
+)]
+pub async fn cancel_my_order(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<OrderDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT buyer_id, status FROM orders WHERE id = $1 FOR UPDATE")
+            .bind(order_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let (buyer_id, current_status) =
+        row.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only cancel your own orders".to_string(),
+        ));
+    }
+    if current_status != "pending_payment" && current_status != "paid" {
+        return Err(AppError::BadRequest(format!(
+            "cannot self-cancel order in status '{current_status}'"
+        )));
+    }
+
+    let items: Vec<(Uuid, Option<Uuid>, i32)> = sqlx::query_as(
+        "SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = $1",
+    )
+    .bind(order_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for (pid, vid, qty) in items {
+        sqlx::query("UPDATE products SET stock = stock + $1, updated_at = NOW() WHERE id = $2")
+            .bind(qty)
+            .bind(pid)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(variant_id) = vid {
+            sqlx::query("UPDATE product_variants SET stock = stock + $1 WHERE id = $2")
+                .bind(qty)
+                .bind(variant_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "INSERT INTO stock_movements (id, product_id, variant_id, delta, reason, reference_id) VALUES ($1, $2, $3, $4, 'buyer_cancelled', $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(pid)
+        .bind(vid)
+        .bind(qty)
+        .bind(order_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query("UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1")
+        .bind(order_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let ev = serde_json::json!({
+        "order_id": order_id,
+        "buyer_id": buyer_id,
+        "notification_title": "Order Cancelled",
+        "notification_body": format!("Order {} was cancelled and stock restored.", &order_id.to_string()[..8])
+    });
+    enqueue_event(
+        &mut tx,
+        "order",
+        order_id,
+        &state.config.kafka_topic_orders,
+        "OrderCancelled",
+        &ev,
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix("catalog:products:default").await;
+    }
 
     let updated = sqlx::query_as::<_, OrderRow>(
         r#"
