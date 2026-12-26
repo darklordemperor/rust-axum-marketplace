@@ -36,6 +36,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_list_audit_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/payments/expire-stale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["expire_stale_payment_intents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_list_settlements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/settlements/{id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["admin_update_settlement_status"];
+        trace?: never;
+    };
     "/api/v1/admin/shops": {
         parameters: {
             query?: never;
@@ -212,6 +276,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_cart"];
+        put?: never;
+        post?: never;
+        delete: operations["clear_cart"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cart/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["upsert_cart_items"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cart/items/{product_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["remove_cart_item"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/categories": {
         parameters: {
             query?: never;
@@ -340,6 +452,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orders/{id}/invoice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_order_invoice"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orders/{id}/messages": {
         parameters: {
             query?: never;
@@ -418,6 +546,54 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_product"];
+        trace?: never;
+    };
+    "/api/v1/products/{id}/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_images"];
+        put?: never;
+        post: operations["add_product_image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/products/{id}/images/{image_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_product_image"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/products/{id}/related": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_related_products"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/products/{id}/reviews": {
@@ -516,6 +692,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/seller/orders/{id}/packing-slip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_seller_packing_slip"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/seller/orders/{id}/shipment/advance": {
         parameters: {
             query?: never;
@@ -588,6 +780,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_seller_settlements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/seller/settlements/export-csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_settlements_csv"];
         put?: never;
         post?: never;
         delete?: never;
@@ -708,6 +916,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/webhooks/payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_payment_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wishlist": {
         parameters: {
             query?: never;
@@ -804,6 +1028,21 @@ export interface components {
             slug: string;
             status: string;
         };
+        AuditLogDto: {
+            action: string;
+            /** Format: uuid */
+            actor_id: string;
+            actor_role: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            metadata: unknown;
+            request_id?: string | null;
+            /** Format: uuid */
+            resource_id?: string | null;
+            resource_type: string;
+        };
         AuthResponse: {
             access_token: string;
             refresh_token: string;
@@ -833,6 +1072,9 @@ export interface components {
             discount_cents: number;
             idempotency_key: string;
             orders: components["schemas"]["OrderDto"][];
+            payment_client_secret?: string | null;
+            /** Format: uuid */
+            payment_intent_id?: string | null;
             payment_status: string;
             /** Format: int64 */
             subtotal_cents: number;
@@ -872,6 +1114,8 @@ export interface components {
             coupon_code?: string | null;
             idempotency_key?: string | null;
             items: components["schemas"]["CheckoutItemInput"][];
+            /** @description `"instant"` (default) or `"intent"` (async payment gateway flow with webhook confirmation). */
+            payment_mode?: string | null;
             simulate_payment_failure?: boolean;
             use_wallet?: boolean;
         };
@@ -895,6 +1139,13 @@ export interface components {
             product_id: string;
             /** Format: int64 */
             sale_price_cents: number;
+        };
+        CreateProductImageRequest: {
+            alt_text?: string;
+            is_primary?: boolean;
+            /** Format: int32 */
+            position?: number | null;
+            url: string;
         };
         CreateProductRequest: {
             /** Format: uuid */
@@ -942,6 +1193,9 @@ export interface components {
         };
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
+        };
+        ExpireIntentsResponse: {
+            expired_count: number;
         };
         FlashSaleDto: {
             /** Format: date-time */
@@ -1029,6 +1283,24 @@ export interface components {
             /** Format: int64 */
             subtotal_cents: number;
         };
+        OrderInvoiceDto: {
+            buyer_email: string;
+            currency: string;
+            invoice_number: string;
+            /** Format: date-time */
+            issued_at: string;
+            items: components["schemas"]["OrderItemDto"][];
+            /** Format: uuid */
+            order_id: string;
+            shop_name: string;
+            status: string;
+            /** Format: int64 */
+            subtotal_cents: number;
+            /** Format: int64 */
+            total_cents: number;
+            /** Format: int64 */
+            vat_cents: number;
+        };
         OrderItemDto: {
             /** Format: uuid */
             id: string;
@@ -1070,12 +1342,41 @@ export interface components {
             status: string;
             topic: string;
         };
+        PaymentWebhookEvent: {
+            event_type: string;
+            external_ref?: string | null;
+            /** Format: uuid */
+            payment_intent_id: string;
+        };
+        PaymentWebhookResponse: {
+            already_processed: boolean;
+            /** Format: uuid */
+            checkout_id: string;
+            /** Format: uuid */
+            payment_intent_id: string;
+            status: string;
+        };
         PostMessageRequest: {
             body: string;
+        };
+        ProductImageDto: {
+            alt_text: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            is_primary: boolean;
+            /** Format: int32 */
+            position: number;
+            /** Format: uuid */
+            product_id: string;
+            url: string;
         };
         ProductListResponse: {
             cached: boolean;
             items: components["schemas"]["ProductSummaryDto"][];
+            /** Format: uuid */
+            next_cursor?: string | null;
             /** Format: int64 */
             page: number;
             /** Format: int64 */
@@ -1185,17 +1486,42 @@ export interface components {
             /** Format: int64 */
             total_shops: number;
         };
+        ServerCartItemDto: {
+            currency: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            product_id: string;
+            /** Format: int32 */
+            quantity: number;
+            /** Format: uuid */
+            shop_id: string;
+            /** Format: int32 */
+            stock: number;
+            title: string;
+            /** Format: int64 */
+            unit_price_cents: number;
+            /** Format: uuid */
+            variant_id?: string | null;
+            variant_label?: string | null;
+        };
         SettlementDto: {
+            /** Format: date-time */
+            approved_at?: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: int64 */
             gross_cents: number;
             /** Format: uuid */
             id: string;
+            kind: string;
             /** Format: int64 */
             net_payout_cents: number;
             /** Format: uuid */
             order_id: string;
+            /** Format: date-time */
+            paid_out_at?: string | null;
+            payout_reference?: string | null;
             /** Format: int64 */
             platform_fee_cents: number;
             /** Format: uuid */
@@ -1255,12 +1581,20 @@ export interface components {
             stock?: number | null;
             title?: string | null;
         };
+        UpdateSettlementStatusRequest: {
+            payout_reference?: string | null;
+            status: string;
+        };
         UpdateShopStatusRequest: {
             status: string;
         };
         UploadResponse: {
             object_key: string;
             url: string;
+        };
+        UpsertCartItemsRequest: {
+            items: components["schemas"]["CheckoutItemInput"][];
+            merge?: boolean;
         };
         UpsertReviewRequest: {
             comment?: string;
@@ -1374,6 +1708,93 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    admin_list_audit_logs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable admin and seller activity audit log */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogDto"][];
+                };
+            };
+        };
+    };
+    expire_stale_payment_intents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Expired stale pending payment intents and restored reserved stock */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpireIntentsResponse"];
+                };
+            };
+        };
+    };
+    admin_list_settlements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All platform settlements for admin payout operations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettlementDto"][];
+                };
+            };
+        };
+    };
+    admin_update_settlement_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Settlement ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSettlementStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description Settlement payout status updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettlementDto"];
+                };
             };
         };
     };
@@ -1635,6 +2056,89 @@ export interface operations {
             };
         };
     };
+    get_cart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Persistent server-side shopping cart for cross-device sync */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerCartItemDto"][];
+                };
+            };
+        };
+    };
+    clear_cart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server cart cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upsert_cart_items: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertCartItemsRequest"];
+            };
+        };
+        responses: {
+            /** @description Cart items synced or merged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerCartItemDto"][];
+                };
+            };
+        };
+    };
+    remove_cart_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product ID */
+                product_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cart item removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_categories: {
         parameters: {
             query?: never;
@@ -1787,14 +2291,17 @@ export interface operations {
     };
     list_notifications: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number | null;
+                cursor?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description User notifications fed by outbox/Kafka */
+            /** @description Cursor-paginated user notifications fed by outbox/Kafka */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1846,20 +2353,48 @@ export interface operations {
     };
     list_my_orders: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number | null;
+                cursor?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Buyer's split per-shop orders */
+            /** @description Cursor-paginated buyer split per-shop orders */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["OrderDto"][];
+                };
+            };
+        };
+    };
+    get_order_invoice: {
+        parameters: {
+            query?: {
+                format?: string | null;
+            };
+            header?: never;
+            path: {
+                /** @description Order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Order tax invoice (JSON or printable HTML with ?format=html) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderInvoiceDto"];
                 };
             };
         };
@@ -1969,6 +2504,7 @@ export interface operations {
             query?: {
                 page?: number | null;
                 page_size?: number | null;
+                cursor?: string | null;
                 q?: string | null;
                 shop_id?: string | null;
                 category_id?: string | null;
@@ -2084,6 +2620,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProductSummaryDto"];
+                };
+            };
+        };
+    };
+    list_product_images: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ordered product gallery images */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductImageDto"][];
+                };
+            };
+        };
+    };
+    add_product_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProductImageRequest"];
+            };
+        };
+        responses: {
+            /** @description Image added to product gallery */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductImageDto"];
+                };
+            };
+        };
+    };
+    delete_product_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product ID */
+                id: string;
+                /** @description Image ID */
+                image_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gallery image removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_related_products: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Co-purchased and same-category recommended products */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSummaryDto"][];
                 };
             };
         };
@@ -2230,14 +2862,17 @@ export interface operations {
     };
     list_seller_orders: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number | null;
+                cursor?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Incoming orders for seller's shops */
+            /** @description Cursor-paginated incoming orders for seller's shops */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2258,6 +2893,27 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description CSV export of seller orders */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_seller_packing_slip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Printable HTML packing slip and carrier label */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2384,6 +3040,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SettlementDto"][];
                 };
+            };
+        };
+    };
+    export_settlements_csv: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Downloadable CSV payout statement for seller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -2551,6 +3225,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WalletResponse"];
+                };
+            };
+        };
+    };
+    handle_payment_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PaymentWebhookEvent"];
+            };
+        };
+        responses: {
+            /** @description HMAC-verified payment webhook processed idempotently */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaymentWebhookResponse"];
+                };
+            };
+            /** @description Missing or invalid X-Payment-Signature */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

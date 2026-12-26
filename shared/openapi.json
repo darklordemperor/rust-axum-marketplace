@@ -1,1 +1,4405 @@
-{"openapi":"3.1.0","info":{"title":"Rust Axum Modular Monolith Marketplace API","description":"Modular Monolith with PostgreSQL 18 (FTS + Variants + Stock Ledger), Redis 7 (Cache + Rate Limit + Revocation), Kafka KRaft (Outbox + Consumer + DLQ), WebSocket Order Chat, SeaweedFS S3, Mailpit, and Prometheus.","license":{"name":""},"version":"0.4.0"},"paths":{"/api/v1/addresses":{"get":{"tags":["Auth"],"operationId":"list_addresses","responses":{"200":{"description":"User shipping addresses","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/AddressDto"}}}}}}},"post":{"tags":["Auth"],"operationId":"create_address","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateAddressRequest"}}},"required":true},"responses":{"201":{"description":"Shipping address added","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AddressDto"}}}}}}},"/api/v1/addresses/{id}":{"delete":{"tags":["Auth"],"operationId":"delete_address","parameters":[{"name":"id","in":"path","description":"Address ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"204":{"description":"Address removed"}}}},"/api/v1/admin/shops":{"get":{"tags":["Commerce"],"operationId":"admin_list_shops","responses":{"200":{"description":"All shops for admin moderation","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/AdminShopDto"}}}}}}}},"/api/v1/admin/shops/{id}/status":{"patch":{"tags":["Commerce"],"operationId":"admin_update_shop_status","parameters":[{"name":"id","in":"path","description":"Shop ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/UpdateShopStatusRequest"}}},"required":true},"responses":{"200":{"description":"Shop moderation status updated","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AdminShopDto"}}}}}}},"/api/v1/auth/forgot-password":{"post":{"tags":["Auth"],"operationId":"forgot_password","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ForgotPasswordRequest"}}},"required":true},"responses":{"200":{"description":"Password reset token sent to Mailpit","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ActionTokenResponse"}}}}}}},"/api/v1/auth/login":{"post":{"tags":["Auth"],"operationId":"login","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/LoginRequest"}}},"required":true},"responses":{"200":{"description":"Login succeeded","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AuthResponse"}}}}}}},"/api/v1/auth/logout":{"post":{"tags":["Auth"],"operationId":"logout","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/LogoutRequest"}}},"required":true},"responses":{"204":{"description":"Session revoked in Redis and PostgreSQL"}}}},"/api/v1/auth/me":{"get":{"tags":["Auth"],"operationId":"me","responses":{"200":{"description":"Authenticated user profile","content":{"application/json":{"schema":{"$ref":"#/components/schemas/UserDto"}}}}}}},"/api/v1/auth/refresh":{"post":{"tags":["Auth"],"operationId":"refresh_session","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/RefreshRequest"}}},"required":true},"responses":{"200":{"description":"Rotated access and refresh tokens","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AuthResponse"}}}},"401":{"description":"Invalid or revoked refresh token","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}}}}},"/api/v1/auth/register":{"post":{"tags":["Auth"],"operationId":"register","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/RegisterRequest"}}},"required":true},"responses":{"201":{"description":"User registered","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AuthResponse"}}}}}}},"/api/v1/auth/request-verify":{"post":{"tags":["Auth"],"operationId":"request_email_verification","responses":{"200":{"description":"Verification email sent to Mailpit","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ActionTokenResponse"}}}}}}},"/api/v1/auth/reset-password":{"post":{"tags":["Auth"],"operationId":"reset_password","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ResetPasswordRequest"}}},"required":true},"responses":{"204":{"description":"Password updated"}}}},"/api/v1/auth/verify-email":{"post":{"tags":["Auth"],"operationId":"verify_email","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/VerifyEmailRequest"}}},"required":true},"responses":{"204":{"description":"Email verified"}}}},"/api/v1/categories":{"get":{"tags":["Catalog"],"operationId":"list_categories","responses":{"200":{"description":"Product categories","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/CategoryDto"}}}}}}}},"/api/v1/checkouts":{"post":{"tags":["Orders"],"operationId":"create_checkout","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateCheckoutRequest"}}},"required":true},"responses":{"201":{"description":"Checkout completed and split into per-shop orders","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CheckoutResponse"}}}},"400":{"description":"Invalid cart items or coupon","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}},"409":{"description":"Insufficient stock or payment failed","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}}}}},"/api/v1/coupons":{"get":{"tags":["Coupons"],"operationId":"list_coupons","responses":{"200":{"description":"Active promo coupons","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/CouponDto"}}}}}}},"post":{"tags":["Coupons"],"operationId":"create_coupon","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateCouponRequest"}}},"required":true},"responses":{"201":{"description":"Coupon created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CouponDto"}}}}}}},"/api/v1/flash-sales":{"get":{"tags":["Commerce"],"operationId":"list_flash_sales","responses":{"200":{"description":"Active time-boxed flash sales","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/FlashSaleDto"}}}}}}},"post":{"tags":["Commerce"],"operationId":"create_flash_sale","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateFlashSaleRequest"}}},"required":true},"responses":{"201":{"description":"Flash sale created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/FlashSaleDto"}}}}}}},"/api/v1/notifications":{"get":{"tags":["Notifications"],"operationId":"list_notifications","responses":{"200":{"description":"User notifications fed by outbox/Kafka","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/NotificationDto"}}}}}}}},"/api/v1/notifications/read-all":{"post":{"tags":["Notifications"],"operationId":"mark_all_read","responses":{"204":{"description":"All notifications marked read"}}}},"/api/v1/notifications/{id}/read":{"patch":{"tags":["Notifications"],"operationId":"mark_read","parameters":[{"name":"id","in":"path","description":"Notification ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"204":{"description":"Marked as read"}}}},"/api/v1/orders":{"get":{"tags":["Orders"],"operationId":"list_my_orders","responses":{"200":{"description":"Buyer's split per-shop orders","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/OrderDto"}}}}}}}},"/api/v1/orders/{id}/messages":{"get":{"tags":["Chat"],"operationId":"list_order_messages","parameters":[{"name":"id","in":"path","description":"Order ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Order chat message history","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/OrderMessageDto"}}}}}}},"post":{"tags":["Chat"],"operationId":"post_order_message","parameters":[{"name":"id","in":"path","description":"Order ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PostMessageRequest"}}},"required":true},"responses":{"201":{"description":"Chat message sent","content":{"application/json":{"schema":{"$ref":"#/components/schemas/OrderMessageDto"}}}}}}},"/api/v1/orders/{id}/return":{"post":{"tags":["Orders"],"operationId":"request_return","parameters":[{"name":"id","in":"path","description":"Order ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateReturnRequest"}}},"required":true},"responses":{"201":{"description":"Return request submitted","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ReturnRequestDto"}}}}}}},"/api/v1/orders/{id}/shipment":{"get":{"tags":["Commerce"],"operationId":"get_order_shipment","parameters":[{"name":"id","in":"path","description":"Order ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Order parcel tracking shipment","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ShipmentDto"}}}}}}},"/api/v1/products":{"get":{"tags":["Catalog"],"operationId":"list_products","parameters":[{"name":"page","in":"query","required":false,"schema":{"type":["integer","null"],"format":"int64"}},{"name":"page_size","in":"query","required":false,"schema":{"type":["integer","null"],"format":"int64"}},{"name":"q","in":"query","required":false,"schema":{"type":["string","null"]}},{"name":"shop_id","in":"query","required":false,"schema":{"type":["string","null"],"format":"uuid"}},{"name":"category_id","in":"query","required":false,"schema":{"type":["string","null"],"format":"uuid"}},{"name":"min_price","in":"query","required":false,"schema":{"type":["integer","null"],"format":"int64"}},{"name":"max_price","in":"query","required":false,"schema":{"type":["integer","null"],"format":"int64"}},{"name":"sort","in":"query","required":false,"schema":{"type":["string","null"]}}],"responses":{"200":{"description":"Paginated active products with FTS and price range","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProductListResponse"}}}}}},"post":{"tags":["Catalog"],"operationId":"create_product","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateProductRequest"}}},"required":true},"responses":{"201":{"description":"Product created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProductSummaryDto"}}}}}}},"/api/v1/products/{id}":{"get":{"tags":["Catalog"],"operationId":"get_product","parameters":[{"name":"id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Product detail","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProductSummaryDto"}}}}}},"delete":{"tags":["Catalog"],"operationId":"delete_product","parameters":[{"name":"id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"204":{"description":"Product archived"}}},"patch":{"tags":["Catalog"],"operationId":"update_product","parameters":[{"name":"id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/UpdateProductRequest"}}},"required":true},"responses":{"200":{"description":"Product updated","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProductSummaryDto"}}}}}}},"/api/v1/products/{id}/reviews":{"get":{"tags":["Reviews"],"operationId":"list_product_reviews","parameters":[{"name":"id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Product reviews and average rating","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProductReviewsResponse"}}}}}},"post":{"tags":["Reviews"],"operationId":"upsert_product_review","parameters":[{"name":"id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/UpsertReviewRequest"}}},"required":true},"responses":{"201":{"description":"Review saved","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ReviewDto"}}}}}}},"/api/v1/products/{id}/variants":{"get":{"tags":["Catalog"],"operationId":"list_product_variants","parameters":[{"name":"id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Product SKU variants","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/ProductVariantDto"}}}}}}},"post":{"tags":["Catalog"],"operationId":"create_product_variant","parameters":[{"name":"id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateVariantRequest"}}},"required":true},"responses":{"201":{"description":"Variant created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProductVariantDto"}}}}}}},"/api/v1/returns":{"get":{"tags":["Orders"],"operationId":"list_returns","responses":{"200":{"description":"Return requests visible to current user","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/ReturnRequestDto"}}}}}}}},"/api/v1/seller/analytics":{"get":{"tags":["Shops"],"operationId":"seller_analytics","responses":{"200":{"description":"Seller/Admin KPI summary","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SellerAnalyticsDto"}}}}}}},"/api/v1/seller/orders":{"get":{"tags":["Orders"],"operationId":"list_seller_orders","responses":{"200":{"description":"Incoming orders for seller's shops","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/OrderDto"}}}}}}}},"/api/v1/seller/orders/export-csv":{"get":{"tags":["Commerce"],"operationId":"export_orders_csv","responses":{"200":{"description":"CSV export of seller orders"}}}},"/api/v1/seller/orders/{id}/shipment/advance":{"post":{"tags":["Commerce"],"operationId":"advance_order_shipment","parameters":[{"name":"id","in":"path","description":"Order ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Simulated carrier moved parcel to next stage","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ShipmentDto"}}}}}}},"/api/v1/seller/orders/{id}/status":{"patch":{"tags":["Orders"],"operationId":"update_seller_order_status","parameters":[{"name":"id","in":"path","description":"Order ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/UpdateOrderStatusRequest"}}},"required":true},"responses":{"200":{"description":"Order status updated","content":{"application/json":{"schema":{"$ref":"#/components/schemas/OrderDto"}}}}}}},"/api/v1/seller/products/import-csv":{"post":{"tags":["Commerce"],"operationId":"import_products_csv","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CsvImportRequest"}}},"required":true},"responses":{"200":{"description":"Bulk CSV product import summary","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CsvImportResponse"}}}}}}},"/api/v1/seller/returns/{id}":{"patch":{"tags":["Orders"],"operationId":"resolve_return_request","parameters":[{"name":"id","in":"path","description":"Return request ID","required":true,"schema":{"type":"string","format":"uuid"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ResolveReturnRequest"}}},"required":true},"responses":{"200":{"description":"Return request resolved","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ReturnRequestDto"}}}}}}},"/api/v1/seller/settlements":{"get":{"tags":["Commerce"],"operationId":"list_seller_settlements","responses":{"200":{"description":"Seller payout settlements and platform commission ledger","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/SettlementDto"}}}}}}}},"/api/v1/seller/stock-movements":{"get":{"tags":["Catalog"],"operationId":"list_stock_movements","responses":{"200":{"description":"Append-only inventory ledger for seller shops","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/StockMovementDto"}}}}}}}},"/api/v1/shops":{"get":{"tags":["Shops"],"operationId":"list_shops","responses":{"200":{"description":"Active marketplace shops","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/ShopDto"}}}}}}},"post":{"tags":["Shops"],"operationId":"create_shop","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateShopRequest"}}},"required":true},"responses":{"201":{"description":"Shop created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ShopDto"}}}}}}},"/api/v1/shops/mine":{"get":{"tags":["Shops"],"operationId":"list_my_shops","responses":{"200":{"description":"Shops owned by current seller","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/ShopDto"}}}}}}}},"/api/v1/system/outbox":{"get":{"tags":["System"],"operationId":"list_outbox_events","responses":{"200":{"description":"Recent transactional outbox events relayed to Kafka","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/OutboxEventDto"}}}}}}}},"/api/v1/uploads/product-image":{"post":{"tags":["System"],"operationId":"upload_product_image","responses":{"201":{"description":"Uploaded image to SeaweedFS S3","content":{"application/json":{"schema":{"$ref":"#/components/schemas/UploadResponse"}}}}}}},"/api/v1/wallet":{"get":{"tags":["Commerce"],"operationId":"get_my_wallet","responses":{"200":{"description":"Buyer loyalty points and wallet credits","content":{"application/json":{"schema":{"$ref":"#/components/schemas/WalletResponse"}}}}}}},"/api/v1/wallet/topup":{"post":{"tags":["Commerce"],"operationId":"topup_wallet_dev","requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/WalletTopupRequest"}}},"required":true},"responses":{"200":{"description":"Simulated wallet top-up","content":{"application/json":{"schema":{"$ref":"#/components/schemas/WalletResponse"}}}}}}},"/api/v1/wishlist":{"get":{"tags":["Catalog"],"operationId":"list_wishlist","responses":{"200":{"description":"Saved wishlist products","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/ProductSummaryDto"}}}}}}}},"/api/v1/wishlist/{product_id}":{"post":{"tags":["Catalog"],"operationId":"add_to_wishlist","parameters":[{"name":"product_id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"204":{"description":"Added to wishlist"}}},"delete":{"tags":["Catalog"],"operationId":"remove_from_wishlist","parameters":[{"name":"product_id","in":"path","description":"Product ID","required":true,"schema":{"type":"string","format":"uuid"}}],"responses":{"204":{"description":"Removed from wishlist"}}}},"/health":{"get":{"tags":["System"],"operationId":"health_check","responses":{"200":{"description":"Modular monolith infrastructure health","content":{"application/json":{"schema":{"$ref":"#/components/schemas/HealthResponse"}}}}}}},"/metrics":{"get":{"tags":["System"],"operationId":"runtime_metrics","responses":{"200":{"description":"Runtime service and outbox metrics","content":{"application/json":{"schema":{"$ref":"#/components/schemas/MetricsResponse"}}}}}}}},"components":{"schemas":{"ActionTokenResponse":{"type":"object","required":["message"],"properties":{"dev_token":{"type":["string","null"]},"message":{"type":"string"}}},"AddressDto":{"type":"object","required":["id","label","recipient_name","phone","line1","city","postal_code","is_default","created_at"],"properties":{"city":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"is_default":{"type":"boolean"},"label":{"type":"string"},"line1":{"type":"string"},"phone":{"type":"string"},"postal_code":{"type":"string"},"recipient_name":{"type":"string"}}},"AdminShopDto":{"type":"object","required":["id","owner_id","name","slug","status","created_at"],"properties":{"created_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"owner_id":{"type":"string","format":"uuid"},"slug":{"type":"string"},"status":{"type":"string"}}},"AuthResponse":{"type":"object","required":["access_token","refresh_token","token_type","user"],"properties":{"access_token":{"type":"string"},"refresh_token":{"type":"string"},"token_type":{"type":"string"},"user":{"$ref":"#/components/schemas/UserDto"}}},"CategoryDto":{"type":"object","required":["id","name","slug"],"properties":{"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"slug":{"type":"string"}}},"CheckoutItemInput":{"type":"object","required":["product_id","quantity"],"properties":{"product_id":{"type":"string","format":"uuid"},"quantity":{"type":"integer","format":"int32"},"variant_id":{"type":["string","null"],"format":"uuid"}}},"CheckoutResponse":{"type":"object","required":["checkout_id","idempotency_key","subtotal_cents","discount_cents","total_cents","currency","payment_status","orders"],"properties":{"checkout_id":{"type":"string","format":"uuid"},"coupon_code":{"type":["string","null"]},"currency":{"type":"string"},"discount_cents":{"type":"integer","format":"int64"},"idempotency_key":{"type":"string"},"orders":{"type":"array","items":{"$ref":"#/components/schemas/OrderDto"}},"payment_status":{"type":"string"},"subtotal_cents":{"type":"integer","format":"int64"},"total_cents":{"type":"integer","format":"int64"}}},"CouponDto":{"type":"object","required":["id","code","discount_percent","min_subtotal_cents","max_uses","used_count","is_active","created_at"],"properties":{"code":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"discount_percent":{"type":"integer","format":"int32"},"expires_at":{"type":["string","null"],"format":"date-time"},"id":{"type":"string","format":"uuid"},"is_active":{"type":"boolean"},"max_uses":{"type":"integer","format":"int32"},"min_subtotal_cents":{"type":"integer","format":"int64"},"shop_id":{"type":["string","null"],"format":"uuid"},"used_count":{"type":"integer","format":"int32"}}},"CreateAddressRequest":{"type":"object","required":["recipient_name","phone","line1","city","postal_code"],"properties":{"city":{"type":"string"},"is_default":{"type":"boolean"},"label":{"type":"string"},"line1":{"type":"string"},"phone":{"type":"string"},"postal_code":{"type":"string"},"recipient_name":{"type":"string"}}},"CreateCheckoutRequest":{"type":"object","required":["items"],"properties":{"coupon_code":{"type":["string","null"]},"idempotency_key":{"type":["string","null"]},"items":{"type":"array","items":{"$ref":"#/components/schemas/CheckoutItemInput"}},"simulate_payment_failure":{"type":"boolean"},"use_wallet":{"type":"boolean"}}},"CreateCouponRequest":{"type":"object","required":["code","discount_percent"],"properties":{"code":{"type":"string"},"discount_percent":{"type":"integer","format":"int32"},"max_uses":{"type":"integer","format":"int32"},"min_subtotal_cents":{"type":"integer","format":"int64"},"shop_id":{"type":["string","null"],"format":"uuid"}}},"CreateFlashSaleRequest":{"type":"object","required":["product_id","sale_price_cents","max_qty"],"properties":{"duration_hours":{"type":["integer","null"],"format":"int64"},"max_qty":{"type":"integer","format":"int32"},"product_id":{"type":"string","format":"uuid"},"sale_price_cents":{"type":"integer","format":"int64"}}},"CreateProductRequest":{"type":"object","required":["shop_id","title","slug","price_cents","stock"],"properties":{"category_id":{"type":["string","null"],"format":"uuid"},"currency":{"type":"string"},"description":{"type":"string"},"image_url":{"type":["string","null"]},"price_cents":{"type":"integer","format":"int64"},"shop_id":{"type":"string","format":"uuid"},"slug":{"type":"string"},"stock":{"type":"integer","format":"int32"},"title":{"type":"string"}}},"CreateReturnRequest":{"type":"object","required":["reason"],"properties":{"reason":{"type":"string"}}},"CreateShopRequest":{"type":"object","required":["name","slug"],"properties":{"description":{"type":"string"},"name":{"type":"string"},"slug":{"type":"string"}}},"CreateVariantRequest":{"type":"object","required":["sku","label","price_cents","stock"],"properties":{"label":{"type":"string"},"price_cents":{"type":"integer","format":"int64"},"sku":{"type":"string"},"stock":{"type":"integer","format":"int32"}}},"CsvImportRequest":{"type":"object","required":["shop_id","csv_text"],"properties":{"csv_text":{"type":"string"},"shop_id":{"type":"string","format":"uuid"}}},"CsvImportResponse":{"type":"object","required":["imported","skipped"],"properties":{"imported":{"type":"integer","minimum":0},"skipped":{"type":"integer","minimum":0}}},"ErrorDetail":{"type":"object","required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"}}},"ErrorEnvelope":{"type":"object","required":["error"],"properties":{"error":{"$ref":"#/components/schemas/ErrorDetail"}}},"FlashSaleDto":{"type":"object","required":["id","product_id","product_title","original_price_cents","sale_price_cents","max_qty","sold_qty","starts_at","ends_at"],"properties":{"ends_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"max_qty":{"type":"integer","format":"int32"},"original_price_cents":{"type":"integer","format":"int64"},"product_id":{"type":"string","format":"uuid"},"product_title":{"type":"string"},"sale_price_cents":{"type":"integer","format":"int64"},"sold_qty":{"type":"integer","format":"int32"},"starts_at":{"type":"string","format":"date-time"}}},"ForgotPasswordRequest":{"type":"object","required":["email"],"properties":{"email":{"type":"string"}}},"HealthResponse":{"type":"object","required":["status","service","architecture","database","redis","kafka","storage"],"properties":{"architecture":{"type":"string"},"database":{"type":"string"},"kafka":{"type":"string"},"redis":{"type":"string"},"service":{"type":"string"},"status":{"type":"string"},"storage":{"type":"string"}}},"LoginRequest":{"type":"object","required":["email","password"],"properties":{"email":{"type":"string"},"password":{"type":"string"}}},"LogoutRequest":{"type":"object","properties":{"refresh_token":{"type":["string","null"]}}},"MetricsResponse":{"type":"object","required":["service","uptime_seconds","total_requests","outbox_published","kafka_consumed","cache_hits","cache_misses","outbox_pending","db_connected","redis_connected","kafka_connected"],"properties":{"cache_hits":{"type":"integer","format":"int64","minimum":0},"cache_misses":{"type":"integer","format":"int64","minimum":0},"db_connected":{"type":"boolean"},"kafka_connected":{"type":"boolean"},"kafka_consumed":{"type":"integer","format":"int64","minimum":0},"outbox_pending":{"type":"integer","format":"int64"},"outbox_published":{"type":"integer","format":"int64","minimum":0},"redis_connected":{"type":"boolean"},"service":{"type":"string"},"total_requests":{"type":"integer","format":"int64","minimum":0},"uptime_seconds":{"type":"integer","format":"int64","minimum":0}}},"NotificationDto":{"type":"object","required":["id","title","body","kind","is_read","created_at"],"properties":{"body":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"is_read":{"type":"boolean"},"kind":{"type":"string"},"title":{"type":"string"}}},"OrderDto":{"type":"object","required":["id","checkout_id","buyer_id","shop_id","shop_name","subtotal_cents","currency","status","created_at","items"],"properties":{"buyer_id":{"type":"string","format":"uuid"},"checkout_id":{"type":"string","format":"uuid"},"created_at":{"type":"string","format":"date-time"},"currency":{"type":"string"},"id":{"type":"string","format":"uuid"},"items":{"type":"array","items":{"$ref":"#/components/schemas/OrderItemDto"}},"shop_id":{"type":"string","format":"uuid"},"shop_name":{"type":"string"},"status":{"type":"string"},"subtotal_cents":{"type":"integer","format":"int64"}}},"OrderItemDto":{"type":"object","required":["id","order_id","product_id","product_title_snapshot","unit_price_cents","quantity"],"properties":{"id":{"type":"string","format":"uuid"},"order_id":{"type":"string","format":"uuid"},"product_id":{"type":"string","format":"uuid"},"product_title_snapshot":{"type":"string"},"quantity":{"type":"integer","format":"int32"},"unit_price_cents":{"type":"integer","format":"int64"}}},"OrderMessageDto":{"type":"object","required":["id","order_id","sender_id","sender_name","body","created_at"],"properties":{"body":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"order_id":{"type":"string","format":"uuid"},"sender_id":{"type":"string","format":"uuid"},"sender_name":{"type":"string"}}},"OutboxEventDto":{"type":"object","required":["id","aggregate_type","aggregate_id","topic","event_type","status","attempts","created_at"],"properties":{"aggregate_id":{"type":"string","format":"uuid"},"aggregate_type":{"type":"string"},"attempts":{"type":"integer","format":"int32"},"created_at":{"type":"string","format":"date-time"},"event_type":{"type":"string"},"id":{"type":"string","format":"uuid"},"published_at":{"type":["string","null"],"format":"date-time"},"status":{"type":"string"},"topic":{"type":"string"}}},"PostMessageRequest":{"type":"object","required":["body"],"properties":{"body":{"type":"string"}}},"ProductListResponse":{"type":"object","required":["items","page","page_size","total","cached"],"properties":{"cached":{"type":"boolean"},"items":{"type":"array","items":{"$ref":"#/components/schemas/ProductSummaryDto"}},"page":{"type":"integer","format":"int64"},"page_size":{"type":"integer","format":"int64"},"total":{"type":"integer","format":"int64"}}},"ProductReviewsResponse":{"type":"object","required":["product_id","average_rating","review_count","items"],"properties":{"average_rating":{"type":"number","format":"double"},"items":{"type":"array","items":{"$ref":"#/components/schemas/ReviewDto"}},"product_id":{"type":"string","format":"uuid"},"review_count":{"type":"integer","format":"int64"}}},"ProductSummaryDto":{"type":"object","required":["id","shop_id","title","slug","description","price_cents","currency","stock","is_active","created_at"],"properties":{"category_id":{"type":["string","null"],"format":"uuid"},"created_at":{"type":"string","format":"date-time"},"currency":{"type":"string"},"description":{"type":"string"},"id":{"type":"string","format":"uuid"},"image_url":{"type":["string","null"]},"is_active":{"type":"boolean"},"price_cents":{"type":"integer","format":"int64"},"shop_id":{"type":"string","format":"uuid"},"slug":{"type":"string"},"stock":{"type":"integer","format":"int32"},"title":{"type":"string"}}},"ProductVariantDto":{"type":"object","required":["id","product_id","sku","label","price_cents","stock","created_at"],"properties":{"created_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"label":{"type":"string"},"price_cents":{"type":"integer","format":"int64"},"product_id":{"type":"string","format":"uuid"},"sku":{"type":"string"},"stock":{"type":"integer","format":"int32"}}},"RefreshRequest":{"type":"object","required":["refresh_token"],"properties":{"refresh_token":{"type":"string"}}},"RegisterRequest":{"type":"object","required":["email","password","display_name"],"properties":{"display_name":{"type":"string"},"email":{"type":"string"},"password":{"type":"string"},"role":{"type":"string"}}},"ResetPasswordRequest":{"type":"object","required":["token","new_password"],"properties":{"new_password":{"type":"string"},"token":{"type":"string"}}},"ResolveReturnRequest":{"type":"object","required":["decision"],"properties":{"decision":{"type":"string"},"resolution_note":{"type":"string"}}},"ReturnRequestDto":{"type":"object","required":["id","order_id","buyer_id","shop_name","reason","status","resolution_note","created_at"],"properties":{"buyer_id":{"type":"string","format":"uuid"},"created_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"order_id":{"type":"string","format":"uuid"},"reason":{"type":"string"},"resolution_note":{"type":"string"},"shop_name":{"type":"string"},"status":{"type":"string"}}},"ReviewDto":{"type":"object","required":["id","product_id","buyer_id","buyer_name","rating","comment","created_at"],"properties":{"buyer_id":{"type":"string","format":"uuid"},"buyer_name":{"type":"string"},"comment":{"type":"string"},"created_at":{"type":"string","format":"date-time"},"id":{"type":"string","format":"uuid"},"product_id":{"type":"string","format":"uuid"},"rating":{"type":"integer","format":"int32"}}},"SellerAnalyticsDto":{"type":"object","required":["total_shops","active_products","total_orders","gross_revenue_cents","pending_fulfillment_orders","open_return_requests"],"properties":{"active_products":{"type":"integer","format":"int64"},"gross_revenue_cents":{"type":"integer","format":"int64"},"open_return_requests":{"type":"integer","format":"int64"},"pending_fulfillment_orders":{"type":"integer","format":"int64"},"total_orders":{"type":"integer","format":"int64"},"total_shops":{"type":"integer","format":"int64"}}},"SettlementDto":{"type":"object","required":["id","shop_id","shop_name","order_id","gross_cents","platform_fee_cents","net_payout_cents","status","created_at"],"properties":{"created_at":{"type":"string","format":"date-time"},"gross_cents":{"type":"integer","format":"int64"},"id":{"type":"string","format":"uuid"},"net_payout_cents":{"type":"integer","format":"int64"},"order_id":{"type":"string","format":"uuid"},"platform_fee_cents":{"type":"integer","format":"int64"},"shop_id":{"type":"string","format":"uuid"},"shop_name":{"type":"string"},"status":{"type":"string"}}},"ShipmentDto":{"type":"object","required":["id","order_id","carrier","tracking_number","stage","updated_at"],"properties":{"carrier":{"type":"string"},"id":{"type":"string","format":"uuid"},"order_id":{"type":"string","format":"uuid"},"stage":{"type":"string"},"tracking_number":{"type":"string"},"updated_at":{"type":"string","format":"date-time"}}},"ShopDto":{"type":"object","required":["id","owner_id","name","slug","description","status","created_at"],"properties":{"created_at":{"type":"string","format":"date-time"},"description":{"type":"string"},"id":{"type":"string","format":"uuid"},"name":{"type":"string"},"owner_id":{"type":"string","format":"uuid"},"slug":{"type":"string"},"status":{"type":"string"}}},"StockMovementDto":{"type":"object","required":["id","product_id","product_title","delta","reason","created_at"],"properties":{"created_at":{"type":"string","format":"date-time"},"delta":{"type":"integer","format":"int32"},"id":{"type":"string","format":"uuid"},"product_id":{"type":"string","format":"uuid"},"product_title":{"type":"string"},"reason":{"type":"string"},"reference_id":{"type":["string","null"],"format":"uuid"},"variant_id":{"type":["string","null"],"format":"uuid"}}},"UpdateOrderStatusRequest":{"type":"object","required":["status"],"properties":{"status":{"type":"string"}}},"UpdateProductRequest":{"type":"object","properties":{"description":{"type":["string","null"]},"image_url":{"type":["string","null"]},"is_active":{"type":["boolean","null"]},"price_cents":{"type":["integer","null"],"format":"int64"},"stock":{"type":["integer","null"],"format":"int32"},"title":{"type":["string","null"]}}},"UpdateShopStatusRequest":{"type":"object","required":["status"],"properties":{"status":{"type":"string"}}},"UploadResponse":{"type":"object","required":["object_key","url"],"properties":{"object_key":{"type":"string"},"url":{"type":"string"}}},"UpsertReviewRequest":{"type":"object","required":["rating"],"properties":{"comment":{"type":"string"},"rating":{"type":"integer","format":"int32"}}},"UserDto":{"type":"object","required":["id","email","display_name","role","created_at"],"properties":{"created_at":{"type":"string","format":"date-time"},"display_name":{"type":"string"},"email":{"type":"string"},"id":{"type":"string","format":"uuid"},"role":{"type":"string"}}},"VerifyEmailRequest":{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}},"WalletLedgerDto":{"type":"object","required":["id","delta_cents","delta_points","reason","created_at"],"properties":{"created_at":{"type":"string","format":"date-time"},"delta_cents":{"type":"integer","format":"int64"},"delta_points":{"type":"integer","format":"int32"},"id":{"type":"string","format":"uuid"},"reason":{"type":"string"},"reference_id":{"type":["string","null"],"format":"uuid"}}},"WalletResponse":{"type":"object","required":["balance_cents","points","ledger"],"properties":{"balance_cents":{"type":"integer","format":"int64"},"ledger":{"type":"array","items":{"$ref":"#/components/schemas/WalletLedgerDto"}},"points":{"type":"integer","format":"int32"}}},"WalletTopupRequest":{"type":"object","required":["amount_cents"],"properties":{"amount_cents":{"type":"integer","format":"int64"}}}}},"tags":[{"name":"System","description":"Infra health, Prometheus metrics, outbox, S3 uploads"},{"name":"Auth","description":"Registration, login, refresh rotation, logout revocation, addresses"},{"name":"Shops","description":"Multi-vendor seller shops and KPI analytics"},{"name":"Catalog","description":"Categories, FTS + Redis-cached products, variants, stock ledger, wishlists"},{"name":"Orders","description":"Transactional checkout, split orders, returns/refunds, Kafka outbox"},{"name":"Reviews","description":"Product ratings and reviews"},{"name":"Coupons","description":"Platform and shop-scoped promotional coupons"},{"name":"Notifications","description":"In-app notification inbox fed by Kafka consumer"},{"name":"Chat","description":"Buyer-seller order chat (REST + WebSockets)"}]}
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rust Axum Modular Monolith Marketplace API",
+    "description": "Modular Monolith with PostgreSQL 18 (FTS + Variants + Stock Ledger), Redis 7 (Cache + Rate Limit + Revocation), Kafka KRaft (Outbox + Consumer + DLQ), WebSocket Order Chat, SeaweedFS S3, Mailpit, and Prometheus.",
+    "license": {
+      "name": ""
+    },
+    "version": "0.4.0"
+  },
+  "paths": {
+    "/api/v1/addresses": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "list_addresses",
+        "responses": {
+          "200": {
+            "description": "User shipping addresses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AddressDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "create_address",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAddressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Shipping address added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/addresses/{id}": {
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "delete_address",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Address ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Address removed"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/audit-logs": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "admin_list_audit_logs",
+        "responses": {
+          "200": {
+            "description": "Immutable admin and seller activity audit log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditLogDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/payments/expire-stale": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "expire_stale_payment_intents",
+        "responses": {
+          "200": {
+            "description": "Expired stale pending payment intents and restored reserved stock",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpireIntentsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/settlements": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "admin_list_settlements",
+        "responses": {
+          "200": {
+            "description": "All platform settlements for admin payout operations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SettlementDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/settlements/{id}/status": {
+      "patch": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "admin_update_settlement_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Settlement ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSettlementStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Settlement payout status updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettlementDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/shops": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "admin_list_shops",
+        "responses": {
+          "200": {
+            "description": "All shops for admin moderation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminShopDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/shops/{id}/status": {
+      "patch": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "admin_update_shop_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shop ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateShopStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Shop moderation status updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShopDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/forgot-password": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "forgot_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgotPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Password reset token sent to Mailpit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionTokenResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Login succeeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "logout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Session revoked in Redis and PostgreSQL"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "description": "Authenticated user profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "refresh_session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Rotated access and refresh tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or revoked refresh token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "User registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/request-verify": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "request_email_verification",
+        "responses": {
+          "200": {
+            "description": "Verification email sent to Mailpit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionTokenResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/reset-password": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "reset_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password updated"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/verify-email": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "verify_email",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyEmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Email verified"
+          }
+        }
+      }
+    },
+    "/api/v1/cart": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "get_cart",
+        "responses": {
+          "200": {
+            "description": "Persistent server-side shopping cart for cross-device sync",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ServerCartItemDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "clear_cart",
+        "responses": {
+          "204": {
+            "description": "Server cart cleared"
+          }
+        }
+      }
+    },
+    "/api/v1/cart/items": {
+      "put": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "upsert_cart_items",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertCartItemsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Cart items synced or merged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ServerCartItemDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cart/items/{product_id}": {
+      "delete": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "remove_cart_item",
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cart item removed"
+          }
+        }
+      }
+    },
+    "/api/v1/categories": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_categories",
+        "responses": {
+          "200": {
+            "description": "Product categories",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/checkouts": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "create_checkout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCheckoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Checkout completed and split into per-shop orders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cart items or coupon",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Insufficient stock or payment failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/coupons": {
+      "get": {
+        "tags": [
+          "Coupons"
+        ],
+        "operationId": "list_coupons",
+        "responses": {
+          "200": {
+            "description": "Active promo coupons",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CouponDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Coupons"
+        ],
+        "operationId": "create_coupon",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCouponRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Coupon created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CouponDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/flash-sales": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "list_flash_sales",
+        "responses": {
+          "200": {
+            "description": "Active time-boxed flash sales",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FlashSaleDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "create_flash_sale",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFlashSaleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Flash sale created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlashSaleDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "operationId": "list_notifications",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cursor-paginated user notifications fed by outbox/Kafka",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NotificationDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/read-all": {
+      "post": {
+        "tags": [
+          "Notifications"
+        ],
+        "operationId": "mark_all_read",
+        "responses": {
+          "204": {
+            "description": "All notifications marked read"
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "patch": {
+        "tags": [
+          "Notifications"
+        ],
+        "operationId": "mark_read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Notification ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Marked as read"
+          }
+        }
+      }
+    },
+    "/api/v1/orders": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "list_my_orders",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cursor-paginated buyer split per-shop orders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrderDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders/{id}/invoice": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "get_order_invoice",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Order tax invoice (JSON or printable HTML with ?format=html)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderInvoiceDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders/{id}/messages": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "list_order_messages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Order chat message history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrderMessageDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "post_order_message",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Chat message sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderMessageDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders/{id}/return": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "request_return",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateReturnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Return request submitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnRequestDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders/{id}/shipment": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "get_order_shipment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Order parcel tracking shipment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipmentDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_products",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "shop_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "category_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "min_price",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "max_price",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated active products with FTS and price range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductListResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "create_product",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProductRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Product created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "get_product",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "delete_product",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Product archived"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "update_product",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Product updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/images": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_product_images",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ordered product gallery images",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductImageDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "add_product_image",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProductImageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Image added to product gallery",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductImageDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/images/{image_id}": {
+      "delete": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "delete_product_image",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "image_id",
+            "in": "path",
+            "description": "Image ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Gallery image removed"
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/related": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_related_products",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Co-purchased and same-category recommended products",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductSummaryDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/reviews": {
+      "get": {
+        "tags": [
+          "Reviews"
+        ],
+        "operationId": "list_product_reviews",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product reviews and average rating",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductReviewsResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Reviews"
+        ],
+        "operationId": "upsert_product_review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Review saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/variants": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_product_variants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product SKU variants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductVariantDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "create_product_variant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVariantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Variant created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductVariantDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/returns": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "list_returns",
+        "responses": {
+          "200": {
+            "description": "Return requests visible to current user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReturnRequestDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/analytics": {
+      "get": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "seller_analytics",
+        "responses": {
+          "200": {
+            "description": "Seller/Admin KPI summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerAnalyticsDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/orders": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "list_seller_orders",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cursor-paginated incoming orders for seller's shops",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrderDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/orders/export-csv": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "export_orders_csv",
+        "responses": {
+          "200": {
+            "description": "CSV export of seller orders"
+          }
+        }
+      }
+    },
+    "/api/v1/seller/orders/{id}/packing-slip": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "get_seller_packing_slip",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Printable HTML packing slip and carrier label"
+          }
+        }
+      }
+    },
+    "/api/v1/seller/orders/{id}/shipment/advance": {
+      "post": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "advance_order_shipment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Simulated carrier moved parcel to next stage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShipmentDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/orders/{id}/status": {
+      "patch": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "update_seller_order_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrderStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Order status updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/products/import-csv": {
+      "post": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "import_products_csv",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CsvImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Bulk CSV product import summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsvImportResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/returns/{id}": {
+      "patch": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "resolve_return_request",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Return request ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveReturnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Return request resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnRequestDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/settlements": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "list_seller_settlements",
+        "responses": {
+          "200": {
+            "description": "Seller payout settlements and platform commission ledger",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SettlementDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/seller/settlements/export-csv": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "export_settlements_csv",
+        "responses": {
+          "200": {
+            "description": "Downloadable CSV payout statement for seller"
+          }
+        }
+      }
+    },
+    "/api/v1/seller/stock-movements": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_stock_movements",
+        "responses": {
+          "200": {
+            "description": "Append-only inventory ledger for seller shops",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StockMovementDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/shops": {
+      "get": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "list_shops",
+        "responses": {
+          "200": {
+            "description": "Active marketplace shops",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ShopDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "create_shop",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateShopRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Shop created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/shops/mine": {
+      "get": {
+        "tags": [
+          "Shops"
+        ],
+        "operationId": "list_my_shops",
+        "responses": {
+          "200": {
+            "description": "Shops owned by current seller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ShopDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/outbox": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "list_outbox_events",
+        "responses": {
+          "200": {
+            "description": "Recent transactional outbox events relayed to Kafka",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OutboxEventDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/uploads/product-image": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "upload_product_image",
+        "responses": {
+          "201": {
+            "description": "Uploaded image to SeaweedFS S3",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wallet": {
+      "get": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "get_my_wallet",
+        "responses": {
+          "200": {
+            "description": "Buyer loyalty points and wallet credits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WalletResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/topup": {
+      "post": {
+        "tags": [
+          "Commerce"
+        ],
+        "operationId": "topup_wallet_dev",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WalletTopupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Simulated wallet top-up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WalletResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/payments": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "operationId": "handle_payment_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentWebhookEvent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "HMAC-verified payment webhook processed idempotently",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentWebhookResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid X-Payment-Signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wishlist": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "list_wishlist",
+        "responses": {
+          "200": {
+            "description": "Saved wishlist products",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductSummaryDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wishlist/{product_id}": {
+      "post": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "add_to_wishlist",
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Added to wishlist"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "remove_from_wishlist",
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed from wishlist"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "health_check",
+        "responses": {
+          "200": {
+            "description": "Modular monolith infrastructure health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "runtime_metrics",
+        "responses": {
+          "200": {
+            "description": "Runtime service and outbox metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ActionTokenResponse": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "dev_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "AddressDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "recipient_name",
+          "phone",
+          "line1",
+          "city",
+          "postal_code",
+          "is_default",
+          "created_at"
+        ],
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "line1": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminShopDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "owner_id",
+          "name",
+          "slug",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "AuditLogDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "actor_id",
+          "actor_role",
+          "action",
+          "resource_type",
+          "metadata",
+          "created_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "actor_role": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "metadata": {},
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "resource_type": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthResponse": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "refresh_token",
+          "token_type",
+          "user"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserDto"
+          }
+        }
+      },
+      "CategoryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckoutItemInput": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "quantity"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "variant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "CheckoutResponse": {
+        "type": "object",
+        "required": [
+          "checkout_id",
+          "idempotency_key",
+          "subtotal_cents",
+          "discount_cents",
+          "total_cents",
+          "currency",
+          "payment_status",
+          "orders"
+        ],
+        "properties": {
+          "checkout_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "discount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderDto"
+            }
+          },
+          "payment_client_secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_intent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "payment_status": {
+            "type": "string"
+          },
+          "subtotal_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CouponDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "discount_percent",
+          "min_subtotal_cents",
+          "max_uses",
+          "used_count",
+          "is_active",
+          "created_at"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "discount_percent": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "max_uses": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "min_subtotal_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shop_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "used_count": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "CreateAddressRequest": {
+        "type": "object",
+        "required": [
+          "recipient_name",
+          "phone",
+          "line1",
+          "city",
+          "postal_code"
+        ],
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "line1": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateCheckoutRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckoutItemInput"
+            }
+          },
+          "payment_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`\"instant\"` (default) or `\"intent\"` (async payment gateway flow with webhook confirmation)."
+          },
+          "simulate_payment_failure": {
+            "type": "boolean"
+          },
+          "use_wallet": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CreateCouponRequest": {
+        "type": "object",
+        "required": [
+          "code",
+          "discount_percent"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "discount_percent": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_uses": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "min_subtotal_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shop_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "CreateFlashSaleRequest": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "sale_price_cents",
+          "max_qty"
+        ],
+        "properties": {
+          "duration_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max_qty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sale_price_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreateProductImageRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "alt_text": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateProductRequest": {
+        "type": "object",
+        "required": [
+          "shop_id",
+          "title",
+          "slug",
+          "price_cents",
+          "stock"
+        ],
+        "properties": {
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateReturnRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateShopRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "slug"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateVariantRequest": {
+        "type": "object",
+        "required": [
+          "sku",
+          "label",
+          "price_cents",
+          "stock"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "CsvImportRequest": {
+        "type": "object",
+        "required": [
+          "shop_id",
+          "csv_text"
+        ],
+        "properties": {
+          "csv_text": {
+            "type": "string"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "CsvImportResponse": {
+        "type": "object",
+        "required": [
+          "imported",
+          "skipped"
+        ],
+        "properties": {
+          "imported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        }
+      },
+      "ExpireIntentsResponse": {
+        "type": "object",
+        "required": [
+          "expired_count"
+        ],
+        "properties": {
+          "expired_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "FlashSaleDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "product_title",
+          "original_price_cents",
+          "sale_price_cents",
+          "max_qty",
+          "sold_qty",
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "max_qty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "original_price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_title": {
+            "type": "string"
+          },
+          "sale_price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sold_qty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ForgotPasswordRequest": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "service",
+          "architecture",
+          "database",
+          "redis",
+          "kafka",
+          "storage"
+        ],
+        "properties": {
+          "architecture": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "kafka": {
+            "type": "string"
+          },
+          "redis": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "LogoutRequest": {
+        "type": "object",
+        "properties": {
+          "refresh_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MetricsResponse": {
+        "type": "object",
+        "required": [
+          "service",
+          "uptime_seconds",
+          "total_requests",
+          "outbox_published",
+          "kafka_consumed",
+          "cache_hits",
+          "cache_misses",
+          "outbox_pending",
+          "db_connected",
+          "redis_connected",
+          "kafka_connected"
+        ],
+        "properties": {
+          "cache_hits": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_misses": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "db_connected": {
+            "type": "boolean"
+          },
+          "kafka_connected": {
+            "type": "boolean"
+          },
+          "kafka_consumed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outbox_pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outbox_published": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "redis_connected": {
+            "type": "boolean"
+          },
+          "service": {
+            "type": "string"
+          },
+          "total_requests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "NotificationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "body",
+          "kind",
+          "is_read",
+          "created_at"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "OrderDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "checkout_id",
+          "buyer_id",
+          "shop_id",
+          "shop_name",
+          "subtotal_cents",
+          "currency",
+          "status",
+          "created_at",
+          "items"
+        ],
+        "properties": {
+          "buyer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "checkout_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderItemDto"
+            }
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtotal_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OrderInvoiceDto": {
+        "type": "object",
+        "required": [
+          "invoice_number",
+          "order_id",
+          "shop_name",
+          "buyer_email",
+          "status",
+          "currency",
+          "subtotal_cents",
+          "vat_cents",
+          "total_cents",
+          "issued_at",
+          "items"
+        ],
+        "properties": {
+          "buyer_email": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "invoice_number": {
+            "type": "string"
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderItemDto"
+            }
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtotal_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "vat_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OrderItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "order_id",
+          "product_id",
+          "product_title_snapshot",
+          "unit_price_cents",
+          "quantity"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_title_snapshot": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "unit_price_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OrderMessageDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "order_id",
+          "sender_id",
+          "sender_name",
+          "body",
+          "created_at"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sender_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sender_name": {
+            "type": "string"
+          }
+        }
+      },
+      "OutboxEventDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "aggregate_type",
+          "aggregate_id",
+          "topic",
+          "event_type",
+          "status",
+          "attempts",
+          "created_at"
+        ],
+        "properties": {
+          "aggregate_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "aggregate_type": {
+            "type": "string"
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        }
+      },
+      "PaymentWebhookEvent": {
+        "type": "object",
+        "required": [
+          "event_type",
+          "payment_intent_id"
+        ],
+        "properties": {
+          "event_type": {
+            "type": "string"
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payment_intent_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PaymentWebhookResponse": {
+        "type": "object",
+        "required": [
+          "payment_intent_id",
+          "checkout_id",
+          "status",
+          "already_processed"
+        ],
+        "properties": {
+          "already_processed": {
+            "type": "boolean"
+          },
+          "checkout_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "payment_intent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "PostMessageRequest": {
+        "type": "object",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductImageDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "url",
+          "alt_text",
+          "position",
+          "is_primary",
+          "created_at"
+        ],
+        "properties": {
+          "alt_text": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductListResponse": {
+        "type": "object",
+        "required": [
+          "items",
+          "page",
+          "page_size",
+          "total",
+          "cached"
+        ],
+        "properties": {
+          "cached": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductSummaryDto"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "page_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ProductReviewsResponse": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "average_rating",
+          "review_count",
+          "items"
+        ],
+        "properties": {
+          "average_rating": {
+            "type": "number",
+            "format": "double"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewDto"
+            }
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "review_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ProductSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "shop_id",
+          "title",
+          "slug",
+          "description",
+          "price_cents",
+          "currency",
+          "stock",
+          "is_active",
+          "created_at"
+        ],
+        "properties": {
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductVariantDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "sku",
+          "label",
+          "price_cents",
+          "stock",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "RefreshRequest": {
+        "type": "object",
+        "required": [
+          "refresh_token"
+        ],
+        "properties": {
+          "refresh_token": {
+            "type": "string"
+          }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password",
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        }
+      },
+      "ResetPasswordRequest": {
+        "type": "object",
+        "required": [
+          "token",
+          "new_password"
+        ],
+        "properties": {
+          "new_password": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "ResolveReturnRequest": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string"
+          },
+          "resolution_note": {
+            "type": "string"
+          }
+        }
+      },
+      "ReturnRequestDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "order_id",
+          "buyer_id",
+          "shop_name",
+          "reason",
+          "status",
+          "resolution_note",
+          "created_at"
+        ],
+        "properties": {
+          "buyer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resolution_note": {
+            "type": "string"
+          },
+          "shop_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "ReviewDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "buyer_id",
+          "buyer_name",
+          "rating",
+          "comment",
+          "created_at"
+        ],
+        "properties": {
+          "buyer_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "buyer_name": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rating": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "SellerAnalyticsDto": {
+        "type": "object",
+        "required": [
+          "total_shops",
+          "active_products",
+          "total_orders",
+          "gross_revenue_cents",
+          "pending_fulfillment_orders",
+          "open_return_requests"
+        ],
+        "properties": {
+          "active_products": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gross_revenue_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "open_return_requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pending_fulfillment_orders": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_orders": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_shops": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ServerCartItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "title",
+          "unit_price_cents",
+          "currency",
+          "stock",
+          "shop_id",
+          "quantity"
+        ],
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "stock": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unit_price_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "variant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "variant_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SettlementDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "shop_id",
+          "shop_name",
+          "order_id",
+          "kind",
+          "gross_cents",
+          "platform_fee_cents",
+          "net_payout_cents",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "approved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "gross_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "net_payout_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "paid_out_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "payout_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "platform_fee_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "ShipmentDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "order_id",
+          "carrier",
+          "tracking_number",
+          "stage",
+          "updated_at"
+        ],
+        "properties": {
+          "carrier": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "tracking_number": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ShopDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "owner_id",
+          "name",
+          "slug",
+          "description",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "StockMovementDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "product_id",
+          "product_title",
+          "delta",
+          "reason",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delta": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_title": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reference_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "variant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "UpdateOrderStatusRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateProductRequest": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "price_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "stock": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateSettlementStatusRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "payout_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateShopStatusRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "UploadResponse": {
+        "type": "object",
+        "required": [
+          "object_key",
+          "url"
+        ],
+        "properties": {
+          "object_key": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "UpsertCartItemsRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckoutItemInput"
+            }
+          },
+          "merge": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UpsertReviewRequest": {
+        "type": "object",
+        "required": [
+          "rating"
+        ],
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "UserDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "role",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string"
+          }
+        }
+      },
+      "VerifyEmailRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "WalletLedgerDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "delta_cents",
+          "delta_points",
+          "reason",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delta_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "delta_points": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reference_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "WalletResponse": {
+        "type": "object",
+        "required": [
+          "balance_cents",
+          "points",
+          "ledger"
+        ],
+        "properties": {
+          "balance_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ledger": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WalletLedgerDto"
+            }
+          },
+          "points": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "WalletTopupRequest": {
+        "type": "object",
+        "required": [
+          "amount_cents"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "System",
+      "description": "Infra health, Prometheus metrics, outbox, S3 uploads"
+    },
+    {
+      "name": "Auth",
+      "description": "Registration, login, refresh rotation, logout revocation, addresses"
+    },
+    {
+      "name": "Shops",
+      "description": "Multi-vendor seller shops and KPI analytics"
+    },
+    {
+      "name": "Catalog",
+      "description": "Categories, FTS + Redis-cached products, variants, stock ledger, wishlists"
+    },
+    {
+      "name": "Orders",
+      "description": "Transactional checkout, split orders, returns/refunds, Kafka outbox"
+    },
+    {
+      "name": "Reviews",
+      "description": "Product ratings and reviews"
+    },
+    {
+      "name": "Coupons",
+      "description": "Platform and shop-scoped promotional coupons"
+    },
+    {
+      "name": "Notifications",
+      "description": "In-app notification inbox fed by Kafka consumer"
+    },
+    {
+      "name": "Chat",
+      "description": "Buyer-seller order chat (REST + WebSockets)"
+    }
+  ]
+}
