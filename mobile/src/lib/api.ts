@@ -245,8 +245,13 @@ export async function apiFetch<T>(
   return response.json() as Promise<T>;
 }
 
-export function fetchProducts(query?: string, sort?: string): Promise<ProductListResponse> {
+export function fetchProducts(
+  query?: string,
+  sort?: string,
+  page = 1
+): Promise<ProductListResponse> {
   const params = new URLSearchParams();
+  params.set('page', String(page));
   if (query?.trim()) params.set('q', query.trim());
   if (sort && sort !== 'newest') params.set('sort', sort);
   const qs = params.toString();

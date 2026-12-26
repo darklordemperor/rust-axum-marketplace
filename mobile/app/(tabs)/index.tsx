@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { Text } from '@/components/Themed';
+import { ProductListSkeleton } from '@/src/components/Skeleton';
 import {
   API_BASE_URL,
   fetchFlashSales,
@@ -26,13 +27,20 @@ export default function CatalogScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [sort, setSort] = useState<'newest' | 'price_asc' | 'price_desc'>('newest');
   const { token } = useAuthStore();
   const addItem = useCartStore((s) => s.addItem);
 
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 2400);
+  };
+
   const { data, isLoading, isError, error, refetch, isRefetching } = useQuery({
-    queryKey: ['products', search, sort],
-    queryFn: () => fetchProducts(search, sort),
+    queryKey: ['products', search, sort, page],
+    queryFn: () => fetchProducts(search, sort, page),
   });
 
   const flashSales = useQuery({
@@ -102,11 +110,14 @@ export default function CatalogScreen() {
         </View>
       )}
 
-      {isLoading ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" />
-          <Text style={styles.muted}>Loading products from {API_BASE_URL}...</Text>
+      {toastMsg ? (
+        <View style={styles.toast}>
+          <Text style={styles.toastText}>✓ {toastMsg}</Text>
         </View>
+      ) : null}
+
+      {isLoading ? (
+        <ProductListSkeleton count={4} />
       ) : isError ? (
         <View style={styles.center}>
           <Text style={styles.errorText}>
@@ -159,7 +170,10 @@ export default function CatalogScreen() {
                   <Pressable
                     style={[styles.addBtn, item.stock === 0 && styles.disabledBtn]}
                     disabled={item.stock === 0}
-                    onPress={() => addItem(item)}>
+                    onPress={() => {
+                      addItem(item);
+                      showToast(`Added ${item.title} to Cart`);
+                    }}>
                     <Text style={styles.addBtnText}>
                       {item.stock === 0 ? 'Sold Out' : '+ Cart'}
                     </Text>
@@ -168,6 +182,30 @@ export default function CatalogScreen() {
               </Pressable>
             );
           }}
+          ListFooterComponent={
+            data && data.total > data.page_size ? (
+              <View style={styles.pagerRow}>
+                <Pressable
+                  style={[styles.sortChip, page <= 1 && styles.disabledBtn]}
+                  disabled={page <= 1}
+                  onPress={() => setPage((p) => Math.max(1, p - 1))}>
+                  <Text style={styles.sortChipText}>← Prev</Text>
+                </Pressable>
+                <Text style={styles.muted}>
+                  Page {page} / {Math.max(1, Math.ceil(data.total / data.page_size))} ({data.total} items)
+                </Text>
+                <Pressable
+                  style={[
+                    styles.sortChip,
+                    page * data.page_size >= data.total && styles.disabledBtn,
+                  ]}
+                  disabled={page * data.page_size >= data.total}
+                  onPress={() => setPage((p) => p + 1)}>
+                  <Text style={styles.sortChipText}>Next →</Text>
+                </Pressable>
+              </View>
+            ) : undefined
+          }
         />
       )}
     </View>
@@ -242,4 +280,20 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 },
   muted: { fontSize: 13, color: '#94a3b8', textAlign: 'center' },
   errorText: { fontSize: 14, color: '#f87171', textAlign: 'center' },
+  toast: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#10b981',
+    backgroundColor: '#064e3b',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  toastText: { color: '#6ee7b7', fontSize: 12, fontWeight: '600' },
+  pagerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: 12,
+  },
 });

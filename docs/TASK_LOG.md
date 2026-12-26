@@ -137,3 +137,20 @@ Stack: **Rust (Axum 0.8 + Tokio + SQLx)** · **PostgreSQL 18** · **Redis 7** ·
 | 8 | 2FA TOTP & Active Session Management | `backend/src/modules/auth/mod.rs` | `/auth/2fa/setup`, `/verify`, `/disable` + `GET/DELETE /api/v1/auth/sessions` verified in `batch5_integration` |
 | 9 | Advanced Promotions (Fixed Amount & Auto-Apply) | `backend/src/modules/coupons/mod.rs`, `backend/src/modules/orders/mod.rs` | Supports `discount_type: fixed|percent`, `fixed_discount_cents`, and `auto_apply` fallback |
 | 10 | Outbox/DLQ Replay & OpenTelemetry Tempo Stack | `backend/src/modules/system/mod.rs`, `web/src/components/InfraNotificationsView.tsx`, `docker/otel/**`, `docker/tempo/**`, `compose.yaml` | `POST /api/v1/admin/outbox/{id}/retry` + Replay UI button + OTel Collector & Tempo services |
+
+---
+
+## Full-Stack UX, Storefront & Analytics Parity (Batch 6, Small → Big)
+
+| # | Task | Key Files | Verification |
+|---:|---|---|---|
+| 1 | Catalog Pagination (2,001 Products) on Web & Mobile | `web/src/components/CatalogView.tsx`, `mobile/app/(tabs)/index.tsx`, `mobile/src/lib/api.ts` | Prev/Next pagination + `Showing X–Y of 2,001 products` |
+| 2 | Live Multi-Currency Conversion (`THB/USD/JPY/EUR`) | `web/src/App.tsx`, `web/src/components/CatalogView.tsx`, `web/src/components/CartView.tsx` | Fetches `/api/v1/currency/rates` and formats prices across Catalog, Wishlist, Storefront & Cart |
+| 3 | Public Shop Storefront Modal + Follow/Unfollow | `web/src/components/ShopStorefrontModal.tsx`, `web/src/components/CatalogView.tsx` | Displays followers, product count, avg rating, shipping rates & follow toggle |
+| 4 | Account Security UI (2FA TOTP & Active Sessions) | `web/src/components/OrdersAddressesView.tsx` | Setup/Verify/Disable 2FA TOTP + Active Sessions list with per-session Revoke |
+| 5 | Cart Shipping Method Selector | `web/src/components/CartView.tsx` | Standard vs Express `<Select />` sent as `shipping_method` |
+| 6 | Seller Customer Reviews & Reply UI | `backend/src/modules/reviews/mod.rs`, `web/src/components/SellerConsoleView.tsx` | `GET /api/v1/seller/reviews` + inline merchant reply composer |
+| 7 | Mobile Skeleton Loader & Toast Banner | `mobile/src/components/Skeleton.tsx`, `mobile/app/(tabs)/index.tsx` | Dark-theme skeleton cards + top cart toast banner; `npm test` 2/2 + `tsc --noEmit` 0 errors |
+| 8 | Debounced Search Autocomplete & Recent Searches | `web/src/components/CatalogView.tsx` | 250ms debounced suggestions dropdown + persisted 5 recent search chips |
+| 9 | 7-Day Revenue Trend Chart & Top 5 Products | `backend/src/modules/shops/mod.rs`, `web/src/components/SellerConsoleView.tsx` | `GET /api/v1/seller/analytics/breakdown` + interactive bar chart & top products list |
+| 10 | 1-Click Dev Payment Intent Simulator | `backend/src/modules/orders/mod.rs`, `web/src/components/CartView.tsx` | `POST /api/v1/dev/payments/{id}/simulate` triggers HMAC-signed webhook succeeded/failed from Cart UI |
