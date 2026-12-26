@@ -279,7 +279,7 @@ export default function App() {
               aria-label="Currency"
               value={currency}
               onChange={(e) => setCurrency(e.target.value as DisplayCurrency)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+              className="rounded-lg border border-slate-700 bg-slate-950 pl-2.5 pr-7 py-1 text-xs font-semibold text-slate-200"
             >
               <option value="THB">THB</option>
               <option value="USD">USD</option>
@@ -327,21 +327,21 @@ export default function App() {
 
         <nav className="mx-auto flex max-w-7xl flex-wrap gap-1 px-6 pb-2">
           {[
-            { id: 'catalog', label: 'Catalog', icon: Package },
+            { id: 'catalog', label: t.catalog, icon: Package },
             {
               id: 'wishlist',
-              label: `Wishlist (${wishlist.data?.length ?? 0})`,
+              label: `${t.wishlist} (${wishlist.data?.length ?? 0})`,
               icon: Heart,
             },
-            { id: 'cart', label: `Cart (${cartCount})`, icon: ShoppingCart },
-            { id: 'orders', label: 'Orders & Addresses', icon: Package },
-            { id: 'commerce', label: 'Flash Sales & Wallet', icon: Store },
+            { id: 'cart', label: `${t.cart} (${cartCount})`, icon: ShoppingCart },
+            { id: 'orders', label: t.orders, icon: Package },
+            { id: 'commerce', label: t.commerce, icon: Store },
             ...(isSellerOrAdmin
-              ? [{ id: 'seller', label: 'Seller & Admin Console', icon: Store }]
+              ? [{ id: 'seller', label: t.seller, icon: Store }]
               : []),
             {
               id: 'infra',
-              label: `Inbox & Infra${unreadCount > 0 ? ` (${unreadCount})` : ''}`,
+              label: `${t.infra}${unreadCount > 0 ? ` (${unreadCount})` : ''}`,
               icon: Bell,
             },
           ].map((tab) => {
