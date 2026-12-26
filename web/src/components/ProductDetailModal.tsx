@@ -1,0 +1,177 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Star, X } from 'lucide-react'
+import { type FormEvent, useState } from 'react'
+
+import {
+  type ProductReviewsResponse,
+  type ProductSummary,
+  apiRequest,
+} from '../lib/api'
+
+interface Props {
+  product: ProductSummary
+  token: string | null
+  onClose: () => void
+  onAddToCart: (p: ProductSummary) => void
+}
+
+export function ProductDetailModal({
+  product,
+  token,
+  onClose,
+  onAddToCart,
+}: Props) {
+  const queryClient = useQueryClient()
+  const [rating, setRating] = useState(5)
+  const [comment, setComment] = useState('')
+  const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const reviews = useQuery({
+    queryKey: ['reviews', product.id],
+    queryFn: () =>
+      apiRequest<ProductReviewsResponse>(`/api/v1/products/${product.id}/reviews`),
+  })
+
+  const reviewMutation = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/products/${product.id}/reviews`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ rating, comment }),
+      }),
+    onSuccess: () => {
+      setComment('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['reviews', product.id] })
+    },
+    onError: (err: Error) => setErrMsg(err.message),
+  })
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    reviewMutation.mutate()
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+        <div className="mb-4 flex items-start justify-between gap-4">
+          <div>
+            <h3 className="text-lg font-semibold text-slate-100">{product.title}</h3>
+            <p className="text-xs text-slate-400">/{product.slug}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {product.image_url && (
+          <img
+            src={product.image_url}
+            alt={product.title}
+            className="mb-4 h-52 w-full rounded-xl object-cover"
+          />
+        )}
+
+        <p className="mb-4 text-sm text-slate-300">
+          {product.description || 'No description provided.'}
+        </p>
+
+        <div className="mb-6 flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+          <div>
+            <p className="font-mono text-xl font-bold text-emerald-400">
+              {(product.price_cents / 100).toLocaleString()} {product.currency}
+            </p>
+            <p className="text-xs text-slate-400">Stock available: {product.stock}</p>
+          </div>
+          <button
+            type="button"
+            disabled={product.stock === 0}
+            onClick={() => {
+              onAddToCart(product)
+              onClose()
+            }}
+            className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          >
+            {product.stock === 0 ? 'Sold Out' : 'Add to Cart'}
+          </button>
+        </div>
+
+        <div className="space-y-4 border-t border-slate-800 pt-4">
+          <div className="flex items-center justify-between">
+            <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+              Customer Reviews ({reviews.data?.review_count ?? 0})
+            </h4>
+            {reviews.data && reviews.data.review_count > 0 && (
+              <span className="text-xs font-medium text-amber-300">
+                Average: {reviews.data.average_rating.toFixed(1)} / 5.0
+              </span>
+            )}
+          </div>
+
+          {token ? (
+            <form onSubmit={handleSubmit} className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+              <div className="flex items-center gap-2 text-xs text-slate-300">
+                <span>Your Rating:</span>
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setRating(star)}
+                    className={`rounded px-2 py-0.5 font-semibold ${
+                      rating >= star
+                        ? 'bg-amber-400/20 text-amber-300'
+                        : 'bg-slate-800 text-slate-500'
+                    }`}
+                  >
+                    {star}★
+                  </button>
+                ))}
+              </div>
+              <textarea
+                value={comment}
+                onChange={(e) => setComment(e.target.value)}
+                rows={2}
+                placeholder="Write your review..."
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              />
+              {errMsg && <p className="text-xs text-rose-400">{errMsg}</p>}
+              <button
+                type="submit"
+                disabled={reviewMutation.isPending}
+                className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300"
+              >
+                {reviewMutation.isPending ? 'Saving...' : 'Submit Review'}
+              </button>
+            </form>
+          ) : (
+            <p className="text-xs text-slate-400">Sign in to write a review.</p>
+          )}
+
+          <ul className="space-y-2">
+            {reviews.data?.items.map((rev) => (
+              <li
+                key={rev.id}
+                className="rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-sm"
+              >
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="font-medium text-slate-200">{rev.buyer_name}</span>
+                  <span className="text-xs font-semibold text-amber-300">
+                    {'★'.repeat(rev.rating)}
+                    {'☆'.repeat(5 - rev.rating)}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">{rev.comment}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
+  )
+}

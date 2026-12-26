@@ -1,0 +1,521 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  BarChart3,
+  Plus,
+  RotateCcw,
+  ShoppingBag,
+  Store,
+  Tag,
+  Upload,
+} from 'lucide-react'
+import { type FormEvent, useState } from 'react'
+
+import {
+  type CouponDto,
+  type OrderDto,
+  type ReturnRequestDto,
+  type SellerAnalyticsDto,
+  type ShopDto,
+  apiRequest,
+  uploadProductImage,
+} from '../lib/api'
+
+const NEXT_STATUS_ACTIONS: Record<string, { label: string; next: string }[]> = {
+  paid: [
+    { label: 'Process', next: 'processing' },
+    { label: 'Cancel', next: 'cancelled' },
+  ],
+  processing: [
+    { label: 'Ship', next: 'shipped' },
+    { label: 'Cancel', next: 'cancelled' },
+  ],
+  shipped: [{ label: 'Deliver', next: 'delivered' }],
+}
+
+interface Props {
+  token: string
+}
+
+export function SellerConsoleView({ token }: Props) {
+  const queryClient = useQueryClient()
+  const [shopName, setShopName] = useState('')
+  const [shopSlug, setShopSlug] = useState('')
+  const [shopDesc, setShopDesc] = useState('')
+
+  const [selectedShopId, setSelectedShopId] = useState('')
+  const [prodTitle, setProdTitle] = useState('')
+  const [prodSlug, setProdSlug] = useState('')
+  const [prodPriceThb, setProdPriceThb] = useState('490')
+  const [prodStock, setProdStock] = useState('10')
+  const [prodImageUrl, setProdImageUrl] = useState('')
+  const [uploading, setUploading] = useState(false)
+
+  const [couponCode, setCouponCode] = useState('')
+  const [couponPercent, setCouponPercent] = useState('15')
+  const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const analytics = useQuery({
+    queryKey: ['seller-analytics', token],
+    queryFn: () =>
+      apiRequest<SellerAnalyticsDto>('/api/v1/seller/analytics', { token }),
+  })
+
+  const myShops = useQuery({
+    queryKey: ['my-shops', token],
+    queryFn: () => apiRequest<ShopDto[]>('/api/v1/shops/mine', { token }),
+  })
+
+  const sellerOrders = useQuery({
+    queryKey: ['seller-orders', token],
+    queryFn: () => apiRequest<OrderDto[]>('/api/v1/seller/orders', { token }),
+  })
+
+  const returns = useQuery({
+    queryKey: ['returns', token],
+    queryFn: () => apiRequest<ReturnRequestDto[]>('/api/v1/returns', { token }),
+  })
+
+  const coupons = useQuery({
+    queryKey: ['coupons'],
+    queryFn: () => apiRequest<CouponDto[]>('/api/v1/coupons'),
+  })
+
+  const activeShopId = selectedShopId || myShops.data?.[0]?.id || ''
+
+  const createShop = useMutation({
+    mutationFn: () =>
+      apiRequest<ShopDto>('/api/v1/shops', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ name: shopName, slug: shopSlug, description: shopDesc }),
+      }),
+    onSuccess: () => {
+      setShopName('')
+      setShopSlug('')
+      setShopDesc('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['my-shops'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-analytics'] })
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  })
+
+  const createProduct = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/products', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          title: prodTitle,
+          slug: prodSlug,
+          image_url: prodImageUrl || undefined,
+          price_cents: Math.round(Number(prodPriceThb) * 100),
+          currency: 'THB',
+          stock: Number(prodStock),
+        }),
+      }),
+    onSuccess: () => {
+      setProdTitle('')
+      setProdSlug('')
+      setProdImageUrl('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['products'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-analytics'] })
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  })
+
+  const updateOrderStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) =>
+      apiRequest<OrderDto>(`/api/v1/seller/orders/${id}/status`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ status }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['seller-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-analytics'] })
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] })
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  })
+
+  const resolveReturn = useMutation({
+    mutationFn: ({ id, decision }: { id: string; decision: 'approved' | 'rejected' }) =>
+      apiRequest<ReturnRequestDto>(`/api/v1/seller/returns/${id}`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ decision, resolution_note: `Marked ${decision}` }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['returns'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-analytics'] })
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  })
+
+  const createCoupon = useMutation({
+    mutationFn: () =>
+      apiRequest<CouponDto>('/api/v1/coupons', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          code: couponCode,
+          discount_percent: Number(couponPercent),
+        }),
+      }),
+    onSuccess: () => {
+      setCouponCode('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['coupons'] })
+    },
+    onError: (e: Error) => setErrMsg(e.message),
+  })
+
+  const handleFileUpload = async (file: File | undefined) => {
+    if (!file) return
+    setUploading(true)
+    setErrMsg(null)
+    try {
+      const res = await uploadProductImage(token, file)
+      setProdImageUrl(res.url)
+    } catch (e) {
+      setErrMsg((e as Error).message)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {errMsg && (
+        <div className="rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-xs text-rose-300">
+          {errMsg}
+        </div>
+      )}
+
+      {/* KPI Analytics Grid */}
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
+        {[
+          {
+            label: 'Gross Revenue',
+            value: `${((analytics.data?.gross_revenue_cents ?? 0) / 100).toLocaleString()} THB`,
+            accent: 'text-emerald-400',
+          },
+          { label: 'Total Orders', value: analytics.data?.total_orders ?? 0, accent: 'text-sky-400' },
+          {
+            label: 'Pending Ship',
+            value: analytics.data?.pending_fulfillment_orders ?? 0,
+            accent: 'text-amber-400',
+          },
+          {
+            label: 'Open Returns',
+            value: analytics.data?.open_return_requests ?? 0,
+            accent: 'text-rose-400',
+          },
+          {
+            label: 'Active Products',
+            value: analytics.data?.active_products ?? 0,
+            accent: 'text-slate-100',
+          },
+          {
+            label: 'My Shops',
+            value: analytics.data?.total_shops ?? 0,
+            accent: 'text-violet-400',
+          },
+        ].map((kpi) => (
+          <div
+            key={kpi.label}
+            className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+          >
+            <p className="flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-400">
+              <BarChart3 className="h-3 w-3" />
+              {kpi.label}
+            </p>
+            <p className={`mt-1 font-mono text-lg font-bold ${kpi.accent}`}>
+              {kpi.value}
+            </p>
+          </div>
+        ))}
+      </section>
+
+      <div className="grid gap-6 md:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+            <Store className="h-4 w-4 text-emerald-400" />
+            My Shops
+          </h3>
+          <ul className="mb-4 space-y-2 text-xs">
+            {myShops.data?.map((s) => (
+              <li
+                key={s.id}
+                className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+              >
+                <span className="font-medium text-slate-100">{s.name}</span>
+                <span className="text-slate-400">/{s.slug}</span>
+              </li>
+            ))}
+          </ul>
+          <form
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault()
+              createShop.mutate()
+            }}
+            className="space-y-2"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={shopName}
+                onChange={(e) => setShopName(e.target.value)}
+                placeholder="Shop name"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+              />
+              <input
+                value={shopSlug}
+                onChange={(e) => setShopSlug(e.target.value)}
+                placeholder="shop-slug"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+              />
+            </div>
+            <input
+              value={shopDesc}
+              onChange={(e) => setShopDesc(e.target.value)}
+              placeholder="Description"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create Shop
+            </button>
+          </form>
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+            <Plus className="h-4 w-4 text-sky-400" />
+            Add Product (+ SeaweedFS S3 Image Upload)
+          </h3>
+          <form
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault()
+              createProduct.mutate()
+            }}
+            className="space-y-2"
+          >
+            <select
+              value={activeShopId}
+              onChange={(e) => setSelectedShopId(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+            >
+              {myShops.data?.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={prodTitle}
+                onChange={(e) => setProdTitle(e.target.value)}
+                placeholder="Product title"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+              />
+              <input
+                value={prodSlug}
+                onChange={(e) => setProdSlug(e.target.value)}
+                placeholder="product-slug"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                value={prodPriceThb}
+                onChange={(e) => setProdPriceThb(e.target.value)}
+                placeholder="Price (THB)"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+              />
+              <input
+                type="number"
+                value={prodStock}
+                onChange={(e) => setProdStock(e.target.value)}
+                placeholder="Stock"
+                required
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800">
+                <Upload className="h-3.5 w-3.5 text-sky-400" />
+                {uploading ? 'Uploading to S3...' : 'Upload Image (SeaweedFS)'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void handleFileUpload(e.target.files?.[0])}
+                />
+              </label>
+              {prodImageUrl && (
+                <span className="truncate text-[11px] text-emerald-400">
+                  Uploaded ✓
+                </span>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create Product
+            </button>
+          </form>
+        </section>
+      </div>
+
+      {/* Orders & Returns */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+            <ShoppingBag className="h-4 w-4 text-amber-400" />
+            Seller Fulfillment Queue ({sellerOrders.data?.length ?? 0})
+          </h3>
+          <ul className="space-y-2.5 text-xs">
+            {sellerOrders.data?.map((o) => (
+              <li
+                key={o.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+              >
+                <div>
+                  <p className="font-semibold text-slate-100">
+                    {o.shop_name} · {o.id.slice(0, 8)}
+                  </p>
+                  <p className="text-slate-400">
+                    {(o.subtotal_cents / 100).toLocaleString()} {o.currency} ·{' '}
+                    <span className="uppercase text-amber-300">{o.status}</span>
+                  </p>
+                </div>
+                <div className="flex gap-1.5">
+                  {(NEXT_STATUS_ACTIONS[o.status] ?? []).map((act) => (
+                    <button
+                      key={act.next}
+                      type="button"
+                      onClick={() =>
+                        updateOrderStatus.mutate({ id: o.id, status: act.next })
+                      }
+                      className="rounded bg-sky-500/20 px-2 py-1 font-medium text-sky-300 hover:bg-sky-500/30"
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="space-y-5 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <div>
+            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+              <RotateCcw className="h-4 w-4 text-rose-400" />
+              Return Requests ({returns.data?.length ?? 0})
+            </h3>
+            <ul className="space-y-2 text-xs">
+              {returns.data?.map((r) => (
+                <li
+                  key={r.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+                >
+                  <div>
+                    <p className="font-medium text-slate-200">
+                      Order {r.order_id.slice(0, 8)} ({r.status})
+                    </p>
+                    <p className="text-slate-400">{r.reason}</p>
+                  </div>
+                  {r.status === 'requested' && (
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          resolveReturn.mutate({ id: r.id, decision: 'approved' })
+                        }
+                        className="rounded bg-emerald-500/20 px-2 py-1 text-emerald-300"
+                      >
+                        Approve &amp; Refund
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          resolveReturn.mutate({ id: r.id, decision: 'rejected' })
+                        }
+                        className="rounded bg-rose-500/20 px-2 py-1 text-rose-300"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="border-t border-slate-800 pt-4">
+            <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+              <Tag className="h-4 w-4 text-violet-400" />
+              Shop Coupons
+            </h3>
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {coupons.data?.map((c) => (
+                <span
+                  key={c.id}
+                  className="rounded-full border border-violet-500/40 bg-violet-500/10 px-2.5 py-0.5 text-[11px] text-violet-200"
+                >
+                  {c.code} ({c.discount_percent}%)
+                </span>
+              ))}
+            </div>
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                createCoupon.mutate()
+              }}
+              className="flex gap-2"
+            >
+              <input
+                value={couponCode}
+                onChange={(e) => setCouponCode(e.target.value)}
+                placeholder="CODE20"
+                required
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs uppercase"
+              />
+              <input
+                type="number"
+                min="1"
+                max="90"
+                value={couponPercent}
+                onChange={(e) => setCouponPercent(e.target.value)}
+                className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+              >
+                Create
+              </button>
+            </form>
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}

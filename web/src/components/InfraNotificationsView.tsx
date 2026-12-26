@@ -1,0 +1,191 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Bell, CheckCheck, Cpu, Mail, Radio } from 'lucide-react'
+
+import {
+  type HealthResponse,
+  type MetricsResponse,
+  type NotificationDto,
+  type OutboxEventDto,
+  apiRequest,
+} from '../lib/api'
+
+interface Props {
+  token: string | null
+  isSellerOrAdmin: boolean
+  health?: HealthResponse
+}
+
+export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props) {
+  const queryClient = useQueryClient()
+
+  const metrics = useQuery({
+    queryKey: ['metrics'],
+    queryFn: () => apiRequest<MetricsResponse>('/metrics'),
+    refetchInterval: 5000,
+  })
+
+  const notifications = useQuery({
+    queryKey: ['notifications', token],
+    queryFn: () => apiRequest<NotificationDto[]>('/api/v1/notifications', { token }),
+    enabled: Boolean(token),
+    refetchInterval: 5000,
+  })
+
+  const outbox = useQuery({
+    queryKey: ['outbox', token],
+    queryFn: () => apiRequest<OutboxEventDto[]>('/api/v1/system/outbox', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    refetchInterval: 5000,
+  })
+
+  const markAllRead = useMutation({
+    mutationFn: () =>
+      apiRequest<void>('/api/v1/notifications/read-all', {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    },
+  })
+
+  const services = [
+    { name: 'PostgreSQL 18', status: health?.database ?? 'unknown' },
+    { name: 'Redis 7 Cache', status: health?.redis ?? 'unknown' },
+    { name: 'Apache Kafka (KRaft)', status: health?.kafka ?? 'unknown' },
+    { name: 'SeaweedFS S3', status: health?.storage ?? 'unknown' },
+  ]
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-base font-semibold">
+            <Cpu className="h-4 w-4 text-emerald-400" />
+            Modular Monolith Infrastructure Health
+          </h3>
+          <a
+            href="http://localhost:8035"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 text-xs text-sky-300 hover:bg-slate-800"
+          >
+            <Mail className="h-3.5 w-3.5" />
+            Open Mailpit Inbox (:8035)
+          </a>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {services.map((svc) => (
+            <div
+              key={svc.name}
+              className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs"
+            >
+              <span className="font-medium text-slate-200">{svc.name}</span>
+              <span
+                className={`rounded-full px-2 py-0.5 font-semibold uppercase ${
+                  svc.status === 'up'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {svc.status}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {metrics.data && (
+          <div className="mt-4 flex flex-wrap gap-6 text-xs text-slate-400">
+            <span>Uptime: {metrics.data.uptime_seconds}s</span>
+            <span>HTTP Requests: {metrics.data.total_requests}</span>
+            <span>Kafka Outbox Published: {metrics.data.outbox_published}</span>
+            <span>Outbox Pending: {metrics.data.outbox_pending}</span>
+          </div>
+        )}
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <Bell className="h-4 w-4 text-amber-400" />
+              Notification Inbox ({notifications.data?.length ?? 0})
+            </h3>
+            {token && (
+              <button
+                type="button"
+                onClick={() => markAllRead.mutate()}
+                className="inline-flex items-center gap-1 text-xs text-sky-400 hover:underline"
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                Mark all read
+              </button>
+            )}
+          </div>
+
+          {!token ? (
+            <p className="text-xs text-slate-400">
+              Sign in to view notifications triggered by Kafka/Outbox events.
+            </p>
+          ) : notifications.data?.length === 0 ? (
+            <p className="text-xs text-slate-400">No notifications yet.</p>
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {notifications.data?.map((n) => (
+                <li
+                  key={n.id}
+                  className={`rounded-lg border p-3 ${
+                    n.is_read
+                      ? 'border-slate-800 bg-slate-950/40 text-slate-400'
+                      : 'border-amber-500/40 bg-amber-500/10 text-slate-100'
+                  }`}
+                >
+                  <p className="font-semibold">{n.title}</p>
+                  <p className="mt-0.5 text-slate-300">{n.body}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+            <Radio className="h-4 w-4 text-violet-400" />
+            Transactional Outbox → Kafka Stream
+          </h3>
+          {!isSellerOrAdmin ? (
+            <p className="text-xs text-slate-400">
+              Sign in as Seller or Admin to inspect live Outbox → Kafka events.
+            </p>
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {outbox.data?.map((ev) => (
+                <li
+                  key={ev.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                >
+                  <div>
+                    <p className="font-medium text-slate-200">{ev.event_type}</p>
+                    <p className="font-mono text-[11px] text-slate-400">
+                      topic: {ev.topic} · {ev.aggregate_type}:{ev.aggregate_id.slice(0, 8)}
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded px-2 py-0.5 uppercase ${
+                      ev.status === 'published'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {ev.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}

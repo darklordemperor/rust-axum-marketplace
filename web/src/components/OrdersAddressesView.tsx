@@ -1,0 +1,408 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { MapPin, MessageSquare, PackageCheck, RotateCcw, Send, Trash2 } from 'lucide-react'
+import { type FormEvent, useEffect, useState } from 'react'
+
+import {
+  type AddressDto,
+  type OrderDto,
+  type ReturnRequestDto,
+  apiRequest,
+} from '../lib/api'
+
+interface OrderMessageDto {
+  id: string
+  order_id: string
+  sender_id: string
+  sender_name: string
+  body: string
+  created_at: string
+}
+
+interface Props {
+  token: string | null
+}
+
+export function OrdersAddressesView({ token }: Props) {
+  const queryClient = useQueryClient()
+  const [returnOrderId, setReturnOrderId] = useState<string | null>(null)
+  const [returnReason, setReturnReason] = useState('')
+  const [chatOrderId, setChatOrderId] = useState<string | null>(null)
+  const [chatDraft, setChatDraft] = useState('')
+  const [liveMessages, setLiveMessages] = useState<OrderMessageDto[]>([])
+  const [label, setLabel] = useState('Home')
+  const [recipientName, setRecipientName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [line1, setLine1] = useState('')
+  const [city, setCity] = useState('Bangkok')
+  const [postalCode, setPostalCode] = useState('10110')
+  const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const orders = useQuery({
+    queryKey: ['my-orders', token],
+    queryFn: () => apiRequest<OrderDto[]>('/api/v1/orders', { token }),
+    enabled: Boolean(token),
+  })
+
+  const returns = useQuery({
+    queryKey: ['returns', token],
+    queryFn: () => apiRequest<ReturnRequestDto[]>('/api/v1/returns', { token }),
+    enabled: Boolean(token),
+  })
+
+  const addresses = useQuery({
+    queryKey: ['addresses', token],
+    queryFn: () => apiRequest<AddressDto[]>('/api/v1/addresses', { token }),
+    enabled: Boolean(token),
+  })
+
+  const orderMessages = useQuery({
+    queryKey: ['order-messages', chatOrderId, token],
+    queryFn: () =>
+      apiRequest<OrderMessageDto[]>(`/api/v1/orders/${chatOrderId}/messages`, { token }),
+    enabled: Boolean(token && chatOrderId),
+  })
+
+  useEffect(() => {
+    if (!chatOrderId || !token) return
+    setLiveMessages([])
+    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
+    const ws = new WebSocket(
+      `${proto}://${window.location.host}/ws/orders/${chatOrderId}/chat?token=${encodeURIComponent(token)}`,
+    )
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data as string) as OrderMessageDto
+        setLiveMessages((prev) =>
+          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+        )
+      } catch {
+        // ignore non-json ws frames
+      }
+    }
+    return () => ws.close()
+  }, [chatOrderId, token])
+
+  const sendMessage = useMutation({
+    mutationFn: ({ orderId, body }: { orderId: string; body: string }) =>
+      apiRequest<OrderMessageDto>(`/api/v1/orders/${orderId}/messages`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ body }),
+      }),
+    onSuccess: () => {
+      setChatDraft('')
+      void queryClient.invalidateQueries({ queryKey: ['order-messages', chatOrderId] })
+    },
+    onError: (err: Error) => setErrMsg(err.message),
+  })
+
+  const submitReturn = useMutation({
+    mutationFn: ({ orderId, reason }: { orderId: string; reason: string }) =>
+      apiRequest<ReturnRequestDto>(`/api/v1/orders/${orderId}/return`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ reason }),
+      }),
+    onSuccess: () => {
+      setReturnOrderId(null)
+      setReturnReason('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['returns'] })
+    },
+    onError: (err: Error) => setErrMsg(err.message),
+  })
+
+  const addAddress = useMutation({
+    mutationFn: () =>
+      apiRequest<AddressDto>('/api/v1/addresses', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          label,
+          recipient_name: recipientName,
+          phone,
+          line1,
+          city,
+          postal_code: postalCode,
+          is_default: true,
+        }),
+      }),
+    onSuccess: () => {
+      setRecipientName('')
+      setPhone('')
+      setLine1('')
+      setErrMsg(null)
+      void queryClient.invalidateQueries({ queryKey: ['addresses'] })
+    },
+    onError: (err: Error) => setErrMsg(err.message),
+  })
+
+  const deleteAddress = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<void>(`/api/v1/addresses/${id}`, { method: 'DELETE', token }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['addresses'] })
+    },
+  })
+
+  if (!token) {
+    return (
+      <p className="rounded-xl border border-slate-800 bg-slate-900/50 p-8 text-center text-sm text-slate-400">
+        Sign in to view your orders, return requests, and shipping addresses.
+      </p>
+    )
+  }
+
+  const handleAddAddr = (e: FormEvent) => {
+    e.preventDefault()
+    addAddress.mutate()
+  }
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-3">
+      <div className="space-y-4 lg:col-span-2">
+        {errMsg && (
+          <p className="rounded-lg border border-rose-800 bg-rose-950/60 px-3 py-2 text-xs text-rose-300">
+            {errMsg}
+          </p>
+        )}
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <h3 className="mb-3 flex items-center gap-2 text-base font-semibold">
+            <PackageCheck className="h-4 w-4 text-emerald-400" />
+            My Split Orders ({orders.data?.length ?? 0})
+          </h3>
+          {orders.data?.length === 0 && (
+            <p className="text-sm text-slate-400">No orders placed yet.</p>
+          )}
+          <ul className="space-y-3">
+            {orders.data?.map((order) => (
+              <li
+                key={order.id}
+                className="rounded-lg border border-slate-800 bg-slate-950/60 p-4 text-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-100">{order.shop_name}</p>
+                    <p className="text-xs text-slate-400">
+                      {order.items
+                        .map((i) => `${i.product_title_snapshot} ×${i.quantity}`)
+                        .join(', ')}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-emerald-400">
+                      {(order.subtotal_cents / 100).toLocaleString()} {order.currency}
+                    </span>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-xs uppercase text-amber-300">
+                      {order.status}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setChatOrderId(chatOrderId === order.id ? null : order.id)
+                      }
+                      className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-1 text-xs text-sky-300 hover:bg-sky-500/25"
+                    >
+                      <MessageSquare className="h-3 w-3" />
+                      Chat
+                    </button>
+                    {(order.status === 'paid' ||
+                      order.status === 'shipped' ||
+                      order.status === 'delivered') && (
+                      <button
+                        type="button"
+                        onClick={() => setReturnOrderId(order.id)}
+                        className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/25"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Return
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {chatOrderId === order.id && (
+                  <div className="mt-3 space-y-2 border-t border-slate-800 pt-3">
+                    <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg bg-slate-900/80 p-2 text-xs">
+                      {[...(orderMessages.data ?? []), ...liveMessages]
+                        .filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx)
+                        .map((m) => (
+                          <p key={m.id} className="text-slate-300">
+                            <span className="font-semibold text-sky-300">
+                              {m.sender_name}:
+                            </span>{' '}
+                            {m.body}
+                          </p>
+                        ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        value={chatDraft}
+                        onChange={(e) => setChatDraft(e.target.value)}
+                        placeholder="Message seller live (WebSocket)..."
+                        className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendMessage.mutate({ orderId: order.id, body: chatDraft })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+                      >
+                        <Send className="h-3 w-3" />
+                        Send
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {returnOrderId === order.id && (
+                  <div className="mt-3 flex gap-2 border-t border-slate-800 pt-3">
+                    <input
+                      value={returnReason}
+                      onChange={(e) => setReturnReason(e.target.value)}
+                      placeholder="Reason for return (e.g. damaged box)..."
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        submitReturn.mutate({
+                          orderId: order.id,
+                          reason: returnReason,
+                        })
+                      }
+                      className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+                    >
+                      Submit
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <h3 className="mb-3 flex items-center gap-2 text-base font-semibold">
+            <RotateCcw className="h-4 w-4 text-rose-400" />
+            Return &amp; Refund Requests ({returns.data?.length ?? 0})
+          </h3>
+          {returns.data?.length === 0 ? (
+            <p className="text-xs text-slate-400">No return requests submitted.</p>
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {returns.data?.map((r) => (
+                <li
+                  key={r.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+                >
+                  <div>
+                    <p className="font-medium text-slate-200">
+                      {r.shop_name} · Order {r.order_id.slice(0, 8)}
+                    </p>
+                    <p className="text-slate-400">Reason: {r.reason}</p>
+                  </div>
+                  <span className="rounded bg-slate-800 px-2 py-0.5 uppercase text-amber-300">
+                    {r.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <section className="h-fit space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <h3 className="flex items-center gap-2 text-base font-semibold">
+          <MapPin className="h-4 w-4 text-sky-400" />
+          Shipping Addresses ({addresses.data?.length ?? 0})
+        </h3>
+        <ul className="space-y-2 text-xs">
+          {addresses.data?.map((addr) => (
+            <li
+              key={addr.id}
+              className="flex items-start justify-between rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+            >
+              <div>
+                <p className="font-semibold text-slate-100">
+                  {addr.label} {addr.is_default ? '· Default' : ''}
+                </p>
+                <p className="text-slate-300">
+                  {addr.recipient_name} ({addr.phone})
+                </p>
+                <p className="text-slate-400">
+                  {addr.line1}, {addr.city} {addr.postal_code}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => deleteAddress.mutate(addr.id)}
+                className="text-slate-500 hover:text-rose-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+
+        <form onSubmit={handleAddAddr} className="space-y-2 border-t border-slate-800 pt-3">
+          <p className="text-xs font-medium text-slate-400">Add Shipping Address</p>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Label"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            />
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="Phone"
+              required
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          <input
+            value={recipientName}
+            onChange={(e) => setRecipientName(e.target.value)}
+            placeholder="Recipient full name"
+            required
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+          />
+          <input
+            value={line1}
+            onChange={(e) => setLine1(e.target.value)}
+            placeholder="Street address"
+            required
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              placeholder="City"
+              required
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            />
+            <input
+              value={postalCode}
+              onChange={(e) => setPostalCode(e.target.value)}
+              placeholder="Postal code"
+              required
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={addAddress.isPending}
+            className="w-full rounded-lg bg-sky-500 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+          >
+            Save Address
+          </button>
+        </form>
+      </section>
+    </div>
+  )
+}
