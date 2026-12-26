@@ -183,6 +183,7 @@ struct UserWithPassword {
     password_hash: String,
     display_name: String,
     role: String,
+    is_suspended: bool,
     created_at: DateTime<Utc>,
 }
 
@@ -299,7 +300,7 @@ pub async fn login(
     let email = payload.email.trim().to_lowercase();
     let record = sqlx::query_as::<_, UserWithPassword>(
         r#"
-        SELECT id, email, password_hash, display_name, role, created_at
+        SELECT id, email, password_hash, display_name, role, is_suspended, created_at
         FROM users
         WHERE email = $1
         "#,
@@ -313,6 +314,9 @@ pub async fn login(
         return Err(AppError::Unauthorized(
             "invalid email or password".to_string(),
         ));
+    }
+    if record.is_suspended {
+        return Err(AppError::Forbidden("account is suspended".to_string()));
     }
 
     let access_token = create_access_token(
@@ -411,6 +415,14 @@ pub async fn refresh_session(
     .bind(Utc::now() + Duration::days(7))
     .execute(&mut *tx)
     .await?;
+
+    let suspended: bool = sqlx::query_scalar("SELECT is_suspended FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if suspended {
+        return Err(AppError::Forbidden("account is suspended".to_string()));
+    }
 
     let user = sqlx::query_as::<_, UserDto>(
         "SELECT id, email, display_name, role, created_at FROM users WHERE id = $1",
@@ -669,6 +681,15 @@ pub async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Us
         .db
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let suspended: Option<bool> =
+        sqlx::query_scalar("SELECT is_suspended FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_optional(pool)
+            .await?;
+    if suspended == Some(true) {
+        return Err(AppError::Forbidden("account is suspended".to_string()));
+    }
 
     let user = sqlx::query_as::<_, UserDto>(
         "SELECT id, email, display_name, role, created_at FROM users WHERE id = $1",

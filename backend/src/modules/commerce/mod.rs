@@ -15,11 +15,15 @@ use crate::{auth::AuthUser, error::AppError, state::AppState};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        // Task 3: Admin Shop Moderation
+        // Task 3: Admin Shop Moderation & Verification
         .route("/api/v1/admin/shops", get(admin_list_shops))
         .route(
             "/api/v1/admin/shops/{id}/status",
             patch(admin_update_shop_status),
+        )
+        .route(
+            "/api/v1/admin/shops/{id}/verify",
+            patch(admin_verify_shop),
         )
         // Task 4: Flash Sales
         .route(
@@ -35,6 +39,7 @@ pub fn router() -> Router<AppState> {
             post(import_products_csv),
         )
         .route("/api/v1/seller/orders/export-csv", get(export_orders_csv))
+        .route("/api/v1/seller/orders/export.csv", get(export_orders_csv))
         // Task 7: Carrier Parcel Tracking
         .route("/api/v1/orders/{id}/shipment", get(get_order_shipment))
         .route(
@@ -60,6 +65,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/users/{id}/role",
             patch(admin_update_user_role),
         )
+        .route(
+            "/api/v1/admin/users/{id}/suspend",
+            patch(admin_update_user_suspension),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -78,6 +87,7 @@ pub struct AdminUserDto {
     pub role: String,
     pub email_verified: bool,
     pub totp_enabled: bool,
+    pub is_suspended: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -92,6 +102,16 @@ pub struct AdminUserListResponse {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateUserRoleRequest {
     pub role: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateUserSuspensionRequest {
+    pub is_suspended: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VerifyShopRequest {
+    pub is_verified: bool,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -143,6 +163,7 @@ pub struct AdminShopDto {
     pub name: String,
     pub slug: String,
     pub status: String,
+    pub is_verified: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -258,7 +279,7 @@ pub async fn admin_list_shops(
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let rows = sqlx::query_as::<_, AdminShopDto>(
-        "SELECT id, owner_id, name, slug, status, created_at FROM shops ORDER BY created_at DESC",
+        "SELECT id, owner_id, name, slug, status, is_verified, created_at FROM shops ORDER BY created_at DESC",
     )
     .fetch_all(pool)
     .await?;
@@ -298,7 +319,7 @@ pub async fn admin_update_shop_status(
         r#"
         UPDATE shops SET status = $1, updated_at = NOW()
         WHERE id = $2
-        RETURNING id, owner_id, name, slug, status, created_at
+        RETURNING id, owner_id, name, slug, status, is_verified, created_at
         "#,
     )
     .bind(&status)
@@ -641,8 +662,10 @@ pub async fn export_orders_csv(
     let mut csv = String::from("order_id,shop_name,subtotal_cents,currency,status,created_at\n");
     for (id, shop, sub, cur, st, dt) in rows {
         csv.push_str(&format!(
-            "{id},\"{}\",{sub},{cur},{st},{}\n",
-            shop.replace('"', "\"\""),
+            "{id},{},{sub},{},{},{}\n",
+            crate::modules::catalog::escape_csv_cell(&shop),
+            crate::modules::catalog::escape_csv_cell(&cur),
+            crate::modules::catalog::escape_csv_cell(&st),
             dt.to_rfc3339()
         ));
     }
@@ -1090,7 +1113,7 @@ pub async fn admin_list_users(
 
     let items = sqlx::query_as::<_, AdminUserDto>(
         r#"
-        SELECT id, email, display_name, role, email_verified, totp_enabled, created_at
+        SELECT id, email, display_name, role, email_verified, totp_enabled, is_suspended, created_at
         FROM users
         WHERE ($1::text IS NULL OR email ILIKE $1 OR display_name ILIKE $1)
           AND ($2::text IS NULL OR role = $2)
@@ -1158,7 +1181,7 @@ pub async fn admin_update_user_role(
         r#"
         UPDATE users SET role = $1, updated_at = NOW()
         WHERE id = $2
-        RETURNING id, email, display_name, role, email_verified, totp_enabled, created_at
+        RETURNING id, email, display_name, role, email_verified, totp_enabled, is_suspended, created_at
         "#,
     )
     .bind(&role)
@@ -1180,4 +1203,126 @@ pub async fn admin_update_user_role(
     .await;
 
     Ok(Json(dto))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/users/{id}/suspend",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "User ID")),
+    request_body = UpdateUserSuspensionRequest,
+    responses((status = 200, description = "User suspension status updated", body = AdminUserDto))
+)]
+pub async fn admin_update_user_suspension(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(user_id): Path<Uuid>,
+    Json(payload): Json<UpdateUserSuspensionRequest>,
+) -> Result<Json<AdminUserDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    if user_id == auth.user_id && payload.is_suspended {
+        return Err(AppError::BadRequest(
+            "admins cannot suspend their own account".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, AdminUserDto>(
+        r#"
+        UPDATE users SET is_suspended = $1, updated_at = NOW()
+        WHERE id = $2
+        RETURNING id, email, display_name, role, email_verified, totp_enabled, is_suspended, created_at
+        "#,
+    )
+    .bind(payload.is_suspended)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
+
+    if payload.is_suspended {
+        let _ = sqlx::query(
+            "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(pool)
+        .await;
+    }
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        if payload.is_suspended {
+            "user.suspended"
+        } else {
+            "user.unsuspended"
+        },
+        "user",
+        Some(user_id),
+        serde_json::json!({ "is_suspended": payload.is_suspended }),
+        None,
+    )
+    .await;
+
+    Ok(Json(dto))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/shops/{id}/verify",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    request_body = VerifyShopRequest,
+    responses((status = 200, description = "Shop verification badge updated", body = AdminShopDto))
+)]
+pub async fn admin_verify_shop(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+    Json(payload): Json<VerifyShopRequest>,
+) -> Result<Json<AdminShopDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, AdminShopDto>(
+        r#"
+        UPDATE shops SET is_verified = $1, updated_at = NOW()
+        WHERE id = $2
+        RETURNING id, owner_id, name, slug, status, is_verified, created_at
+        "#,
+    )
+    .bind(payload.is_verified)
+    .bind(shop_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        if payload.is_verified {
+            "shop.verified"
+        } else {
+            "shop.unverified"
+        },
+        "shop",
+        Some(shop_id),
+        serde_json::json!({ "is_verified": payload.is_verified }),
+        None,
+    )
+    .await;
+
+    Ok(Json(row))
 }

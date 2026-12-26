@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
+    response::IntoResponse,
     routing::{delete, get, post},
 };
 use chrono::{DateTime, Utc};
@@ -41,9 +42,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/questions",
             get(list_product_questions).post(ask_product_question),
         )
+        .route("/api/v1/seller/questions", get(list_seller_questions))
         .route(
             "/api/v1/seller/questions/{id}/answer",
             post(answer_product_question),
+        )
+        .route(
+            "/api/v1/seller/products/export.csv",
+            get(export_seller_products_csv),
         )
         .route(
             "/api/v1/products/{id}/notify-stock",
@@ -572,6 +578,57 @@ pub async fn update_product(
         .bind(new_stock - old_stock)
         .execute(&mut *tx)
         .await?;
+
+        // Batch 8: Auto-alert back-in-stock subscribers when restocked from <= 0 to > 0
+        if old_stock <= 0 && new_stock > 0 {
+            let waiting_users: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT user_id FROM stock_subscriptions WHERE product_id = $1 AND notified_at IS NULL FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            for buyer_id in waiting_users {
+                let title = format!("Back in Stock: {}", updated.title);
+                let body = format!(
+                    "{} is back in stock ({} units available).",
+                    updated.title, new_stock
+                );
+                sqlx::query(
+                    "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'stock_alert')",
+                )
+                .bind(Uuid::now_v7())
+                .bind(buyer_id)
+                .bind(&title)
+                .bind(&body)
+                .execute(&mut *tx)
+                .await?;
+
+                let ev = serde_json::json!({
+                    "product_id": id,
+                    "buyer_id": buyer_id,
+                    "notification_title": title,
+                    "notification_body": body
+                });
+                let _ = enqueue_event(
+                    &mut tx,
+                    "product",
+                    id,
+                    &state.config.kafka_topic_orders,
+                    "BackInStockAlert",
+                    &ev,
+                )
+                .await;
+
+                sqlx::query(
+                    "UPDATE stock_subscriptions SET notified_at = NOW() WHERE user_id = $1 AND product_id = $2",
+                )
+                .bind(buyer_id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
     }
 
     tx.commit().await?;
@@ -1182,24 +1239,56 @@ pub async fn answer_product_question(
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
-    let owner: Option<Uuid> = sqlx::query_scalar(
-        "SELECT s.owner_id FROM product_questions q JOIN products p ON p.id = q.product_id JOIN shops s ON s.id = p.shop_id WHERE q.id = $1",
+    let owner_info: Option<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT s.owner_id, q.buyer_id, q.product_id, p.title FROM product_questions q JOIN products p ON p.id = q.product_id JOIN shops s ON s.id = p.shop_id WHERE q.id = $1",
     )
     .bind(question_id)
     .fetch_optional(pool)
     .await?;
-    let owner_id = owner.ok_or_else(|| AppError::NotFound("question not found".to_string()))?;
+    let (owner_id, buyer_id, product_id, product_title) =
+        owner_info.ok_or_else(|| AppError::NotFound("question not found".to_string()))?;
     if owner_id != auth.user_id && auth.role != "admin" {
         return Err(AppError::Forbidden(
             "you do not own the shop for this question".to_string(),
         ));
     }
 
+    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE product_questions SET answer = $1, answered_at = NOW() WHERE id = $2")
         .bind(&answer)
         .bind(question_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+
+    let notif_title = format!("Seller answered your question on {product_title}");
+    let notif_body = format!("Answer: {answer}");
+    sqlx::query(
+        "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'qa_answer')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(buyer_id)
+    .bind(&notif_title)
+    .bind(&notif_body)
+    .execute(&mut *tx)
+    .await?;
+
+    let ev = serde_json::json!({
+        "question_id": question_id,
+        "product_id": product_id,
+        "buyer_id": buyer_id,
+        "notification_title": notif_title,
+        "notification_body": notif_body
+    });
+    let _ = enqueue_event(
+        &mut tx,
+        "product_question",
+        question_id,
+        &state.config.kafka_topic_orders,
+        "QuestionAnswered",
+        &ev,
+    )
+    .await;
+    tx.commit().await?;
 
     let dto = sqlx::query_as::<_, ProductQuestionDto>(
         r#"
@@ -1215,6 +1304,146 @@ pub async fn answer_product_question(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SellerProductQuestionDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub product_title: String,
+    pub buyer_id: Uuid,
+    pub buyer_name: String,
+    pub question: String,
+    pub answer: Option<String>,
+    pub answered_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/questions",
+    tag = "Catalog",
+    responses((status = 200, description = "Product questions for seller shops (unanswered first)", body = [SellerProductQuestionDto]))
+)]
+pub async fn list_seller_questions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SellerProductQuestionDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SellerProductQuestionDto>(
+        r#"
+        SELECT q.id, q.product_id, p.title AS product_title, q.buyer_id,
+               u.display_name AS buyer_name, q.question, q.answer, q.answered_at, q.created_at
+        FROM product_questions q
+        JOIN products p ON p.id = q.product_id
+        JOIN shops s ON s.id = p.shop_id
+        JOIN users u ON u.id = q.buyer_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY (q.answer IS NULL) DESC, q.created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub fn escape_csv_cell(raw: &str) -> String {
+    let trimmed = raw.replace(['\r', '\n'], " ");
+    let safe = if trimmed.starts_with(['=', '+', '-', '@', '\t']) {
+        format!("'{trimmed}")
+    } else {
+        trimmed
+    };
+    if safe.contains(',') || safe.contains('"') {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/products/export.csv",
+    tag = "Catalog",
+    responses((status = 200, description = "CSV export of seller products"))
+)]
+pub async fn export_seller_products_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    #[derive(FromRow)]
+    struct ExportProductRow {
+        id: Uuid,
+        shop_name: String,
+        title: String,
+        slug: String,
+        price_cents: i64,
+        currency: String,
+        stock: i32,
+        is_active: bool,
+        created_at: DateTime<Utc>,
+    }
+
+    let rows = sqlx::query_as::<_, ExportProductRow>(
+        r#"
+        SELECT p.id, s.name AS shop_name, p.title, p.slug, p.price_cents,
+               TRIM(p.currency) AS currency, p.stock, p.is_active, p.created_at
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY p.created_at DESC
+        LIMIT 5000
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    let mut csv = String::from("product_id,shop_name,title,slug,price_cents,currency,stock,is_active,created_at\n");
+    for r in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{}\n",
+            r.id,
+            escape_csv_cell(&r.shop_name),
+            escape_csv_cell(&r.title),
+            escape_csv_cell(&r.slug),
+            r.price_cents,
+            escape_csv_cell(&r.currency),
+            r.stock,
+            r.is_active,
+            r.created_at.to_rfc3339()
+        ));
+    }
+
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/csv; charset=utf-8"),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment; filename=\"products.csv\""),
+            ),
+        ],
+        csv,
+    ))
 }
 
 #[utoipa::path(

@@ -49,6 +49,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/orders/{id}/status",
             patch(update_seller_order_status),
         )
+        .route("/api/v1/seller/orders/{id}/ship", patch(ship_seller_order))
         .route("/api/v1/seller/returns/{id}", patch(resolve_return_request))
 }
 
@@ -185,6 +186,8 @@ pub struct OrderDto {
     pub subtotal_cents: i64,
     pub currency: String,
     pub status: String,
+    pub carrier: Option<String>,
+    pub tracking_number: Option<String>,
     pub created_at: DateTime<Utc>,
     pub items: Vec<OrderItemDto>,
 }
@@ -233,6 +236,12 @@ pub struct ExpireIntentsResponse {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateOrderStatusRequest {
     pub status: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ShipOrderRequest {
+    pub carrier: String,
+    pub tracking_number: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -336,19 +345,38 @@ async fn hydrate_orders(
         by_order.entry(item.order_id).or_default().push(item);
     }
 
+    let shipments: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT order_id, carrier, tracking_number FROM shipments WHERE order_id = ANY($1)",
+    )
+    .bind(&order_ids)
+    .fetch_all(pool)
+    .await?;
+    let mut ship_by_order: BTreeMap<Uuid, (String, String)> = BTreeMap::new();
+    for (oid, carrier, tracking) in shipments {
+        ship_by_order.insert(oid, (carrier, tracking));
+    }
+
     Ok(rows
         .into_iter()
-        .map(|r| OrderDto {
-            items: by_order.remove(&r.id).unwrap_or_default(),
-            id: r.id,
-            checkout_id: r.checkout_id,
-            buyer_id: r.buyer_id,
-            shop_id: r.shop_id,
-            shop_name: r.shop_name,
-            subtotal_cents: r.subtotal_cents,
-            currency: r.currency,
-            status: r.status,
-            created_at: r.created_at,
+        .map(|r| {
+            let (carrier, tracking_number) = ship_by_order
+                .remove(&r.id)
+                .map(|(c, t)| (Some(c), Some(t)))
+                .unwrap_or((None, None));
+            OrderDto {
+                items: by_order.remove(&r.id).unwrap_or_default(),
+                id: r.id,
+                checkout_id: r.checkout_id,
+                buyer_id: r.buyer_id,
+                shop_id: r.shop_id,
+                shop_name: r.shop_name,
+                subtotal_cents: r.subtotal_cents,
+                currency: r.currency,
+                status: r.status,
+                carrier,
+                tracking_number,
+                created_at: r.created_at,
+            }
         })
         .collect())
 }
@@ -1575,6 +1603,145 @@ pub async fn update_seller_order_status(
 }
 
 #[utoipa::path(
+    patch,
+    path = "/api/v1/seller/orders/{id}/ship",
+    tag = "Orders",
+    params(("id" = Uuid, Path, description = "Order ID")),
+    request_body = ShipOrderRequest,
+    responses((status = 200, description = "Order marked shipped with carrier and tracking number", body = OrderDto))
+)]
+pub async fn ship_seller_order(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<ShipOrderRequest>,
+) -> Result<Json<OrderDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let carrier = payload.carrier.trim().to_string();
+    let tracking_number = payload.tracking_number.trim().to_string();
+    if carrier.len() < 2 || tracking_number.len() < 4 {
+        return Err(AppError::BadRequest(
+            "carrier (min 2 chars) and tracking_number (min 4 chars) are required".to_string(),
+        ));
+    }
+
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query_as::<_, (Uuid, Uuid, String)>(
+        r#"
+        SELECT s.owner_id, o.buyer_id, o.status
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.id = $1
+        FOR UPDATE OF o
+        "#,
+    )
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("order {order_id} not found")))?;
+
+    if row.0 != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this order".to_string(),
+        ));
+    }
+    if row.2 != "paid" && row.2 != "processing" && row.2 != "shipped" {
+        return Err(AppError::BadRequest(format!(
+            "cannot ship order in status '{}'",
+            row.2
+        )));
+    }
+
+    sqlx::query("UPDATE orders SET status = 'shipped', updated_at = NOW() WHERE id = $1")
+        .bind(order_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO shipments (id, order_id, carrier, tracking_number, stage)
+        VALUES ($1, $2, $3, $4, 'in_transit')
+        ON CONFLICT (order_id)
+        DO UPDATE SET carrier = EXCLUDED.carrier, tracking_number = EXCLUDED.tracking_number, stage = 'in_transit', updated_at = NOW()
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(order_id)
+    .bind(&carrier)
+    .bind(&tracking_number)
+    .execute(&mut *tx)
+    .await?;
+
+    let notif_title = format!("Order Shipped via {carrier}");
+    let notif_body = format!(
+        "Tracking number: {tracking_number} for order {}.",
+        &order_id.to_string()[..8]
+    );
+    sqlx::query(
+        "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'order_shipped')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(row.1)
+    .bind(&notif_title)
+    .bind(&notif_body)
+    .execute(&mut *tx)
+    .await?;
+
+    let event_payload = serde_json::json!({
+        "order_id": order_id,
+        "buyer_id": row.1,
+        "carrier": carrier,
+        "tracking_number": tracking_number,
+        "notification_title": notif_title,
+        "notification_body": notif_body
+    });
+    enqueue_event(
+        &mut tx,
+        "order",
+        order_id,
+        &state.config.kafka_topic_orders,
+        "OrderShipped",
+        &event_payload,
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "order.shipped",
+        "order",
+        Some(order_id),
+        serde_json::json!({ "carrier": carrier, "tracking_number": tracking_number }),
+        None,
+    )
+    .await;
+
+    let updated = sqlx::query_as::<_, OrderRow>(
+        r#"
+        SELECT o.id, o.checkout_id, o.buyer_id, o.shop_id, s.name AS shop_name,
+               o.subtotal_cents, TRIM(o.currency) AS currency, o.status, o.created_at
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.id = $1
+        "#,
+    )
+    .bind(order_id)
+    .fetch_one(pool)
+    .await?;
+
+    let mut hydrated = hydrate_orders(pool, vec![updated]).await?;
+    Ok(Json(hydrated.remove(0)))
+}
+
+#[utoipa::path(
     post,
     path = "/api/v1/orders/{id}/cancel",
     tag = "Orders",
@@ -1867,10 +2034,36 @@ pub async fn resolve_return_request(
     .await?;
 
     if decision == "approved" {
-        sqlx::query("UPDATE orders SET status = 'refunded', updated_at = NOW() WHERE id = $1")
-            .bind(order_id)
-            .execute(&mut *tx)
-            .await?;
+        let refund_cents: i64 = sqlx::query_scalar(
+            "UPDATE orders SET status = 'refunded', updated_at = NOW() WHERE id = $1 RETURNING subtotal_cents",
+        )
+        .bind(order_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        // Batch 8: Credit refunded amount to buyer's wallet account + ledger
+        sqlx::query(
+            r#"
+            INSERT INTO wallet_accounts (user_id, balance_cents, points)
+            VALUES ($1, $2, 0)
+            ON CONFLICT (user_id)
+            DO UPDATE SET balance_cents = wallet_accounts.balance_cents + EXCLUDED.balance_cents, updated_at = NOW()
+            "#,
+        )
+        .bind(buyer_id)
+        .bind(refund_cents)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason, reference_id) VALUES ($1, $2, $3, 0, 'return_refund', $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(buyer_id)
+        .bind(refund_cents)
+        .bind(order_id)
+        .execute(&mut *tx)
+        .await?;
 
         let items = sqlx::query_as::<_, (Uuid, i32)>(
             "SELECT product_id, quantity FROM order_items WHERE order_id = $1",

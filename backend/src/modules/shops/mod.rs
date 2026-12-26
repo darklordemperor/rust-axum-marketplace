@@ -38,6 +38,7 @@ pub struct ShopDto {
     pub description: String,
     pub banner_url: Option<String>,
     pub status: String,
+    pub is_verified: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -120,7 +121,7 @@ pub async fn list_shops(State(state): State<AppState>) -> Result<Json<Vec<ShopDt
 
     let shops = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, banner_url, status, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
         FROM shops
         WHERE status = 'active'
         ORDER BY created_at DESC
@@ -150,7 +151,7 @@ pub async fn list_my_shops(
 
     let shops = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, banner_url, status, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
         FROM shops
         WHERE owner_id = $1 OR $2 = 'admin'
         ORDER BY created_at DESC
@@ -182,7 +183,7 @@ pub async fn get_shop_storefront(
 
     let shop = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, banner_url, status, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
         FROM shops
         WHERE slug = $1 AND status = 'active'
         "#,
@@ -388,7 +389,7 @@ pub async fn create_shop(
         r#"
         INSERT INTO shops (id, owner_id, name, slug, description, banner_url, status)
         VALUES ($1, $2, $3, $4, $5, $6, 'active')
-        RETURNING id, owner_id, name, slug, description, banner_url, status, created_at
+        RETURNING id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
         "#,
     )
     .bind(Uuid::now_v7())
