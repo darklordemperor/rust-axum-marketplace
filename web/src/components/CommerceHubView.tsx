@@ -3,6 +3,7 @@ import { Download, Flame, ShieldCheck, Wallet, Coins } from 'lucide-react'
 
 import { apiRequest } from '../lib/api'
 import { notifyToast } from '../lib/toast'
+import { CardListSkeleton, WalletSkeleton } from './Skeleton'
 
 interface FlashSaleDto {
   id: string
@@ -157,7 +158,9 @@ export function CommerceHubView({ token, role }: Props) {
             <Flame className="h-4 w-4 text-orange-400" />
             Active Flash Sales ({flashSales.data?.length ?? 0})
           </h3>
-          {flashSales.data?.length === 0 ? (
+          {flashSales.isLoading ? (
+            <CardListSkeleton rows={2} />
+          ) : flashSales.data?.length === 0 ? (
             <p className="text-xs text-slate-400">No active flash sales right now.</p>
           ) : (
             <ul className="space-y-2.5 text-xs">
@@ -205,6 +208,8 @@ export function CommerceHubView({ token, role }: Props) {
           </div>
           {!token ? (
             <p className="text-xs text-slate-400">Sign in to view your wallet and loyalty points.</p>
+          ) : wallet.isLoading ? (
+            <WalletSkeleton />
           ) : (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
@@ -270,7 +275,9 @@ export function CommerceHubView({ token, role }: Props) {
               </button>
             </div>
           </div>
-          {settlements.data?.length === 0 ? (
+          {settlements.isLoading ? (
+            <CardListSkeleton rows={3} />
+          ) : settlements.data?.length === 0 ? (
             <p className="text-xs text-slate-400">
               Deliver a shipped parcel to generate payout settlements.
             </p>

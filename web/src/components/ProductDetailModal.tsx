@@ -9,6 +9,7 @@ import {
   apiRequest,
 } from '../lib/api'
 import { notifyToast } from '../lib/toast'
+import { CardListSkeleton } from './Skeleton'
 
 interface Props {
   product: ProductSummary
@@ -275,36 +276,40 @@ export function ProductDetailModal({
             </p>
           )}
 
-          <ul className="space-y-2">
-            {reviews.data?.items.map((rev) => (
-              <li
-                key={rev.id}
-                className="rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-sm"
-              >
-                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-slate-200">{rev.buyer_name}</span>
-                    {rev.verified_purchase && (
-                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        Verified Purchase
-                      </span>
-                    )}
+          {reviews.isLoading ? (
+            <CardListSkeleton rows={2} />
+          ) : (
+            <ul className="space-y-2">
+              {reviews.data?.items.map((rev) => (
+                <li
+                  key={rev.id}
+                  className="rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-sm"
+                >
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-slate-200">{rev.buyer_name}</span>
+                      {rev.verified_purchase && (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          Verified Purchase
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-semibold text-amber-300">
+                      {'★'.repeat(rev.rating)}
+                      {'☆'.repeat(5 - rev.rating)}
+                    </span>
                   </div>
-                  <span className="text-xs font-semibold text-amber-300">
-                    {'★'.repeat(rev.rating)}
-                    {'☆'.repeat(5 - rev.rating)}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-300">{rev.comment}</p>
-                {rev.seller_reply && (
-                  <p className="mt-2 rounded-md border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-300">
-                    <span className="font-semibold text-emerald-300">Seller reply:</span>{' '}
-                    {rev.seller_reply}
-                  </p>
-                )}
-              </li>
-            ))}
-          </ul>
+                  <p className="text-xs text-slate-300">{rev.comment}</p>
+                  {rev.seller_reply && (
+                    <p className="mt-2 rounded-md border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-300">
+                      <span className="font-semibold text-emerald-300">Seller reply:</span>{' '}
+                      {rev.seller_reply}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
         {related.data && related.data.length > 0 && (
           <div className="mt-6 border-t border-slate-800 pt-4">

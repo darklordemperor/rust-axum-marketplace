@@ -9,6 +9,7 @@ import {
   apiRequest,
 } from '../lib/api'
 import { notifyToast } from '../lib/toast'
+import { CardListSkeleton } from './Skeleton'
 
 interface OrderMessageDto {
   id: string
@@ -185,7 +186,9 @@ export function OrdersAddressesView({ token }: Props) {
             <PackageCheck className="h-4 w-4 text-emerald-400" />
             My Split Orders ({orders.data?.length ?? 0})
           </h3>
-          {orders.data?.length === 0 && (
+          {orders.isLoading ? (
+            <CardListSkeleton rows={3} />
+          ) : orders.data?.length === 0 && (
             <p className="text-sm text-slate-400">No orders placed yet.</p>
           )}
           <ul className="space-y-3">

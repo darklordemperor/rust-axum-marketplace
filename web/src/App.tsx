@@ -20,6 +20,7 @@ import { InfraNotificationsView } from './components/InfraNotificationsView'
 import { OrdersAddressesView } from './components/OrdersAddressesView'
 import { Select } from './components/Select'
 import { SellerConsoleView } from './components/SellerConsoleView'
+import { CardListSkeleton } from './components/Skeleton'
 import { type CartItem, cartLineKey } from './lib/cart'
 import { type DisplayCurrency, LABELS, type Locale } from './lib/i18n'
 import { type ToastPayload, notifyToast, subscribeToast } from './lib/toast'
@@ -662,6 +663,8 @@ export default function App() {
               <p className="text-sm text-slate-400">
                 Sign in to save favorite products to your wishlist.
               </p>
+            ) : wishlist.isLoading ? (
+              <CardListSkeleton rows={3} />
             ) : wishlist.data?.length === 0 ? (
               <p className="text-sm text-slate-400">
                 No saved items yet. Click the heart icon on any product in Catalog.

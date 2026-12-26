@@ -9,6 +9,7 @@ import {
   apiRequest,
 } from '../lib/api'
 import { notifyToast } from '../lib/toast'
+import { CardListSkeleton } from './Skeleton'
 
 interface Props {
   token: string | null
@@ -142,6 +143,8 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
             <p className="text-xs text-slate-400">
               Sign in to view notifications triggered by Kafka/Outbox events.
             </p>
+          ) : notifications.isLoading ? (
+            <CardListSkeleton rows={3} />
           ) : notifications.data?.length === 0 ? (
             <p className="text-xs text-slate-400">No notifications yet.</p>
           ) : (
@@ -172,6 +175,8 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
             <p className="text-xs text-slate-400">
               Sign in as Seller or Admin to inspect live Outbox → Kafka events.
             </p>
+          ) : outbox.isLoading ? (
+            <CardListSkeleton rows={3} />
           ) : (
             <ul className="space-y-2 text-xs">
               {outbox.data?.map((ev) => (

@@ -12,6 +12,7 @@ import {
 } from '../lib/api'
 import { ProductDetailModal } from './ProductDetailModal'
 import { Select } from './Select'
+import { ProductGridSkeleton } from './Skeleton'
 import { notifyToast } from '../lib/toast'
 
 interface Props {
@@ -139,9 +140,7 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
         )}
       </div>
 
-      {products.isLoading && (
-        <p className="text-sm text-slate-400">Loading marketplace catalog...</p>
-      )}
+      {products.isLoading && <ProductGridSkeleton count={6} />}
 
       {products.isSuccess && products.data.items.length === 0 && (
         <p className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-sm text-slate-400">

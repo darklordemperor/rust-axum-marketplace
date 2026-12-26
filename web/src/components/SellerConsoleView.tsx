@@ -20,6 +20,7 @@ import {
   uploadProductImage,
 } from '../lib/api'
 import { notifyToast } from '../lib/toast'
+import { CardListSkeleton } from './Skeleton'
 
 const NEXT_STATUS_ACTIONS: Record<string, { label: string; next: string }[]> = {
   paid: [
@@ -293,7 +294,11 @@ export function SellerConsoleView({ token }: Props) {
               {kpi.label}
             </p>
             <p className={`mt-1 font-mono text-lg font-bold ${kpi.accent}`}>
-              {kpi.value}
+              {analytics.isLoading ? (
+                <span className="inline-block h-6 w-14 animate-pulse rounded bg-slate-800" />
+              ) : (
+                kpi.value
+              )}
             </p>
           </div>
         ))}
@@ -305,17 +310,23 @@ export function SellerConsoleView({ token }: Props) {
             <Store className="h-4 w-4 text-emerald-400" />
             My Shops
           </h3>
-          <ul className="mb-4 space-y-2 text-xs">
-            {myShops.data?.map((s) => (
-              <li
-                key={s.id}
-                className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
-              >
-                <span className="font-medium text-slate-100">{s.name}</span>
-                <span className="text-slate-400">/{s.slug}</span>
-              </li>
-            ))}
-          </ul>
+          {myShops.isLoading ? (
+            <div className="mb-4">
+              <CardListSkeleton rows={2} />
+            </div>
+          ) : (
+            <ul className="mb-4 space-y-2 text-xs">
+              {myShops.data?.map((s) => (
+                <li
+                  key={s.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                >
+                  <span className="font-medium text-slate-100">{s.name}</span>
+                  <span className="text-slate-400">/{s.slug}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           <form
             onSubmit={(e: FormEvent) => {
               e.preventDefault()
