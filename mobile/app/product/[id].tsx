@@ -13,6 +13,7 @@ import {
 import { Text } from '@/components/Themed';
 import {
   fetchProduct,
+  fetchRelatedProducts,
   fetchReviews,
   fetchVariants,
   submitReview,
@@ -45,6 +46,12 @@ export default function ProductDetailScreen() {
   const reviews = useQuery({
     queryKey: ['reviews', id],
     queryFn: () => fetchReviews(id!),
+    enabled: Boolean(id),
+  });
+
+  const related = useQuery({
+    queryKey: ['related-products', id],
+    queryFn: () => fetchRelatedProducts(id!),
     enabled: Boolean(id),
   });
 
@@ -186,6 +193,20 @@ export default function ProductDetailScreen() {
             </View>
           ))}
         </View>
+
+        {related.data && related.data.length > 0 && (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Frequently Bought Together</Text>
+            {related.data.slice(0, 4).map((rel) => (
+              <View key={rel.id} style={styles.variantRow}>
+                <Text style={styles.variantLabel}>{rel.title}</Text>
+                <Text style={styles.price}>
+                  {(rel.price_cents / 100).toLocaleString()} {rel.currency}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
       </ScrollView>
     </>
   );

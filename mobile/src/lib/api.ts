@@ -377,6 +377,28 @@ export function resetPasswordRequest(token: string, newPassword: string): Promis
   });
 }
 
+export function fetchProductImages(
+  productId: string
+): Promise<{ id: string; url: string; alt_text: string; is_primary: boolean }[]> {
+  return apiFetch(`/api/v1/products/${productId}/images`);
+}
+
+export function fetchRelatedProducts(productId: string): Promise<ProductSummary[]> {
+  return apiFetch<ProductSummary[]>(`/api/v1/products/${productId}/related`);
+}
+
+export function syncServerCart(
+  token: string,
+  items: { product_id: string; variant_id?: string; quantity: number }[],
+  merge = false
+): Promise<unknown> {
+  return apiFetch('/api/v1/cart/items', {
+    method: 'PUT',
+    token,
+    body: JSON.stringify({ items, merge }),
+  });
+}
+
 export function fetchMyOrders(token: string): Promise<OrderDto[]> {
   return apiFetch<OrderDto[]>('/api/v1/orders', { token });
 }
