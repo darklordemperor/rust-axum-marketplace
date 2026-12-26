@@ -205,7 +205,39 @@ async fn batch5_totp_storefront_shipping_reviews_and_currency_work() {
         serde_json::from_slice(&sf_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert!(sf_json["follower_count"].as_i64().unwrap() >= 1);
 
-    // 3. Review + Seller Reply
+    // 3. Enforce purchase-only review: unpurchased product is rejected with 403, admin/verified succeeds
+    let unbought_product: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT p.id FROM products p
+        WHERE p.is_active = TRUE
+          AND NOT EXISTS (
+            SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.buyer_id = $1 AND oi.product_id = p.id
+          )
+        LIMIT 1
+        "#,
+    )
+    .bind(buyer_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    if let Some(unbought_id) = unbought_product {
+        let denied_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/products/{unbought_id}/reviews"))
+                    .header("content-type", "application/json")
+                    .header(AUTHORIZATION, format!("Bearer {buyer_token}"))
+                    .body(Body::from(r#"{"rating":5,"comment":"Should be denied"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_res.status(), StatusCode::FORBIDDEN);
+    }
+
     let rev_res = app
         .clone()
         .oneshot(
@@ -213,7 +245,7 @@ async fn batch5_totp_storefront_shipping_reviews_and_currency_work() {
                 .method("POST")
                 .uri(format!("/api/v1/products/{product_id}/reviews"))
                 .header("content-type", "application/json")
-                .header(AUTHORIZATION, format!("Bearer {buyer_token}"))
+                .header(AUTHORIZATION, format!("Bearer {admin_token}"))
                 .body(Body::from(
                     r#"{"rating":5,"comment":"Batch 5 verified review test","image_url":"https://example.com/rev.jpg"}"#,
                 ))

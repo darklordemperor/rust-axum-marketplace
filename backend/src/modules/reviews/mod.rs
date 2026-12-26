@@ -155,6 +155,12 @@ pub async fn upsert_product_review(
     .fetch_one(pool)
     .await?;
 
+    if !verified_purchase && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only review products you have purchased".to_string(),
+        ));
+    }
+
     let image_url = payload
         .image_url
         .as_deref()

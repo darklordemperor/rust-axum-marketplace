@@ -24,6 +24,7 @@ export function ProductDetailModal({
 }: Props) {
   const queryClient = useQueryClient()
   const [rating, setRating] = useState(5)
+  const [hoverRating, setHoverRating] = useState<number | null>(null)
   const [comment, setComment] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null)
@@ -202,42 +203,66 @@ export function ProductDetailModal({
           </div>
 
           {token ? (
-            <form onSubmit={handleSubmit} className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
-              <div className="flex items-center gap-2 text-xs text-slate-300">
-                <span>Your Rating:</span>
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setRating(star)}
-                    className={`rounded px-2 py-0.5 font-semibold ${
-                      rating >= star
-                        ? 'bg-amber-400/20 text-amber-300'
-                        : 'bg-slate-800 text-slate-500'
-                    }`}
+            <form onSubmit={handleSubmit} className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-slate-300">Your Rating</span>
+                  <div
+                    className="flex items-center gap-1"
+                    onMouseLeave={() => setHoverRating(null)}
                   >
-                    {star}★
-                  </button>
-                ))}
+                    {[1, 2, 3, 4, 5].map((star) => {
+                      const active = (hoverRating ?? rating) >= star
+                      return (
+                        <button
+                          key={star}
+                          type="button"
+                          aria-label={`Rate ${star} out of 5`}
+                          onMouseEnter={() => setHoverRating(star)}
+                          onClick={() => setRating(star)}
+                          className="rounded-md p-1 transition hover:scale-110 focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+                        >
+                          <Star
+                            className={`h-5 w-5 transition ${
+                              active
+                                ? 'fill-amber-400 text-amber-400'
+                                : 'text-slate-600 hover:text-amber-300'
+                            }`}
+                          />
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                    {hoverRating ?? rating} / 5
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Verified purchasers only
+                </span>
               </div>
               <textarea
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
                 rows={2}
-                placeholder="Write your review..."
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+                placeholder="Share your experience with this product..."
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
               />
-              {errMsg && <p className="text-xs text-rose-400">{errMsg}</p>}
+              {errMsg && (
+                <p className="rounded-lg border border-rose-500/30 bg-rose-950/40 px-3 py-1.5 text-xs text-rose-300">
+                  {errMsg}
+                </p>
+              )}
               <button
                 type="submit"
                 disabled={reviewMutation.isPending}
-                className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300"
+                className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
               >
-                {reviewMutation.isPending ? 'Saving...' : 'Submit Review'}
+                {reviewMutation.isPending ? 'Saving...' : 'Submit Verified Review'}
               </button>
             </form>
           ) : (
-            <p className="text-xs text-slate-400">Sign in to write a review.</p>
+            <p className="text-xs text-slate-400">Sign in after purchasing to write a review.</p>
           )}
 
           <ul className="space-y-2">
@@ -246,14 +271,27 @@ export function ProductDetailModal({
                 key={rev.id}
                 className="rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-sm"
               >
-                <div className="mb-1 flex items-center justify-between">
-                  <span className="font-medium text-slate-200">{rev.buyer_name}</span>
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-slate-200">{rev.buyer_name}</span>
+                    {rev.verified_purchase && (
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        Verified Purchase
+                      </span>
+                    )}
+                  </div>
                   <span className="text-xs font-semibold text-amber-300">
                     {'★'.repeat(rev.rating)}
                     {'☆'.repeat(5 - rev.rating)}
                   </span>
                 </div>
-                <p className="text-xs text-slate-400">{rev.comment}</p>
+                <p className="text-xs text-slate-300">{rev.comment}</p>
+                {rev.seller_reply && (
+                  <p className="mt-2 rounded-md border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-300">
+                    <span className="font-semibold text-emerald-300">Seller reply:</span>{' '}
+                    {rev.seller_reply}
+                  </p>
+                )}
               </li>
             ))}
           </ul>

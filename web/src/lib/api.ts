@@ -124,6 +124,9 @@ export interface ReviewDto {
   buyer_name: string
   rating: number
   comment: string
+  verified_purchase?: boolean
+  image_url?: string | null
+  seller_reply?: string | null
   created_at: string
 }
 

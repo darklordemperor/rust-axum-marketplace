@@ -2,6 +2,12 @@ use marketplace_api::{auth::hash_password, config::AppConfig};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
+const TOTAL_USERS: usize = 500;
+const TOTAL_ADMINS: usize = 3;
+const TOTAL_SELLERS: usize = 47;
+// Remaining 450 users are buyers (3 + 47 + 450 = 500)
+const TOTAL_PRODUCTS: usize = 2000;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
@@ -16,39 +22,81 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let demo_hash = hash_password("Password123!")?;
 
-    let users = [
-        ("buyer@demo.local", "Demo Buyer", "buyer"),
-        ("seller@demo.local", "Apirat Gear Seller", "seller"),
-        ("admin@demo.local", "Marketplace Admin", "admin"),
-    ];
+    // 1. Seed 500 users: 3 admins, 47 sellers, 450 buyers (customers)
+    let mut user_ids = Vec::with_capacity(TOTAL_USERS);
+    let mut user_emails = Vec::with_capacity(TOTAL_USERS);
+    let mut user_hashes = Vec::with_capacity(TOTAL_USERS);
+    let mut user_names = Vec::with_capacity(TOTAL_USERS);
+    let mut user_roles = Vec::with_capacity(TOTAL_USERS);
 
-    for (email, name, role) in users {
-        sqlx::query(
-            r#"
-            INSERT INTO users (id, email, password_hash, display_name, role)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (email) DO NOTHING
-            "#,
-        )
-        .bind(Uuid::now_v7())
-        .bind(email)
-        .bind(&demo_hash)
-        .bind(name)
-        .bind(role)
-        .execute(&pool)
-        .await?;
+    // Core demo accounts (1 admin, 1 seller, 1 buyer)
+    let core_users = [
+        ("admin@demo.local", "Marketplace Admin", "admin"),
+        ("admin2@demo.local", "Operations Admin 2", "admin"),
+        ("admin3@demo.local", "Trust & Safety Admin 3", "admin"),
+        ("seller@demo.local", "Apirat Gear Seller", "seller"),
+        ("buyer@demo.local", "Demo Buyer", "buyer"),
+    ];
+    for (email, name, role) in core_users {
+        user_ids.push(Uuid::now_v7());
+        user_emails.push(email.to_string());
+        user_hashes.push(demo_hash.clone());
+        user_names.push(name.to_string());
+        user_roles.push(role.to_string());
     }
 
-    let buyer_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
-        .bind("buyer@demo.local")
-        .fetch_one(&pool)
-        .await?;
-    let seller_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
-        .bind("seller@demo.local")
-        .fetch_one(&pool)
-        .await?;
+    // Remaining 46 sellers (total sellers = 47)
+    for i in 2..=TOTAL_SELLERS {
+        user_ids.push(Uuid::now_v7());
+        user_emails.push(format!("seller{i:03}@demo.local"));
+        user_hashes.push(demo_hash.clone());
+        user_names.push(format!("Merchant Seller #{i:03}"));
+        user_roles.push("seller".to_string());
+    }
 
-    let shops = [
+    // Remaining 449 buyers (total buyers = 450; grand total = 500 users)
+    let total_buyers = TOTAL_USERS - TOTAL_ADMINS - TOTAL_SELLERS;
+    for i in 2..=total_buyers {
+        user_ids.push(Uuid::now_v7());
+        user_emails.push(format!("buyer{i:03}@demo.local"));
+        user_hashes.push(demo_hash.clone());
+        user_names.push(format!("Customer #{i:03}"));
+        user_roles.push("buyer".to_string());
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO users (id, email, password_hash, display_name, role)
+        SELECT * FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[])
+        ON CONFLICT (email) DO NOTHING
+        "#,
+    )
+    .bind(&user_ids)
+    .bind(&user_emails)
+    .bind(&user_hashes)
+    .bind(&user_names)
+    .bind(&user_roles)
+    .execute(&pool)
+    .await?;
+
+    let buyer_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'buyer@demo.local'")
+            .fetch_one(&pool)
+            .await?;
+    let seller_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE role = 'seller' ORDER BY email ASC")
+            .fetch_all(&pool)
+            .await?;
+    let primary_seller_id = seller_ids[0];
+
+    // 2. Seed 50 active multi-vendor shops across the 47 sellers
+    let mut shop_ids = Vec::with_capacity(50);
+    let mut shop_owners = Vec::with_capacity(50);
+    let mut shop_names = Vec::with_capacity(50);
+    let mut shop_slugs = Vec::with_capacity(50);
+    let mut shop_descs = Vec::with_capacity(50);
+
+    let flagship_shops = [
         (
             "Bangkok Tech Hub",
             "bangkok-tech-hub",
@@ -60,45 +108,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Single-origin Thai specialty coffee and pour-over kits.",
         ),
     ];
-
-    for (name, slug, desc) in shops {
-        sqlx::query(
-            r#"
-            INSERT INTO shops (id, owner_id, name, slug, description, status)
-            VALUES ($1, $2, $3, $4, $5, 'active')
-            ON CONFLICT (slug) DO NOTHING
-            "#,
-        )
-        .bind(Uuid::now_v7())
-        .bind(seller_id)
-        .bind(name)
-        .bind(slug)
-        .bind(desc)
-        .execute(&pool)
-        .await?;
+    for (name, slug, desc) in flagship_shops {
+        shop_ids.push(Uuid::now_v7());
+        shop_owners.push(primary_seller_id);
+        shop_names.push(name.to_string());
+        shop_slugs.push(slug.to_string());
+        shop_descs.push(desc.to_string());
     }
 
-    let tech_shop_id: Uuid = sqlx::query_scalar("SELECT id FROM shops WHERE slug = $1")
-        .bind("bangkok-tech-hub")
-        .fetch_one(&pool)
-        .await?;
-    let coffee_shop_id: Uuid = sqlx::query_scalar("SELECT id FROM shops WHERE slug = $1")
-        .bind("chiang-mai-craft-roasters")
-        .fetch_one(&pool)
-        .await?;
+    let regions = ["Bangkok", "Chiang Mai", "Phuket", "Khon Kaen", "Chonburi"];
+    let verticals = ["Tech", "Roastery", "Studio", "Outdoors", "Living", "Audio"];
+    for i in 3..=50 {
+        let owner = seller_ids[(i - 2) % seller_ids.len()];
+        let reg = regions[i % regions.len()];
+        let vert = verticals[i % verticals.len()];
+        shop_ids.push(Uuid::now_v7());
+        shop_owners.push(owner);
+        shop_names.push(format!("{reg} {vert} Mart #{i:02}"));
+        shop_slugs.push(format!("shop-{i:02}-{}", vert.to_lowercase()));
+        shop_descs.push(format!("Verified {reg} specialty {vert} store #{i:02}."));
+    }
 
+    sqlx::query(
+        r#"
+        INSERT INTO shops (id, owner_id, name, slug, description, status)
+        SELECT id, owner_id, name, slug, description, 'active'
+        FROM UNNEST($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[])
+            AS t(id, owner_id, name, slug, description)
+        ON CONFLICT (slug) DO NOTHING
+        "#,
+    )
+    .bind(&shop_ids)
+    .bind(&shop_owners)
+    .bind(&shop_names)
+    .bind(&shop_slugs)
+    .bind(&shop_descs)
+    .execute(&pool)
+    .await?;
+
+    let all_shop_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM shops WHERE status = 'active' ORDER BY slug ASC")
+            .fetch_all(&pool)
+            .await?;
+    let tech_shop_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM shops WHERE slug = 'bangkok-tech-hub'")
+            .fetch_one(&pool)
+            .await?;
+    let coffee_shop_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM shops WHERE slug = 'chiang-mai-craft-roasters'")
+            .fetch_one(&pool)
+            .await?;
+
+    // 3. Seed 6 categories
     let categories = [
         ("Electronics", "electronics"),
         ("Coffee & Tea", "coffee-tea"),
         ("Desk Accessories", "desk-accessories"),
+        ("Audio & Studio", "audio-studio"),
+        ("Home & Living", "home-living"),
+        ("Outdoor Gear", "outdoor-gear"),
     ];
     for (name, slug) in categories {
         sqlx::query(
-            r#"
-            INSERT INTO categories (id, name, slug)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (slug) DO NOTHING
-            "#,
+            "INSERT INTO categories (id, name, slug) VALUES ($1, $2, $3) ON CONFLICT (slug) DO NOTHING",
         )
         .bind(Uuid::now_v7())
         .bind(name)
@@ -107,6 +179,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     }
 
+    let all_cat_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM categories ORDER BY slug ASC")
+        .fetch_all(&pool)
+        .await?;
     let elec_cat: Uuid = sqlx::query_scalar("SELECT id FROM categories WHERE slug = 'electronics'")
         .fetch_one(&pool)
         .await?;
@@ -115,7 +190,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .fetch_one(&pool)
             .await?;
 
-    let products = [
+    // 4. Seed 2,000 products (5 flagship + 1,995 catalog items across all 50 shops & 6 categories)
+    let mut p_ids = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_shops = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_cats = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_titles = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_slugs = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_descs = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_prices = Vec::with_capacity(TOTAL_PRODUCTS);
+    let mut p_stocks = Vec::with_capacity(TOTAL_PRODUCTS);
+
+    let flagship_products = [
         (
             tech_shop_id,
             elec_cat,
@@ -163,27 +248,79 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     ];
 
-    for (shop_id, cat_id, title, slug, desc, price_cents, stock) in products {
+    for (sid, cid, title, slug, desc, price, stock) in flagship_products {
+        p_ids.push(Uuid::now_v7());
+        p_shops.push(sid);
+        p_cats.push(cid);
+        p_titles.push(title.to_string());
+        p_slugs.push(slug.to_string());
+        p_descs.push(desc.to_string());
+        p_prices.push(price);
+        p_stocks.push(stock);
+    }
+
+    let adjectives = [
+        "Pro", "Ultra", "Compact", "Studio", "Artisan", "Wireless", "Ergo", "Craft", "Classic",
+        "Titanium",
+    ];
+    let nouns = [
+        "Mechanical Keyboard",
+        "USB-C Dock",
+        "Noise-Canceling Headset",
+        "Arabica Coffee Beans",
+        "Pour-Over Kettle",
+        "Desk Mat XL",
+        "Monitor Light Bar",
+        "Condenser Microphone",
+        "Espresso Tamper",
+        "Travel Backpack",
+    ];
+
+    for i in 6..=TOTAL_PRODUCTS {
+        let sid = all_shop_ids[i % all_shop_ids.len()];
+        let cid = all_cat_ids[i % all_cat_ids.len()];
+        let adj = adjectives[i % adjectives.len()];
+        let noun = nouns[(i / 3) % nouns.len()];
+        let price_cents = (19_000 + ((i as i64 * 7_300) % 1_450_000)) / 100 * 100;
+        let stock = 5 + ((i * 7) % 80) as i32;
+
+        p_ids.push(Uuid::now_v7());
+        p_shops.push(sid);
+        p_cats.push(cid);
+        p_titles.push(format!("{adj} {noun} #{i:04}"));
+        p_slugs.push(format!("catalog-item-{i:04}"));
+        p_descs.push(format!(
+            "High-quality {adj} {noun} (SKU #{i:04}) backed by verified merchant warranty."
+        ));
+        p_prices.push(price_cents);
+        p_stocks.push(stock);
+    }
+
+    // Batch insert products in chunks of 500 for fast execution
+    for chunk_start in (0..p_ids.len()).step_by(500) {
+        let end = (chunk_start + 500).min(p_ids.len());
         sqlx::query(
             r#"
             INSERT INTO products (id, shop_id, category_id, title, slug, description, price_cents, currency, stock)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'THB', $8)
+            SELECT id, shop_id, category_id, title, slug, description, price_cents, 'THB', stock
+            FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::int[])
+                AS t(id, shop_id, category_id, title, slug, description, price_cents, stock)
             ON CONFLICT (shop_id, slug) DO NOTHING
             "#,
         )
-        .bind(Uuid::now_v7())
-        .bind(shop_id)
-        .bind(cat_id)
-        .bind(title)
-        .bind(slug)
-        .bind(desc)
-        .bind(price_cents)
-        .bind(stock)
+        .bind(&p_ids[chunk_start..end])
+        .bind(&p_shops[chunk_start..end])
+        .bind(&p_cats[chunk_start..end])
+        .bind(&p_titles[chunk_start..end])
+        .bind(&p_slugs[chunk_start..end])
+        .bind(&p_descs[chunk_start..end])
+        .bind(&p_prices[chunk_start..end])
+        .bind(&p_stocks[chunk_start..end])
         .execute(&pool)
         .await?;
     }
 
-    // Seed Phase 3 promo coupons
+    // 5. Seed promo coupons
     sqlx::query(
         r#"
         INSERT INTO coupons (id, shop_id, code, discount_percent, min_subtotal_cents, max_uses)
@@ -207,7 +344,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .execute(&pool)
     .await?;
 
-    // Seed an initial review and SKU variants on the keyboard
+    // 6. Seed verified review & SKU variants on Keychron Q1 Pro
     if let Some(kb_id) = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM products WHERE slug = 'keychron-q1-pro' LIMIT 1",
     )
@@ -216,8 +353,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         sqlx::query(
             r#"
-            INSERT INTO reviews (id, product_id, buyer_id, rating, comment)
-            VALUES ($1, $2, $3, 5, 'Solid aluminum build and smooth wireless switching.')
+            INSERT INTO reviews (id, product_id, buyer_id, rating, comment, verified_purchase)
+            VALUES ($1, $2, $3, 5, 'Solid aluminum build and smooth wireless switching.', TRUE)
             ON CONFLICT (product_id, buyer_id) DO NOTHING
             "#,
         )
@@ -254,30 +391,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Seed demo buyer wallet credit (500 THB) and a 24h flash sale on Sony headphones
-    sqlx::query(
-        "INSERT INTO wallet_accounts (user_id, balance_cents, points) VALUES ($1, 50000, 120) ON CONFLICT DO NOTHING",
-    )
-    .bind(buyer_id)
-    .execute(&pool)
-    .await?;
-
+    // 7. Seed an active 24h flash sale on Sony WH-1000XM5
     if let Some(sony_id) = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM products WHERE slug = 'sony-wh-1000xm5' LIMIT 1",
     )
     .fetch_optional(&pool)
     .await?
     {
-        let existing_fs: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM flash_sales WHERE product_id = $1 AND is_active = TRUE LIMIT 1",
+        let existing_fs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM flash_sales WHERE product_id = $1 AND is_active = TRUE AND ends_at > NOW()",
         )
         .bind(sony_id)
-        .fetch_optional(&pool)
+        .fetch_one(&pool)
         .await?;
 
-        if existing_fs.is_none() {
+        if existing_fs == 0 {
             sqlx::query(
-                "INSERT INTO flash_sales (id, product_id, sale_price_cents, max_qty, starts_at, ends_at) VALUES ($1, $2, 999000, 5, NOW(), NOW() + INTERVAL '24 hours')",
+                r#"
+                INSERT INTO flash_sales (id, product_id, sale_price_cents, max_qty, starts_at, ends_at)
+                VALUES ($1, $2, 999000, 5, NOW() - INTERVAL '5 minutes', NOW() + INTERVAL '24 hours')
+                "#,
             )
             .bind(Uuid::now_v7())
             .bind(sony_id)
@@ -286,10 +419,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    println!("Seed complete! Demo accounts (password: Password123!):");
-    println!("  buyer@demo.local  (buyer)");
-    println!("  seller@demo.local (seller)");
-    println!("  admin@demo.local  (admin)");
-    println!("Demo coupons: WELCOME10 (10% sitewide), TECH15 (15% Bangkok Tech Hub)");
+    let (u_total, u_admins, u_sellers, u_buyers): (i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE role = 'admin'),
+            COUNT(*) FILTER (WHERE role = 'seller'),
+            COUNT(*) FILTER (WHERE role = 'buyer')
+        FROM users
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let p_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM products WHERE is_active = TRUE")
+        .fetch_one(&pool)
+        .await?;
+
+    println!(
+        "Seed complete: {u_total} users ({u_admins} admins, {u_sellers} sellers, {u_buyers} buyers), {p_total} active products. Demo password: Password123!"
+    );
+
     Ok(())
 }
