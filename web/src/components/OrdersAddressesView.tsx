@@ -8,6 +8,7 @@ import {
   type ReturnRequestDto,
   apiRequest,
 } from '../lib/api'
+import { notifyToast } from '../lib/toast'
 
 interface OrderMessageDto {
   id: string
@@ -102,6 +103,7 @@ export function OrdersAddressesView({ token }: Props) {
       }),
     onSuccess: () => {
       setChatDraft('')
+      notifyToast({ title: 'Message Sent', subtitle: 'Delivered to order chat', tone: 'info' })
       void queryClient.invalidateQueries({ queryKey: ['order-messages', chatOrderId] })
     },
     onError: (err: Error) => setErrMsg(err.message),

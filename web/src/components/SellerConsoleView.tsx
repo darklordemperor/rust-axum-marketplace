@@ -19,6 +19,7 @@ import {
   apiRequest,
   uploadProductImage,
 } from '../lib/api'
+import { notifyToast } from '../lib/toast'
 
 const NEXT_STATUS_ACTIONS: Record<string, { label: string; next: string }[]> = {
   paid: [
@@ -84,6 +85,7 @@ export function SellerConsoleView({ token }: Props) {
       setVarSku('')
       setVarLabel('')
       setErrMsg(null)
+      notifyToast({ title: 'SKU Variant Added' })
       void queryClient.invalidateQueries({ queryKey: ['variants', activeTargetProductId] })
     },
     onError: (e: Error) => setErrMsg(e.message),
@@ -103,6 +105,7 @@ export function SellerConsoleView({ token }: Props) {
     onSuccess: () => {
       setGalleryUrl('')
       setErrMsg(null)
+      notifyToast({ title: 'Gallery Image Added' })
       void queryClient.invalidateQueries({ queryKey: ['product-images', activeTargetProductId] })
     },
     onError: (e: Error) => setErrMsg(e.message),

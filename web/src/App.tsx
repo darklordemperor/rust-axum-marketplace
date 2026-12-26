@@ -22,6 +22,7 @@ import { Select } from './components/Select'
 import { SellerConsoleView } from './components/SellerConsoleView'
 import { type CartItem, cartLineKey } from './lib/cart'
 import { type DisplayCurrency, LABELS, type Locale } from './lib/i18n'
+import { type ToastPayload, notifyToast, subscribeToast } from './lib/toast'
 import {
   ACCESS_TOKEN_KEY,
   REFRESH_TOKEN_KEY,
@@ -60,22 +61,22 @@ export default function App() {
   const [verifyToken, setVerifyToken] = useState('')
   const [authMessage, setAuthMessage] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
-  const [toast, setToast] = useState<{ title: string; subtitle: string } | null>(null)
+  const [toast, setToast] = useState<ToastPayload | null>(null)
   const toastTimerRef = useRef<number | null>(null)
 
-  const showCartToast = (title: string, subtitle: string) => {
-    setToast({ title, subtitle })
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current)
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null)
-      toastTimerRef.current = null
-    }, 3000)
-  }
-
   useEffect(() => {
+    const unsub = subscribeToast((payload) => {
+      setToast(payload)
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null)
+        toastTimerRef.current = null
+      }, 3200)
+    })
     return () => {
+      unsub()
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current)
       }
@@ -167,13 +168,19 @@ export default function App() {
         setToken(result.data.access_token)
         setAuthMessage(null)
         setShowAuth(false)
+        notifyToast({
+          title: 'Signed In',
+          subtitle: `Welcome back, ${result.data.user.display_name}`,
+        })
         void queryClient.invalidateQueries()
       } else if (result.kind === 'forgot') {
         if (result.data.dev_token) setResetToken(result.data.dev_token)
         setAuthMessage(`${result.data.message} (check Mailpit :8035)`)
+        notifyToast({ title: 'Reset Link Sent', subtitle: 'Check Mailpit (:8035)', tone: 'info' })
         setAuthMode('reset')
       } else {
         setAuthMessage('Password updated! You can now sign in.')
+        notifyToast({ title: 'Password Updated', subtitle: 'You can now sign in.' })
         setAuthMode('login')
       }
     },
@@ -238,10 +245,12 @@ export default function App() {
       syncServerCart(next)
       return next
     })
-    showCartToast(
-      locale === 'th' ? 'เพิ่มลงตะกร้าแล้ว' : 'Added to Cart',
-      variant ? `${product.title} (${variant.label})` : product.title,
-    )
+    notifyToast({
+      title: locale === 'th' ? 'เพิ่มลงตะกร้าแล้ว' : 'Added to Cart',
+      subtitle: variant ? `${product.title} (${variant.label})` : product.title,
+      actionLabel: locale === 'th' ? 'ดูตะกร้า' : 'View Cart',
+      onAction: () => setActiveTab('cart'),
+    })
   }
 
   const handleUpdateQty = (lineKey: string, delta: number) => {
@@ -274,6 +283,7 @@ export default function App() {
     clearSessionTokens()
     setToken(null)
     queryClient.clear()
+    notifyToast({ title: 'Signed Out', subtitle: 'Session revoked in Redis', tone: 'info' })
   }
 
   const isSellerOrAdmin = me.data?.role === 'seller' || me.data?.role === 'admin'
@@ -287,23 +297,51 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed right-5 top-5 z-50 flex max-w-sm items-center gap-3 rounded-xl border border-emerald-500/40 bg-slate-900/95 px-4 py-3 shadow-2xl shadow-black/60 backdrop-blur"
+          className={`fixed right-5 top-5 z-50 flex max-w-sm items-center gap-3 rounded-xl border bg-slate-900/95 px-4 py-3 shadow-2xl shadow-black/60 backdrop-blur ${
+            toast.tone === 'error'
+              ? 'border-rose-500/40'
+              : toast.tone === 'info'
+                ? 'border-sky-500/40'
+                : 'border-emerald-500/40'
+          }`}
         >
-          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
+          <CheckCircle2
+            className={`h-5 w-5 shrink-0 ${
+              toast.tone === 'error'
+                ? 'text-rose-400'
+                : toast.tone === 'info'
+                  ? 'text-sky-400'
+                  : 'text-emerald-400'
+            }`}
+          />
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-emerald-300">{toast.title}</p>
-            <p className="truncate text-xs text-slate-200">{toast.subtitle}</p>
+            <p
+              className={`text-xs font-semibold ${
+                toast.tone === 'error'
+                  ? 'text-rose-300'
+                  : toast.tone === 'info'
+                    ? 'text-sky-300'
+                    : 'text-emerald-300'
+              }`}
+            >
+              {toast.title}
+            </p>
+            {toast.subtitle && (
+              <p className="truncate text-xs text-slate-200">{toast.subtitle}</p>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('cart')
-              setToast(null)
-            }}
-            className="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
-          >
-            {locale === 'th' ? 'ดูตะกร้า' : 'View Cart'}
-          </button>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                toast.onAction?.()
+                setToast(null)
+              }}
+              className="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
           <button
             type="button"
             aria-label="Close notification"

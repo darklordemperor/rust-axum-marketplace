@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Flame, ShieldCheck, Wallet, Coins } from 'lucide-react'
 
 import { apiRequest } from '../lib/api'
+import { notifyToast } from '../lib/toast'
 
 interface FlashSaleDto {
   id: string
@@ -100,6 +101,7 @@ export function CommerceHubView({ token, role }: Props) {
         body: JSON.stringify({ amount_cents: 50000 }),
       }),
     onSuccess: () => {
+      notifyToast({ title: 'Wallet Topped Up', subtitle: '+500 THB credited to your wallet' })
       void queryClient.invalidateQueries({ queryKey: ['wallet'] })
     },
   })
@@ -111,8 +113,10 @@ export function CommerceHubView({ token, role }: Props) {
         token,
         body: JSON.stringify({ status }),
       }),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      notifyToast({ title: 'Shop Moderated', subtitle: `Status set to ${vars.status}` })
       void queryClient.invalidateQueries({ queryKey: ['admin-shops'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] })
     },
   })
 
@@ -123,8 +127,10 @@ export function CommerceHubView({ token, role }: Props) {
         token,
         body: JSON.stringify({ status }),
       }),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      notifyToast({ title: 'Settlement Updated', subtitle: `Marked as ${vars.status}` })
       void queryClient.invalidateQueries({ queryKey: ['settlements'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] })
     },
   })
 

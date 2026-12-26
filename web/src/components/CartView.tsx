@@ -7,6 +7,7 @@ import {
   apiRequest,
 } from '../lib/api'
 import { type CartItem, cartLineKey } from '../lib/cart'
+import { notifyToast } from '../lib/toast'
 import { Select } from './Select'
 
 interface Props {
@@ -56,6 +57,13 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
       setLastCheckout(res)
       setErrorMsg(null)
       onClear()
+      notifyToast({
+        title:
+          res.payment_status === 'pending'
+            ? 'Payment Intent Created'
+            : 'Checkout Completed',
+        subtitle: `${(res.total_cents / 100).toLocaleString()} ${res.currency} across ${res.orders.length} order(s)`,
+      })
       void queryClient.invalidateQueries({ queryKey: ['products'] })
       void queryClient.invalidateQueries({ queryKey: ['my-orders'] })
       void queryClient.invalidateQueries({ queryKey: ['seller-orders'] })
@@ -65,6 +73,7 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
     },
     onError: (err: Error) => {
       setErrorMsg(err.message)
+      notifyToast({ title: 'Checkout Failed', subtitle: err.message, tone: 'error' })
     },
   })
 

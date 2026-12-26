@@ -12,6 +12,7 @@ import {
 } from '../lib/api'
 import { ProductDetailModal } from './ProductDetailModal'
 import { Select } from './Select'
+import { notifyToast } from '../lib/toast'
 
 interface Props {
   token: string | null
@@ -60,7 +61,11 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
         method: saved ? 'DELETE' : 'POST',
         token,
       }),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      notifyToast({
+        title: vars.saved ? 'Removed from Wishlist' : 'Saved to Wishlist',
+        tone: vars.saved ? 'info' : 'success',
+      })
       void queryClient.invalidateQueries({ queryKey: ['wishlist'] })
     },
   })

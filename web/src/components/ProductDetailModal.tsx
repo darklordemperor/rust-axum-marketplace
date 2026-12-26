@@ -8,6 +8,7 @@ import {
   type ProductVariantDto,
   apiRequest,
 } from '../lib/api'
+import { notifyToast } from '../lib/toast'
 
 interface Props {
   product: ProductSummary
@@ -81,6 +82,7 @@ export function ProductDetailModal({
     onSuccess: () => {
       setComment('')
       setErrMsg(null)
+      notifyToast({ title: 'Review Submitted', subtitle: `Rated ${rating}/5 stars` })
       void queryClient.invalidateQueries({ queryKey: ['reviews', product.id] })
     },
     onError: (err: Error) => setErrMsg(err.message),

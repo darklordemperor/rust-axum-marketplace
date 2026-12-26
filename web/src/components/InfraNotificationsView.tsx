@@ -8,6 +8,7 @@ import {
   type OutboxEventDto,
   apiRequest,
 } from '../lib/api'
+import { notifyToast } from '../lib/toast'
 
 interface Props {
   token: string | null
@@ -45,6 +46,7 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
         token,
       }),
     onSuccess: () => {
+      notifyToast({ title: 'Inbox Cleared', subtitle: 'All notifications marked read', tone: 'info' })
       void queryClient.invalidateQueries({ queryKey: ['notifications'] })
     },
   })
@@ -56,6 +58,7 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
         token,
       }),
     onSuccess: () => {
+      notifyToast({ title: 'Outbox Replayed', subtitle: 'Event queued for Kafka redelivery' })
       void queryClient.invalidateQueries({ queryKey: ['outbox'] })
     },
   })
