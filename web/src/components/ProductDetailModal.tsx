@@ -28,7 +28,52 @@ export function ProductDetailModal({
   const [rating, setRating] = useState(5)
   const [hoverRating, setHoverRating] = useState<number | null>(null)
   const [comment, setComment] = useState('')
+  const [questionDraft, setQuestionDraft] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
+
+  const questions = useQuery({
+    queryKey: ['product-questions', product.id],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          buyer_name: string
+          question: string
+          answer?: string | null
+          created_at: string
+        }[]
+      >(`/api/v1/products/${product.id}/questions`),
+  })
+
+  const askQuestion = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/products/${product.id}/questions`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ question: questionDraft }),
+      }),
+    onSuccess: () => {
+      setQuestionDraft('')
+      notifyToast({ title: 'Question Posted', subtitle: 'Merchant will answer soon.' })
+      void queryClient.invalidateQueries({ queryKey: ['product-questions', product.id] })
+    },
+    onError: (e: Error) => notifyToast({ title: 'Question Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const notifyStock = useMutation({
+    mutationFn: () =>
+      apiRequest<void>(`/api/v1/products/${product.id}/notify-stock`, {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: () => {
+      notifyToast({
+        title: 'Waitlist Subscribed',
+        subtitle: 'We will notify you when back in stock!',
+      })
+    },
+    onError: (e: Error) => notifyToast({ title: 'Waitlist Error', subtitle: e.message, tone: 'error' }),
+  })
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null)
   const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null)
 
@@ -181,17 +226,28 @@ export function ProductDetailModal({
               {selectedVariant ? ` · SKU ${selectedVariant.sku}` : ''}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={displayStock === 0}
-            onClick={() => {
-              onAddToCart(product, selectedVariant)
-              onClose()
-            }}
-            className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-          >
-            {displayStock === 0 ? 'Sold Out' : 'Add to Cart'}
-          </button>
+          {displayStock === 0 && token ? (
+            <button
+              type="button"
+              onClick={() => notifyStock.mutate()}
+              disabled={notifyStock.isPending}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-sm font-semibold text-amber-300 hover:bg-amber-500/25"
+            >
+              Notify Me When Available
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={displayStock === 0}
+              onClick={() => {
+                onAddToCart(product, selectedVariant)
+                onClose()
+              }}
+              className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            >
+              {displayStock === 0 ? 'Sold Out' : 'Add to Cart'}
+            </button>
+          )}
         </div>
 
         <div className="space-y-4 border-t border-slate-800 pt-4">
@@ -311,6 +367,54 @@ export function ProductDetailModal({
             </ul>
           )}
         </div>
+        <div className="mt-6 space-y-3 border-t border-slate-800 pt-4">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+            Product Q&amp;A ({questions.data?.length ?? 0})
+          </h4>
+          {token && (
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                askQuestion.mutate()
+              }}
+              className="flex gap-2"
+            >
+              <input
+                value={questionDraft}
+                onChange={(e) => setQuestionDraft(e.target.value)}
+                placeholder="Ask a question about this product..."
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+              />
+              <button
+                type="submit"
+                disabled={questionDraft.trim().length < 4 || askQuestion.isPending}
+                className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Ask
+              </button>
+            </form>
+          )}
+          {questions.data && questions.data.length > 0 && (
+            <ul className="space-y-2 text-xs">
+              {questions.data.slice(0, 5).map((q) => (
+                <li
+                  key={q.id}
+                  className="rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 space-y-1"
+                >
+                  <p className="font-medium text-slate-200">
+                    Q ({q.buyer_name}): {q.question}
+                  </p>
+                  {q.answer ? (
+                    <p className="text-emerald-300">A (Merchant): {q.answer}</p>
+                  ) : (
+                    <p className="text-slate-500">Awaiting merchant reply...</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         {related.data && related.data.length > 0 && (
           <div className="mt-6 border-t border-slate-800 pt-4">
             <h4 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-400">

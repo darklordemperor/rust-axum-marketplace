@@ -53,7 +53,13 @@ export function SellerConsoleView({ token }: Props) {
   const [uploading, setUploading] = useState(false)
 
   const [couponCode, setCouponCode] = useState('')
+  const [couponType, setCouponType] = useState<'percent' | 'fixed'>('percent')
   const [couponPercent, setCouponPercent] = useState('15')
+  const [couponFixedThb, setCouponFixedThb] = useState('200')
+  const [couponAutoApply, setCouponAutoApply] = useState(false)
+  const [stdShipThb, setStdShipThb] = useState('50')
+  const [expShipThb, setExpShipThb] = useState('120')
+  const [freeShipThb, setFreeShipThb] = useState('1000')
   const [targetProductId, setTargetProductId] = useState('')
   const [varSku, setVarSku] = useState('')
   const [varLabel, setVarLabel] = useState('')
@@ -253,20 +259,41 @@ export function SellerConsoleView({ token }: Props) {
     onError: (e: Error) => setErrMsg(e.message),
   })
 
+  const saveShippingProfile = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/shops/${activeShopId}/shipping`, {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({
+          standard_fee_cents: Math.round(Number(stdShipThb) * 100),
+          express_fee_cents: Math.round(Number(expShipThb) * 100),
+          free_shipping_threshold_cents: Math.round(Number(freeShipThb) * 100),
+        }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Shipping Profile Saved', subtitle: 'Updated shop shipping rates' })
+    },
+    onError: (e: Error) => notifyToast({ title: 'Shipping Error', subtitle: e.message, tone: 'error' }),
+  })
+
   const createCoupon = useMutation({
     mutationFn: () =>
       apiRequest<CouponDto>('/api/v1/coupons', {
         method: 'POST',
         token,
         body: JSON.stringify({
-          shop_id: activeShopId,
+          shop_id: couponAutoApply ? null : activeShopId,
           code: couponCode,
+          discount_type: couponType,
           discount_percent: Number(couponPercent),
+          fixed_discount_cents: Math.round(Number(couponFixedThb) * 100),
+          auto_apply: couponAutoApply,
         }),
       }),
     onSuccess: () => {
       setCouponCode('')
       setErrMsg(null)
+      notifyToast({ title: 'Promotion Created' })
       void queryClient.invalidateQueries({ queryKey: ['coupons'] })
     },
     onError: (e: Error) => setErrMsg(e.message),
@@ -596,30 +623,98 @@ export function SellerConsoleView({ token }: Props) {
                 e.preventDefault()
                 createCoupon.mutate()
               }}
-              className="flex gap-2"
+              className="space-y-2"
             >
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value)}
+                  placeholder="CODE20"
+                  required
+                  className="min-w-28 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs uppercase"
+                />
+                <button
+                  type="button"
+                  onClick={() => setCouponType(couponType === 'percent' ? 'fixed' : 'percent')}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  {couponType === 'percent' ? '% Off' : 'THB Off'}
+                </button>
+                {couponType === 'percent' ? (
+                  <input
+                    type="number"
+                    min="1"
+                    max="90"
+                    value={couponPercent}
+                    onChange={(e) => setCouponPercent(e.target.value)}
+                    className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    min="1"
+                    value={couponFixedThb}
+                    onChange={(e) => setCouponFixedThb(e.target.value)}
+                    placeholder="THB"
+                    className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                  />
+                )}
+                <button
+                  type="submit"
+                  className="rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  Create
+                </button>
+              </div>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <input
+                  type="checkbox"
+                  checked={couponAutoApply}
+                  onChange={(e) => setCouponAutoApply(e.target.checked)}
+                />
+                Auto-apply promotion at checkout (Admin platform-wide)
+              </label>
+            </form>
+          </div>
+
+          <div className="border-t border-slate-800 pt-4 space-y-2">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Shop Shipping Profile (THB)
+            </h3>
+            <div className="grid grid-cols-3 gap-2 text-xs">
               <input
-                value={couponCode}
-                onChange={(e) => setCouponCode(e.target.value)}
-                placeholder="CODE20"
-                required
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs uppercase"
+                type="number"
+                min="0"
+                value={stdShipThb}
+                onChange={(e) => setStdShipThb(e.target.value)}
+                placeholder="Standard THB"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5"
               />
               <input
                 type="number"
-                min="1"
-                max="90"
-                value={couponPercent}
-                onChange={(e) => setCouponPercent(e.target.value)}
-                className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                min="0"
+                value={expShipThb}
+                onChange={(e) => setExpShipThb(e.target.value)}
+                placeholder="Express THB"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5"
               />
-              <button
-                type="submit"
-                className="rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
-              >
-                Create
-              </button>
-            </form>
+              <input
+                type="number"
+                min="0"
+                value={freeShipThb}
+                onChange={(e) => setFreeShipThb(e.target.value)}
+                placeholder="Free ≥ THB"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={!activeShopId || saveShippingProfile.isPending}
+              onClick={() => saveShippingProfile.mutate()}
+              className="rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
+            >
+              Save Shipping Rates
+            </button>
           </div>
 
           <div className="border-t border-slate-800 pt-4 space-y-3">

@@ -1,5 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Heart, Search, ShoppingCart, Sparkles, Store } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Heart,
+  Scale,
+  Search,
+  ShoppingCart,
+  Sparkles,
+  Store,
+  X,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import {
@@ -18,6 +28,7 @@ import { ShopStorefrontModal } from './ShopStorefrontModal'
 import { ProductGridSkeleton } from './Skeleton'
 
 const RECENT_SEARCHES_KEY = 'marketplace_recent_searches_v1'
+const RECENTLY_VIEWED_KEY = 'marketplace_recently_viewed_v1'
 const PAGE_SIZE = 24
 
 interface Props {
@@ -52,9 +63,66 @@ export function CatalogView({
   const [shopId, setShopId] = useState('')
   const [minPrice, setMinPrice] = useState('')
   const [maxPrice, setMaxPrice] = useState('')
+  const [inStockOnly, setInStockOnly] = useState(false)
   const [sort, setSort] = useState<'newest' | 'price_asc' | 'price_desc'>('newest')
   const [selectedProduct, setSelectedProduct] = useState<ProductSummary | null>(null)
   const [storefrontSlug, setStorefrontSlug] = useState<string | null>(null)
+  const [compareItems, setCompareItems] = useState<ProductSummary[]>([])
+  const [recentlyViewed, setRecentlyViewed] = useState<ProductSummary[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENTLY_VIEWED_KEY)
+      return raw ? (JSON.parse(raw) as ProductSummary[]) : []
+    } catch {
+      return []
+    }
+  })
+
+  const openProduct = (p: ProductSummary) => {
+    setSelectedProduct(p)
+    setRecentlyViewed((prev) => {
+      const next = [p, ...prev.filter((x) => x.id !== p.id)].slice(0, 6)
+      localStorage.setItem(RECENTLY_VIEWED_KEY, JSON.stringify(next))
+      return next
+    })
+  }
+
+  const toggleCompare = (p: ProductSummary) => {
+    setCompareItems((prev) => {
+      if (prev.some((x) => x.id === p.id)) {
+        return prev.filter((x) => x.id !== p.id)
+      }
+      if (prev.length >= 3) {
+        notifyToast({
+          title: 'Compare Limit Reached',
+          subtitle: 'You can compare up to 3 products at once.',
+          tone: 'info',
+        })
+        return prev
+      }
+      return [...prev, p]
+    })
+  }
+
+  const activeFilterCount =
+    (debouncedSearch ? 1 : 0) +
+    (categoryId ? 1 : 0) +
+    (shopId ? 1 : 0) +
+    (minPrice.trim() ? 1 : 0) +
+    (maxPrice.trim() ? 1 : 0) +
+    (inStockOnly ? 1 : 0) +
+    (sort !== 'newest' ? 1 : 0)
+
+  const clearAllFilters = () => {
+    setSearch('')
+    setDebouncedSearch('')
+    setCategoryId('')
+    setShopId('')
+    setMinPrice('')
+    setMaxPrice('')
+    setInStockOnly(false)
+    setSort('newest')
+    setPage(1)
+  }
 
   useEffect(() => {
     const id = window.setTimeout(() => {
@@ -99,6 +167,7 @@ export function CatalogView({
       shopId,
       minPrice,
       maxPrice,
+      inStockOnly,
       sort,
       page,
     ],
@@ -111,6 +180,7 @@ export function CatalogView({
       if (shopId) params.set('shop_id', shopId)
       if (minPrice.trim()) params.set('min_price', String(Math.round(Number(minPrice) * 100)))
       if (maxPrice.trim()) params.set('max_price', String(Math.round(Number(maxPrice) * 100)))
+      if (inStockOnly) params.set('in_stock', 'true')
       if (sort !== 'newest') params.set('sort', sort)
       return apiRequest<ProductListResponse>(`/api/v1/products?${params.toString()}`)
     },
@@ -271,6 +341,29 @@ export function CatalogView({
           ]}
         />
 
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200">
+          <input
+            type="checkbox"
+            checked={inStockOnly}
+            onChange={(e) => {
+              setInStockOnly(e.target.checked)
+              setPage(1)
+            }}
+          />
+          In Stock Only
+        </label>
+
+        {activeFilterCount > 0 && (
+          <button
+            type="button"
+            onClick={clearAllFilters}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+            Clear ({activeFilterCount})
+          </button>
+        )}
+
         {products.data?.cached && (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300">
             <Sparkles className="h-3 w-3" />
@@ -278,6 +371,50 @@ export function CatalogView({
           </span>
         )}
       </div>
+
+      {recentlyViewed.length > 0 && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Recently Viewed
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setRecentlyViewed([])
+                localStorage.removeItem(RECENTLY_VIEWED_KEY)
+              }}
+              className="text-[11px] text-slate-500 hover:text-slate-300"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {recentlyViewed.map((rv) => (
+              <button
+                key={rv.id}
+                type="button"
+                onClick={() => openProduct(rv)}
+                className="flex w-48 shrink-0 items-center gap-2.5 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-emerald-500/50"
+              >
+                {rv.image_url && (
+                  <img
+                    src={rv.image_url}
+                    alt={rv.title}
+                    className="h-10 w-10 shrink-0 rounded object-cover"
+                  />
+                )}
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-slate-100">{rv.title}</p>
+                  <p className="font-mono text-[11px] text-emerald-400">
+                    {formatDisplayPrice(rv.price_cents, currency, rates)}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {products.isLoading && <ProductGridSkeleton count={6} />}
 
@@ -293,7 +430,7 @@ export function CatalogView({
               <div>
                 <button
                   type="button"
-                  onClick={() => setSelectedProduct(product)}
+                  onClick={() => openProduct(product)}
                   className="mb-3 block w-full overflow-hidden rounded-lg bg-slate-950 text-left"
                 >
                   {product.image_url ? (
@@ -312,27 +449,41 @@ export function CatalogView({
                 <div className="flex items-start justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedProduct(product)}
+                    onClick={() => openProduct(product)}
                     className="text-left text-sm font-semibold text-slate-100 hover:text-emerald-400"
                   >
                     {product.title}
                   </button>
-                  {token && (
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      aria-label="Toggle wishlist"
-                      onClick={() =>
-                        toggleWishlist.mutate({ id: product.id, saved: isSaved })
-                      }
-                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-800"
+                      aria-label="Compare product"
+                      onClick={() => toggleCompare(product)}
+                      className={`rounded-lg p-1 hover:bg-slate-800 ${
+                        compareItems.some((c) => c.id === product.id)
+                          ? 'text-emerald-400'
+                          : 'text-slate-400'
+                      }`}
                     >
-                      <Heart
-                        className={`h-4 w-4 ${
-                          isSaved ? 'fill-rose-500 text-rose-500' : ''
-                        }`}
-                      />
+                      <Scale className="h-4 w-4" />
                     </button>
-                  )}
+                    {token && (
+                      <button
+                        type="button"
+                        aria-label="Toggle wishlist"
+                        onClick={() =>
+                          toggleWishlist.mutate({ id: product.id, saved: isSaved })
+                        }
+                        className="rounded-lg p-1 text-slate-400 hover:bg-slate-800"
+                      >
+                        <Heart
+                          className={`h-4 w-4 ${
+                            isSaved ? 'fill-rose-500 text-rose-500' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {shopForProduct && (
@@ -405,6 +556,60 @@ export function CatalogView({
             </button>
           </div>
         </div>
+      )}
+
+      {compareItems.length > 0 && (
+        <section className="sticky bottom-4 z-30 rounded-2xl border border-emerald-500/40 bg-slate-900/95 p-4 shadow-2xl shadow-black/70 backdrop-blur">
+          <div className="mb-3 flex items-center justify-between">
+            <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
+              <Scale className="h-4 w-4" />
+              Compare Products ({compareItems.length}/3)
+            </h4>
+            <button
+              type="button"
+              onClick={() => setCompareItems([])}
+              className="text-xs text-slate-400 hover:text-slate-100"
+            >
+              Clear Compare
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {compareItems.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-semibold text-slate-100">{item.title}</p>
+                    <button
+                      type="button"
+                      onClick={() => toggleCompare(item)}
+                      className="text-slate-500 hover:text-slate-200"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <p className="mt-1 font-mono font-bold text-emerald-400">
+                    {formatDisplayPrice(item.price_cents, currency, rates)}
+                  </p>
+                  <p className="text-[11px] text-slate-400">Stock: {item.stock}</p>
+                  <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">
+                    {item.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={item.stock === 0}
+                  onClick={() => onAddToCart(item)}
+                  className="mt-2 w-full rounded-lg bg-emerald-500 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  + Add to Cart
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {selectedProduct && (

@@ -162,6 +162,25 @@ export function OrdersAddressesView({ token }: Props) {
     window.open(url, '_blank', 'noopener,noreferrer')
   }
 
+  const cancelOrder = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<OrderDto>(`/api/v1/orders/${orderId}/cancel`, {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: () => {
+      notifyToast({
+        title: 'Order Cancelled',
+        subtitle: 'Stock has been restored automatically',
+        tone: 'info',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['my-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['products'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Cancel Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const sendMessage = useMutation({
     mutationFn: ({ orderId, body }: { orderId: string; body: string }) =>
       apiRequest<OrderMessageDto>(`/api/v1/orders/${orderId}/messages`, {
@@ -298,6 +317,16 @@ export function OrdersAddressesView({ token }: Props) {
                     >
                       Invoice
                     </button>
+                    {(order.status === 'pending_payment' || order.status === 'paid') && (
+                      <button
+                        type="button"
+                        disabled={cancelOrder.isPending}
+                        onClick={() => cancelOrder.mutate(order.id)}
+                        className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-1 text-xs text-amber-300 hover:bg-amber-500/25"
+                      >
+                        Cancel
+                      </button>
+                    )}
                     {(order.status === 'paid' ||
                       order.status === 'shipped' ||
                       order.status === 'delivered') && (
@@ -312,6 +341,28 @@ export function OrdersAddressesView({ token }: Props) {
                     )}
                   </div>
                 </div>
+
+                {!['cancelled', 'refunded'].includes(order.status) && (
+                  <div className="mt-2.5 flex items-center gap-1.5 text-[10px]">
+                    {['paid', 'processing', 'shipped', 'delivered'].map((step, idx) => {
+                      const stages = ['paid', 'processing', 'shipped', 'delivered']
+                      const curIdx = stages.indexOf(order.status)
+                      const reached = curIdx >= idx
+                      return (
+                        <span
+                          key={step}
+                          className={`rounded-full px-2 py-0.5 uppercase ${
+                            reached
+                              ? 'bg-emerald-500/20 font-semibold text-emerald-300'
+                              : 'bg-slate-800/70 text-slate-500'
+                          }`}
+                        >
+                          {step}
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
 
                 {chatOrderId === order.id && (
                   <div className="mt-3 space-y-2 border-t border-slate-800 pt-3">

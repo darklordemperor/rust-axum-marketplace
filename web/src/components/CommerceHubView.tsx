@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Flame, ShieldCheck, Wallet, Coins } from 'lucide-react'
+import { Download, Flame, ShieldCheck, Users, Wallet, Coins } from 'lucide-react'
+import { useState } from 'react'
 
 import { apiRequest } from '../lib/api'
 import { notifyToast } from '../lib/toast'
+import { Select } from './Select'
 import { CardListSkeleton, WalletSkeleton } from './Skeleton'
 
 interface FlashSaleDto {
@@ -64,6 +66,41 @@ interface Props {
 
 export function CommerceHubView({ token, role }: Props) {
   const queryClient = useQueryClient()
+  const [userSearch, setUserSearch] = useState('')
+  const [userRoleFilter, setUserRoleFilter] = useState('')
+  const [userPage, setUserPage] = useState(1)
+
+  const adminUsers = useQuery({
+    queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
+    queryFn: () => {
+      const p = new URLSearchParams()
+      p.set('page', String(userPage))
+      p.set('page_size', '10')
+      if (userSearch.trim()) p.set('q', userSearch.trim())
+      if (userRoleFilter) p.set('role', userRoleFilter)
+      return apiRequest<{
+        items: { id: string; email: string; display_name: string; role: string }[]
+        total: number
+        page: number
+        page_size: number
+      }>(`/api/v1/admin/users?${p.toString()}`, { token })
+    },
+    enabled: Boolean(token && role === 'admin'),
+  })
+
+  const updateUserRole = useMutation({
+    mutationFn: ({ id, nextRole }: { id: string; nextRole: string }) =>
+      apiRequest(`/api/v1/admin/users/${id}/role`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ role: nextRole }),
+      }),
+    onSuccess: (_d, vars) => {
+      notifyToast({ title: 'User Role Updated', subtitle: `Role set to ${vars.nextRole}` })
+      void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] })
+    },
+  })
 
   const flashSales = useQuery({
     queryKey: ['flash-sales'],
@@ -375,6 +412,102 @@ export function CommerceHubView({ token, role }: Props) {
               </li>
             ))}
           </ul>
+        </section>
+      )}
+
+      {role === 'admin' && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <Users className="h-4 w-4 text-sky-400" />
+              Admin User Directory ({adminUsers.data?.total ?? 0} Users)
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={userSearch}
+                onChange={(e) => {
+                  setUserSearch(e.target.value)
+                  setUserPage(1)
+                }}
+                placeholder="Search email or name..."
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+              />
+              <Select
+                ariaLabel="Filter user role"
+                size="sm"
+                value={userRoleFilter}
+                onChange={(v) => {
+                  setUserRoleFilter(v)
+                  setUserPage(1)
+                }}
+                options={[
+                  { value: '', label: 'All Roles' },
+                  { value: 'admin', label: 'Admin' },
+                  { value: 'seller', label: 'Seller' },
+                  { value: 'buyer', label: 'Buyer' },
+                ]}
+              />
+            </div>
+          </div>
+          {adminUsers.isLoading ? (
+            <CardListSkeleton rows={4} />
+          ) : (
+            <ul className="space-y-1.5 text-xs">
+              {adminUsers.data?.items.map((u) => (
+                <li
+                  key={u.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                >
+                  <div>
+                    <span className="font-semibold text-slate-100">{u.display_name}</span>{' '}
+                    <span className="font-mono text-slate-400">({u.email})</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-slate-800 px-2 py-0.5 uppercase text-emerald-300">
+                      {u.role}
+                    </span>
+                    <Select
+                      ariaLabel={`Change role for ${u.email}`}
+                      size="sm"
+                      menuAlign="right"
+                      value={u.role}
+                      onChange={(nextRole) => updateUserRole.mutate({ id: u.id, nextRole })}
+                      options={[
+                        { value: 'buyer', label: 'buyer' },
+                        { value: 'seller', label: 'seller' },
+                        { value: 'admin', label: 'admin' },
+                      ]}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {adminUsers.data && adminUsers.data.total > 10 && (
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>
+                Page {userPage} / {Math.ceil(adminUsers.data.total / 10)}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={userPage <= 1}
+                  onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                  className="rounded border border-slate-700 px-2.5 py-1 disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={userPage * 10 >= adminUsers.data.total}
+                  onClick={() => setUserPage((p) => p + 1)}
+                  className="rounded border border-slate-700 px-2.5 py-1 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
