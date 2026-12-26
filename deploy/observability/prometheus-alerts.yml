@@ -1,0 +1,58 @@
+groups:
+  - name: rust-axum-marketplace-slo
+    interval: 30s
+    rules:
+      - alert: MarketplaceHigh5xxRate
+        expr: |
+          sum(rate(marketplace_http_responses_total{status_class="5xx"}[5m]))
+          /
+          clamp_min(sum(rate(marketplace_http_requests_total[5m])), 1) > 0.02
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High HTTP 5xx error rate (> 2%) on marketplace-api"
+          description: "5xx ratio has exceeded 2% for 3 minutes. Check API logs and DB connectivity."
+
+      - alert: MarketplaceHighP99Latency
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(marketplace_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P99 HTTP latency above 500ms on marketplace-api"
+          description: "Inspect slow queries (marketplace_slow_requests_total) and PostgreSQL pool saturation."
+
+      - alert: MarketplaceOutboxDeadLetterDetected
+        expr: increase(marketplace_outbox_dead_letter_total[10m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Outbox events entered dead_letter state"
+          description: "One or more transactional outbox events exhausted retries. Inspect /api/v1/system/outbox and Kafka health."
+
+      - alert: MarketplaceDbPoolSaturation
+        expr: |
+          marketplace_db_pool_connections{state="active"}
+          /
+          clamp_min(marketplace_db_pool_connections{state="size"}, 1) > 0.85
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connection pool > 85% active"
+          description: "Consider scaling API replicas, tuning DB_MAX_CONNECTIONS, or auditing long-running queries."
+
+      - alert: MarketplaceLoadSheddingActive
+        expr: increase(marketplace_load_shed_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API load shedding (503) is actively rejecting requests"
+          description: "In-flight requests hit MAX_INFLIGHT_REQUESTS. Verify HPA scale-out."

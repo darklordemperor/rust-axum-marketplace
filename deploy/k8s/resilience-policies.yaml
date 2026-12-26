@@ -1,0 +1,47 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: marketplace-api-pdb
+  namespace: marketplace
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: marketplace-api
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: marketplace-api-netpol
+  namespace: marketplace
+spec:
+  podSelector:
+    matchLabels:
+      app: marketplace-api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8090
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
+        - protocol: TCP
+          port: 9092
+        - protocol: TCP
+          port: 8333
+        - protocol: TCP
+          port: 587
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
