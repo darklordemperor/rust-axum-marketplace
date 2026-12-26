@@ -27,12 +27,33 @@ export function ProductDetailModal({
   const [comment, setComment] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null)
+  const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null)
 
   const variants = useQuery({
     queryKey: ['variants', product.id],
     queryFn: () =>
       apiRequest<ProductVariantDto[]>(`/api/v1/products/${product.id}/variants`),
   })
+
+  const gallery = useQuery({
+    queryKey: ['product-images', product.id],
+    queryFn: () =>
+      apiRequest<{ id: string; url: string; alt_text: string; is_primary: boolean }[]>(
+        `/api/v1/products/${product.id}/images`,
+      ),
+  })
+
+  const related = useQuery({
+    queryKey: ['related-products', product.id],
+    queryFn: () =>
+      apiRequest<ProductSummary[]>(`/api/v1/products/${product.id}/related`),
+  })
+
+  const allImages = [
+    ...(product.image_url ? [{ id: 'cover', url: product.image_url, alt_text: product.title }] : []),
+    ...(gallery.data ?? []).filter((g) => g.url !== product.image_url),
+  ]
+  const currentHeroImage = activeImageUrl ?? allImages[0]?.url ?? null
 
   const selectedVariant =
     variants.data?.find((v) => v.id === selectedVariantId) ??
@@ -84,12 +105,32 @@ export function ProductDetailModal({
           </button>
         </div>
 
-        {product.image_url && (
-          <img
-            src={product.image_url}
-            alt={product.title}
-            className="mb-4 h-52 w-full rounded-xl object-cover"
-          />
+        {currentHeroImage && (
+          <div className="mb-4 space-y-2">
+            <img
+              src={currentHeroImage}
+              alt={product.title}
+              className="h-52 w-full rounded-xl object-cover"
+            />
+            {allImages.length > 1 && (
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {allImages.map((img) => (
+                  <button
+                    key={img.id}
+                    type="button"
+                    onClick={() => setActiveImageUrl(img.url)}
+                    className={`h-12 w-16 shrink-0 overflow-hidden rounded-lg border ${
+                      currentHeroImage === img.url
+                        ? 'border-emerald-400'
+                        : 'border-slate-700 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <img src={img.url} alt={img.alt_text} className="h-full w-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         <p className="mb-4 text-sm text-slate-300">
@@ -217,6 +258,36 @@ export function ProductDetailModal({
             ))}
           </ul>
         </div>
+        {related.data && related.data.length > 0 && (
+          <div className="mt-6 border-t border-slate-800 pt-4">
+            <h4 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-400">
+              Frequently Bought Together / Related
+            </h4>
+            <div className="grid grid-cols-2 gap-2.5">
+              {related.data.slice(0, 4).map((rel) => (
+                <div
+                  key={rel.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-slate-200">{rel.title}</p>
+                    <p className="font-mono text-[11px] text-emerald-400">
+                      {(rel.price_cents / 100).toLocaleString()} {rel.currency}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={rel.stock === 0}
+                    onClick={() => onAddToCart(rel)}
+                    className="shrink-0 rounded bg-emerald-500/20 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50"
+                  >
+                    + Cart
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

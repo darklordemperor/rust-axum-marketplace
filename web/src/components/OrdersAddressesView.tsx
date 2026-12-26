@@ -64,7 +64,6 @@ export function OrdersAddressesView({ token }: Props) {
 
   useEffect(() => {
     if (!chatOrderId || !token) return
-    setLiveMessages([])
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
     const ws = new WebSocket(
       `${proto}://${window.location.host}/ws/orders/${chatOrderId}/chat?token=${encodeURIComponent(token)}`,
@@ -81,6 +80,18 @@ export function OrdersAddressesView({ token }: Props) {
     }
     return () => ws.close()
   }, [chatOrderId, token])
+
+  const handleDownloadInvoice = async (orderId: string) => {
+    if (!token) return
+    const res = await fetch(`/api/v1/orders/${orderId}/invoice?format=html`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!res.ok) return
+    const html = await res.text()
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }
 
   const sendMessage = useMutation({
     mutationFn: ({ orderId, body }: { orderId: string; body: string }) =>
@@ -199,13 +210,21 @@ export function OrdersAddressesView({ token }: Props) {
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setLiveMessages([])
                         setChatOrderId(chatOrderId === order.id ? null : order.id)
-                      }
+                      }}
                       className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-1 text-xs text-sky-300 hover:bg-sky-500/25"
                     >
                       <MessageSquare className="h-3 w-3" />
                       Chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadInvoice(order.id)}
+                      className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-1 text-xs text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      Invoice
                     </button>
                     {(order.status === 'paid' ||
                       order.status === 'shipped' ||

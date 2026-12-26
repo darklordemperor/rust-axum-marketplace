@@ -11,12 +11,13 @@ import {
 } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 
-import { type CartItem, CartView, cartLineKey } from './components/CartView'
+import { CartView } from './components/CartView'
 import { CatalogView } from './components/CatalogView'
 import { CommerceHubView } from './components/CommerceHubView'
 import { InfraNotificationsView } from './components/InfraNotificationsView'
 import { OrdersAddressesView } from './components/OrdersAddressesView'
 import { SellerConsoleView } from './components/SellerConsoleView'
+import { type CartItem, cartLineKey } from './lib/cart'
 import {
   ACCESS_TOKEN_KEY,
   REFRESH_TOKEN_KEY,
@@ -176,32 +177,53 @@ export default function App() {
     },
   })
 
+  const syncServerCart = (nextItems: CartItem[], merge = false) => {
+    if (!token) return
+    void apiRequest('/api/v1/cart/items', {
+      method: 'PUT',
+      token,
+      body: JSON.stringify({
+        items: nextItems.map((e) => ({
+          product_id: e.product.id,
+          variant_id: e.variant?.id,
+          quantity: e.quantity,
+        })),
+        merge,
+      }),
+    }).catch(() => {
+      // keep local cart optimistic if offline
+    })
+  }
+
   const handleAddToCart = (product: ProductSummary, variant?: ProductVariantDto) => {
     const key = cartLineKey(product.id, variant?.id)
     const maxStock = variant?.stock ?? product.stock
     setCart((prev) => {
       const existing = prev.find((e) => cartLineKey(e.product.id, e.variant?.id) === key)
-      if (existing) {
-        return prev.map((e) =>
-          cartLineKey(e.product.id, e.variant?.id) === key
-            ? { ...e, quantity: Math.min(e.quantity + 1, maxStock) }
-            : e,
-        )
-      }
-      return [...prev, { product, variant, quantity: 1 }]
+      const next = existing
+        ? prev.map((e) =>
+            cartLineKey(e.product.id, e.variant?.id) === key
+              ? { ...e, quantity: Math.min(e.quantity + 1, maxStock) }
+              : e,
+          )
+        : [...prev, { product, variant, quantity: 1 }]
+      syncServerCart(next)
+      return next
     })
   }
 
   const handleUpdateQty = (lineKey: string, delta: number) => {
-    setCart((prev) =>
-      prev
+    setCart((prev) => {
+      const next = prev
         .map((e) => {
           if (cartLineKey(e.product.id, e.variant?.id) !== lineKey) return e
           const maxStock = e.variant?.stock ?? e.product.stock
           return { ...e, quantity: Math.min(e.quantity + delta, maxStock) }
         })
-        .filter((e) => e.quantity > 0),
-    )
+        .filter((e) => e.quantity > 0)
+      syncServerCart(next)
+      return next
+    })
   }
 
   const handleLogout = async () => {

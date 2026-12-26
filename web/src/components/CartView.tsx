@@ -4,20 +4,9 @@ import { useState } from 'react'
 
 import {
   type CheckoutResponse,
-  type ProductSummary,
-  type ProductVariantDto,
   apiRequest,
 } from '../lib/api'
-
-export interface CartItem {
-  product: ProductSummary
-  variant?: ProductVariantDto
-  quantity: number
-}
-
-export function cartLineKey(productId: string, variantId?: string): string {
-  return variantId ? `${productId}:${variantId}` : productId
-}
+import { type CartItem, cartLineKey } from '../lib/cart'
 
 interface Props {
   token: string | null
