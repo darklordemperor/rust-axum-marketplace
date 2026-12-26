@@ -17,11 +17,7 @@ impl ObjectStorage {
     }
 
     pub async fn ping(&self) -> bool {
-        self.client
-            .get(&self.endpoint)
-            .send()
-            .await
-            .is_ok()
+        self.client.get(&self.endpoint).send().await.is_ok()
     }
 
     pub async fn ensure_bucket(&self) {

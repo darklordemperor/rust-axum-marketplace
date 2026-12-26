@@ -136,7 +136,9 @@ pub async fn post_order_message(
 
     let body = payload.body.trim().to_string();
     if body.is_empty() {
-        return Err(AppError::BadRequest("message body cannot be empty".to_string()));
+        return Err(AppError::BadRequest(
+            "message body cannot be empty".to_string(),
+        ));
     }
 
     ensure_order_participant(pool, order_id, auth.user_id, &auth.role).await?;

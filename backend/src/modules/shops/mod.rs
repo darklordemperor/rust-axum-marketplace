@@ -1,9 +1,4 @@
-use axum::{
-    Json, Router,
-    extract::State,
-    http::StatusCode,
-    routing::get,
-};
+use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -171,13 +166,12 @@ pub async fn seller_analytics(
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
-    let total_shops: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM shops WHERE owner_id = $1 OR $2 = 'admin'",
-    )
-    .bind(auth.user_id)
-    .bind(&auth.role)
-    .fetch_one(pool)
-    .await?;
+    let total_shops: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM shops WHERE owner_id = $1 OR $2 = 'admin'")
+            .bind(auth.user_id)
+            .bind(&auth.role)
+            .fetch_one(pool)
+            .await?;
 
     let active_products: i64 = sqlx::query_scalar(
         r#"

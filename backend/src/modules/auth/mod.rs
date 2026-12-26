@@ -1,4 +1,4 @@
-﻿use axum::{
+use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
@@ -25,12 +25,18 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/refresh", post(refresh_session))
         .route("/api/v1/auth/logout", post(logout))
-        .route("/api/v1/auth/request-verify", post(request_email_verification))
+        .route(
+            "/api/v1/auth/request-verify",
+            post(request_email_verification),
+        )
         .route("/api/v1/auth/verify-email", post(verify_email))
         .route("/api/v1/auth/forgot-password", post(forgot_password))
         .route("/api/v1/auth/reset-password", post(reset_password))
         .route("/api/v1/auth/me", get(me))
-        .route("/api/v1/addresses", get(list_addresses).post(create_address))
+        .route(
+            "/api/v1/addresses",
+            get(list_addresses).post(create_address),
+        )
         .route("/api/v1/addresses/{id}", delete(delete_address))
 }
 
@@ -493,8 +499,8 @@ pub async fn verify_email(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let (tid, uid) =
-        row.ok_or_else(|| AppError::BadRequest("invalid or expired verification token".to_string()))?;
+    let (tid, uid) = row
+        .ok_or_else(|| AppError::BadRequest("invalid or expired verification token".to_string()))?;
     sqlx::query("UPDATE auth_action_tokens SET used_at = NOW() WHERE id = $1")
         .bind(tid)
         .execute(&mut *tx)
@@ -603,10 +609,12 @@ pub async fn reset_password(
         .bind(uid)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
-        .bind(uid)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(uid)
+    .execute(&mut *tx)
+    .await?;
 
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -618,10 +626,7 @@ pub async fn reset_password(
     tag = "Auth",
     responses((status = 200, description = "Authenticated user profile", body = UserDto))
 )]
-pub async fn me(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> Result<Json<UserDto>, AppError> {
+pub async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<UserDto>, AppError> {
     let pool = state
         .db
         .as_ref()

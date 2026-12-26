@@ -120,7 +120,9 @@ pub async fn upsert_product_review(
         .fetch_optional(pool)
         .await?;
     if exists.is_none() {
-        return Err(AppError::NotFound(format!("product {product_id} not found")));
+        return Err(AppError::NotFound(format!(
+            "product {product_id} not found"
+        )));
     }
 
     let review_id: Uuid = sqlx::query_scalar(

@@ -81,6 +81,12 @@ impl IntoResponse for AppError {
             }
         };
 
-        (status, Json(ErrorEnvelope { error: ErrorDetail { code, message } })).into_response()
+        (
+            status,
+            Json(ErrorEnvelope {
+                error: ErrorDetail { code, message },
+            }),
+        )
+            .into_response()
     }
 }

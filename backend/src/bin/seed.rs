@@ -228,7 +228,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
         for (sku, label, price, stock) in [
-            ("KEY-Q1-BLK", "Carbon Black / Banana Switch", 649_000_i64, 10_i32),
+            (
+                "KEY-Q1-BLK",
+                "Carbon Black / Banana Switch",
+                649_000_i64,
+                10_i32,
+            ),
             ("KEY-Q1-SLV", "Silver Grey / Red Switch", 669_000_i64, 5_i32),
         ] {
             sqlx::query(

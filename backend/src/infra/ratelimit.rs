@@ -17,15 +17,14 @@ pub async fn rate_limit_middleware(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    let (bucket, limit, window_secs) = if path.starts_with("/api/v1/auth/login")
-        || path.starts_with("/api/v1/auth/register")
-    {
-        ("auth", 30_i64, 60_i64)
-    } else if path.starts_with("/api/v1/checkouts") {
-        ("checkout", 40_i64, 60_i64)
-    } else {
-        return next.run(req).await;
-    };
+    let (bucket, limit, window_secs) =
+        if path.starts_with("/api/v1/auth/login") || path.starts_with("/api/v1/auth/register") {
+            ("auth", 30_i64, 60_i64)
+        } else if path.starts_with("/api/v1/checkouts") {
+            ("checkout", 40_i64, 60_i64)
+        } else {
+            return next.run(req).await;
+        };
 
     let Some(redis) = &state.redis else {
         return next.run(req).await;
