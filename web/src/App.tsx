@@ -16,6 +16,7 @@ import { CatalogView } from './components/CatalogView'
 import { CommerceHubView } from './components/CommerceHubView'
 import { InfraNotificationsView } from './components/InfraNotificationsView'
 import { OrdersAddressesView } from './components/OrdersAddressesView'
+import { Select } from './components/Select'
 import { SellerConsoleView } from './components/SellerConsoleView'
 import { type CartItem, cartLineKey } from './lib/cart'
 import { type DisplayCurrency, LABELS, type Locale } from './lib/i18n'
@@ -275,17 +276,18 @@ export default function App() {
             >
               {locale.toUpperCase()}
             </button>
-            <select
-              aria-label="Currency"
+            <Select
+              ariaLabel="Currency"
+              size="sm"
               value={currency}
-              onChange={(e) => setCurrency(e.target.value as DisplayCurrency)}
-              className="rounded-lg border border-slate-700 bg-slate-950 pl-2.5 pr-7 py-1 text-xs font-semibold text-slate-200"
-            >
-              <option value="THB">THB</option>
-              <option value="USD">USD</option>
-              <option value="JPY">JPY</option>
-              <option value="EUR">EUR</option>
-            </select>
+              onChange={(v) => setCurrency(v as DisplayCurrency)}
+              options={[
+                { value: 'THB', label: 'THB' },
+                { value: 'USD', label: 'USD' },
+                { value: 'JPY', label: 'JPY' },
+                { value: 'EUR', label: 'EUR' },
+              ]}
+            />
             <button
               type="button"
               onClick={() => setActiveTab('infra')}

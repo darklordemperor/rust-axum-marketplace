@@ -83,6 +83,6 @@ describe('CartView', () => {
     // 2 * 1,200 + 1 * 500 = 2,900 THB
     expect(screen.getByText('2,900 THB')).toBeInTheDocument()
     expect(screen.getByText(/Apply Wallet Credits/i)).toBeInTheDocument()
-    expect(screen.getByText(/Async Payment Intent/i)).toBeInTheDocument()
+    expect(screen.getByText(/Instant Capture \(Demo\)/i)).toBeInTheDocument()
   })
 })

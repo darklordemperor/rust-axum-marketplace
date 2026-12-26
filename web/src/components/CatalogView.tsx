@@ -11,6 +11,7 @@ import {
   apiRequest,
 } from '../lib/api'
 import { ProductDetailModal } from './ProductDetailModal'
+import { Select } from './Select'
 
 interface Props {
   token: string | null
@@ -77,31 +78,25 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
           />
         </div>
 
-        <select
+        <Select
+          ariaLabel="Category filter"
           value={categoryId}
-          onChange={(e) => setCategoryId(e.target.value)}
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-        >
-          <option value="">All Categories</option>
-          {categories.data?.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          onChange={setCategoryId}
+          options={[
+            { value: '', label: 'All Categories' },
+            ...(categories.data ?? []).map((c) => ({ value: c.id, label: c.name })),
+          ]}
+        />
 
-        <select
+        <Select
+          ariaLabel="Shop filter"
           value={shopId}
-          onChange={(e) => setShopId(e.target.value)}
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-        >
-          <option value="">All Shops</option>
-          {shops.data?.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
+          onChange={setShopId}
+          options={[
+            { value: '', label: 'All Shops' },
+            ...(shops.data ?? []).map((s) => ({ value: s.id, label: s.name })),
+          ]}
+        />
 
         <input
           type="number"
@@ -120,17 +115,16 @@ export function CatalogView({ token, wishlistIds, onAddToCart }: Props) {
           className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm"
         />
 
-        <select
+        <Select
+          ariaLabel="Sort products"
           value={sort}
-          onChange={(e) =>
-            setSort(e.target.value as 'newest' | 'price_asc' | 'price_desc')
-          }
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-        >
-          <option value="newest">Sort: Newest</option>
-          <option value="price_asc">Price: Low → High</option>
-          <option value="price_desc">Price: High → Low</option>
-        </select>
+          onChange={(v) => setSort(v as 'newest' | 'price_asc' | 'price_desc')}
+          options={[
+            { value: 'newest', label: 'Sort: Newest' },
+            { value: 'price_asc', label: 'Price: Low → High' },
+            { value: 'price_desc', label: 'Price: High → Low' },
+          ]}
+        />
 
         {products.data?.cached && (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300">

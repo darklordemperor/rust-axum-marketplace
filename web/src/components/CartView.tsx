@@ -7,6 +7,7 @@ import {
   apiRequest,
 } from '../lib/api'
 import { type CartItem, cartLineKey } from '../lib/cart'
+import { Select } from './Select'
 
 interface Props {
   token: string | null
@@ -173,14 +174,17 @@ export function CartView({ token, items, onUpdateQty, onClear }: Props) {
 
         <div className="space-y-1.5">
           <label className="text-xs text-slate-400">Payment Mode</label>
-          <select
+          <Select
+            ariaLabel="Payment Mode"
+            size="sm"
+            className="w-full"
             value={paymentMode}
-            onChange={(e) => setPaymentMode(e.target.value as 'instant' | 'intent')}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
-          >
-            <option value="instant">Instant Capture (Demo)</option>
-            <option value="intent">Async Payment Intent + Signed Webhook</option>
-          </select>
+            onChange={(v) => setPaymentMode(v as 'instant' | 'intent')}
+            options={[
+              { value: 'instant', label: 'Instant Capture (Demo)' },
+              { value: 'intent', label: 'Async Payment Intent + Signed Webhook' },
+            ]}
+          />
         </div>
 
         <label className="flex items-center gap-2 text-xs text-slate-300">
