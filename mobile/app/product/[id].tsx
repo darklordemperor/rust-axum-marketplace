@@ -28,6 +28,7 @@ export default function ProductDetailScreen() {
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
 
   const product = useQuery({
     queryKey: ['product', id],
@@ -74,6 +75,12 @@ export default function ProductDetailScreen() {
   }
 
   const p = product.data;
+  const selectedVariant =
+    variants.data?.find((v) => v.id === selectedVariantId) ??
+    variants.data?.[0] ??
+    undefined;
+  const activePrice = selectedVariant?.price_cents ?? p.price_cents;
+  const activeStock = selectedVariant?.stock ?? p.stock;
 
   return (
     <>
@@ -82,33 +89,54 @@ export default function ProductDetailScreen() {
         <View style={styles.card}>
           <Text style={styles.title}>{p.title}</Text>
           <Text style={styles.price}>
-            {(p.price_cents / 100).toLocaleString()} {p.currency}
+            {(activePrice / 100).toLocaleString()} {p.currency}
           </Text>
-          <Text style={styles.muted}>In stock: {p.stock}</Text>
+          <Text style={styles.muted}>
+            In stock: {activeStock}
+            {selectedVariant ? ` · SKU ${selectedVariant.sku}` : ''}
+          </Text>
           <Text style={styles.desc}>{p.description || 'No description.'}</Text>
           <Pressable
             style={styles.primaryBtn}
-            disabled={p.stock === 0}
-            onPress={() => addItem(p)}>
+            disabled={activeStock === 0}
+            onPress={() => addItem(p, selectedVariant)}>
             <Text style={styles.primaryBtnText}>
-              {p.stock === 0 ? 'Sold Out' : 'Add to Cart'}
+              {activeStock === 0
+                ? 'Sold Out'
+                : selectedVariant
+                  ? `Add ${selectedVariant.label} to Cart`
+                  : 'Add to Cart'}
             </Text>
           </Pressable>
         </View>
 
         {variants.data && variants.data.length > 0 && (
           <View style={styles.card}>
-            <Text style={styles.sectionTitle}>SKU Variants</Text>
-            {variants.data.map((v) => (
-              <View key={v.id} style={styles.variantRow}>
-                <Text style={styles.variantLabel}>
-                  {v.label} ({v.sku})
-                </Text>
-                <Text style={styles.price}>
-                  {(v.price_cents / 100).toLocaleString()} THB · {v.stock} left
-                </Text>
-              </View>
-            ))}
+            <Text style={styles.sectionTitle}>Select SKU Variant</Text>
+            {variants.data.map((v) => {
+              const active = selectedVariant?.id === v.id;
+              return (
+                <Pressable
+                  key={v.id}
+                  onPress={() => setSelectedVariantId(v.id)}
+                  style={[
+                    styles.variantRow,
+                    active && {
+                      backgroundColor: '#064e3b',
+                      borderRadius: 8,
+                      padding: 8,
+                    },
+                  ]}>
+                  <Text style={styles.variantLabel}>
+                    {active ? '✓ ' : ''}
+                    {v.label} ({v.sku})
+                  </Text>
+                  <Text style={styles.price}>
+                    {(v.price_cents / 100).toLocaleString()} THB · {v.stock} left
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         )}
 

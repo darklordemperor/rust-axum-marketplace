@@ -14,6 +14,7 @@ import {
 import { Text } from '@/components/Themed';
 import {
   API_BASE_URL,
+  fetchFlashSales,
   fetchProducts,
   fetchWishlist,
   toggleWishlistItem,
@@ -32,6 +33,11 @@ export default function CatalogScreen() {
   const { data, isLoading, isError, error, refetch, isRefetching } = useQuery({
     queryKey: ['products', search, sort],
     queryFn: () => fetchProducts(search, sort),
+  });
+
+  const flashSales = useQuery({
+    queryKey: ['flash-sales'],
+    queryFn: fetchFlashSales,
   });
 
   const wishlist = useQuery({
@@ -74,6 +80,27 @@ export default function CatalogScreen() {
           </Pressable>
         ))}
       </View>
+
+      {flashSales.data && flashSales.data.length > 0 && (
+        <View style={styles.flashBanner}>
+          <Text style={styles.flashTitle}>
+            🔥 Flash Sales ({flashSales.data.length})
+          </Text>
+          {flashSales.data.slice(0, 2).map((fs) => (
+            <Pressable
+              key={fs.id}
+              style={styles.flashRow}
+              onPress={() => router.push(`/product/${fs.product_id}`)}>
+              <Text style={styles.flashItemName} numberOfLines={1}>
+                {fs.product_title} ({fs.sold_qty}/{fs.max_qty})
+              </Text>
+              <Text style={styles.flashPrice}>
+                {(fs.sale_price_cents / 100).toLocaleString()} THB
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
 
       {isLoading ? (
         <View style={styles.center}>
@@ -171,6 +198,19 @@ const styles = StyleSheet.create({
   },
   sortChipActive: { borderColor: '#10b981', backgroundColor: '#064e3b' },
   sortChipText: { color: '#e2e8f0', fontSize: 12, fontWeight: '600' },
+  flashBanner: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#ea580c',
+    backgroundColor: '#431407',
+    padding: 10,
+    gap: 6,
+    marginBottom: 12,
+  },
+  flashTitle: { color: '#fdba74', fontSize: 13, fontWeight: '700' },
+  flashRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  flashItemName: { color: '#ffedd5', fontSize: 12, flex: 1 },
+  flashPrice: { color: '#fb923c', fontSize: 13, fontWeight: '700' },
   listContent: { gap: 12, paddingBottom: 24 },
   card: {
     borderRadius: 12,

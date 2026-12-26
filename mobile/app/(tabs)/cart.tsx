@@ -1,22 +1,24 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { FlatList, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Switch, TextInput, View } from 'react-native';
 
 import { Text } from '@/components/Themed';
 import { createCheckoutRequest } from '@/src/lib/api';
 import { useAuthStore } from '@/src/store/auth';
-import { useCartStore } from '@/src/store/cart';
+import { cartEntryKey, useCartStore } from '@/src/store/cart';
 
 export default function CartScreen() {
   const queryClient = useQueryClient();
   const { items, updateQty, clear } = useCartStore();
   const { token } = useAuthStore();
   const [couponCode, setCouponCode] = useState('WELCOME10');
+  const [useWallet, setUseWallet] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const subtotalCents = items.reduce(
-    (sum, entry) => sum + entry.product.price_cents * entry.quantity,
+    (sum, entry) =>
+      sum + (entry.variant?.price_cents ?? entry.product.price_cents) * entry.quantity,
     0
   );
 
@@ -25,8 +27,13 @@ export default function CartScreen() {
       if (!token) throw new Error('Sign in on the Account tab before checking out.');
       return createCheckoutRequest(
         token,
-        items.map((e) => ({ product_id: e.product.id, quantity: e.quantity })),
-        couponCode
+        items.map((e) => ({
+          product_id: e.product.id,
+          variant_id: e.variant?.id,
+          quantity: e.quantity,
+        })),
+        couponCode,
+        useWallet
       );
     },
     onSuccess: (res) => {
@@ -37,6 +44,7 @@ export default function CartScreen() {
       );
       void queryClient.invalidateQueries({ queryKey: ['products'] });
       void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] });
     },
     onError: (err: Error) => {
       setResultMsg(null);
@@ -51,37 +59,44 @@ export default function CartScreen() {
 
       <FlatList
         data={items}
-        keyExtractor={(entry) => entry.product.id}
+        keyExtractor={(entry) => cartEntryKey(entry.product.id, entry.variant?.id)}
         ListEmptyComponent={
           <View style={styles.center}>
             <Text style={styles.muted}>Your cart is empty. Add items from the Shop tab.</Text>
           </View>
         }
         contentContainerStyle={styles.listContent}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <Text style={styles.title}>{item.product.title}</Text>
-            <View style={styles.row}>
-              <Text style={styles.price}>
-                {((item.product.price_cents * item.quantity) / 100).toLocaleString()}{' '}
-                {item.product.currency}
+        renderItem={({ item }) => {
+          const key = cartEntryKey(item.product.id, item.variant?.id);
+          const unitPrice = item.variant?.price_cents ?? item.product.price_cents;
+          return (
+            <View style={styles.card}>
+              <Text style={styles.title}>
+                {item.product.title}
+                {item.variant ? ` (${item.variant.label})` : ''}
               </Text>
-              <View style={styles.qtyRow}>
-                <Pressable
-                  style={styles.qtyBtn}
-                  onPress={() => updateQty(item.product.id, -1)}>
-                  <Text style={styles.qtyText}>-</Text>
-                </Pressable>
-                <Text style={styles.qtyValue}>{item.quantity}</Text>
-                <Pressable
-                  style={styles.qtyBtn}
-                  onPress={() => updateQty(item.product.id, 1)}>
-                  <Text style={styles.qtyText}>+</Text>
-                </Pressable>
+              <View style={styles.row}>
+                <Text style={styles.price}>
+                  {((unitPrice * item.quantity) / 100).toLocaleString()}{' '}
+                  {item.product.currency}
+                </Text>
+                <View style={styles.qtyRow}>
+                  <Pressable
+                    style={styles.qtyBtn}
+                    onPress={() => updateQty(key, -1)}>
+                    <Text style={styles.qtyText}>-</Text>
+                  </Pressable>
+                  <Text style={styles.qtyValue}>{item.quantity}</Text>
+                  <Pressable
+                    style={styles.qtyBtn}
+                    onPress={() => updateQty(key, 1)}>
+                    <Text style={styles.qtyText}>+</Text>
+                  </Pressable>
+                </View>
               </View>
             </View>
-          </View>
-        )}
+          );
+        }}
       />
 
       {items.length > 0 && (
@@ -94,6 +109,10 @@ export default function CartScreen() {
             placeholderTextColor="#94a3b8"
             style={styles.input}
           />
+          <View style={styles.row}>
+            <Text style={styles.muted}>Apply Wallet Credits</Text>
+            <Switch value={useWallet} onValueChange={setUseWallet} />
+          </View>
           <View style={styles.row}>
             <Text style={styles.muted}>Subtotal</Text>
             <Text style={styles.total}>

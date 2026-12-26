@@ -132,15 +132,79 @@ export interface OrderMessageDto {
   created_at: string;
 }
 
+export interface FlashSaleDto {
+  id: string;
+  product_id: string;
+  product_title: string;
+  original_price_cents: number;
+  sale_price_cents: number;
+  max_qty: number;
+  sold_qty: number;
+  ends_at: string;
+}
+
+export interface WalletResponse {
+  balance_cents: number;
+  points: number;
+  ledger: {
+    id: string;
+    delta_cents: number;
+    delta_points: number;
+    reason: string;
+    created_at: string;
+  }[];
+}
+
+export interface ShipmentDto {
+  id: string;
+  order_id: string;
+  carrier: string;
+  tracking_number: string;
+  stage: string;
+  updated_at: string;
+}
+
 interface ErrorEnvelope {
   error?: { code?: string; message?: string };
 }
 
+let mobileRefreshInFlight: Promise<string | null> | null = null;
+
+async function tryMobileRefresh(): Promise<string | null> {
+  const { useAuthStore } = await import('../store/auth');
+  const { refreshToken, updateTokens, logout } = useAuthStore.getState();
+  if (!refreshToken) return null;
+
+  if (!mobileRefreshInFlight) {
+    mobileRefreshInFlight = (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        if (!res.ok) {
+          logout();
+          return null;
+        }
+        const data = (await res.json()) as AuthResponse;
+        updateTokens(data.access_token, data.refresh_token);
+        return data.access_token;
+      } catch {
+        return null;
+      } finally {
+        mobileRefreshInFlight = null;
+      }
+    })();
+  }
+  return mobileRefreshInFlight;
+}
+
 export async function apiFetch<T>(
   path: string,
-  init: RequestInit & { token?: string | null } = {}
+  init: RequestInit & { token?: string | null; _retried?: boolean } = {}
 ): Promise<T> {
-  const { token, headers, ...rest } = init;
+  const { token, headers, _retried, ...rest } = init;
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...rest,
     headers: {
@@ -149,6 +213,19 @@ export async function apiFetch<T>(
       ...(headers ?? {}),
     },
   });
+
+  if (
+    response.status === 401 &&
+    token &&
+    !_retried &&
+    !path.startsWith('/api/v1/auth/refresh') &&
+    !path.startsWith('/api/v1/auth/login')
+  ) {
+    const freshToken = await tryMobileRefresh();
+    if (freshToken) {
+      return apiFetch<T>(path, { ...init, token: freshToken, _retried: true });
+    }
+  }
 
   if (!response.ok) {
     let message = `API error ${response.status}`;
@@ -249,8 +326,9 @@ export function logoutRequest(token: string, refreshToken?: string | null): Prom
 
 export function createCheckoutRequest(
   token: string,
-  items: { product_id: string; quantity: number }[],
-  couponCode?: string
+  items: { product_id: string; variant_id?: string; quantity: number }[],
+  couponCode?: string,
+  useWallet = false
 ): Promise<CheckoutResponse> {
   const idempotencyKey = `rn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   return apiFetch<CheckoutResponse>('/api/v1/checkouts', {
@@ -260,7 +338,42 @@ export function createCheckoutRequest(
     body: JSON.stringify({
       items,
       coupon_code: couponCode?.trim() || undefined,
+      use_wallet: useWallet,
     }),
+  });
+}
+
+export function fetchFlashSales(): Promise<FlashSaleDto[]> {
+  return apiFetch<FlashSaleDto[]>('/api/v1/flash-sales');
+}
+
+export function fetchWallet(token: string): Promise<WalletResponse> {
+  return apiFetch<WalletResponse>('/api/v1/wallet', { token });
+}
+
+export function topupWallet(token: string, amountCents = 50000): Promise<WalletResponse> {
+  return apiFetch<WalletResponse>('/api/v1/wallet/topup', {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ amount_cents: amountCents }),
+  });
+}
+
+export function fetchOrderShipment(token: string, orderId: string): Promise<ShipmentDto> {
+  return apiFetch<ShipmentDto>(`/api/v1/orders/${orderId}/shipment`, { token });
+}
+
+export function forgotPasswordRequest(email: string): Promise<{ message: string; dev_token?: string }> {
+  return apiFetch('/api/v1/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function resetPasswordRequest(token: string, newPassword: string): Promise<{ message: string }> {
+  return apiFetch('/api/v1/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify({ token, new_password: newPassword }),
   });
 }
 

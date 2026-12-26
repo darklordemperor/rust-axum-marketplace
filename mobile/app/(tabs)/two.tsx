@@ -14,25 +14,45 @@ import {
   fetchMyOrders,
   fetchNotifications,
   fetchOrderMessages,
+  fetchOrderShipment,
+  fetchWallet,
   fetchWishlist,
+  forgotPasswordRequest,
   loginRequest,
   logoutRequest,
   postOrderMessage,
   registerRequest,
   requestOrderReturn,
+  resetPasswordRequest,
+  topupWallet,
 } from '@/src/lib/api';
 import { useAuthStore } from '@/src/store/auth';
 
 export default function AccountScreen() {
   const queryClient = useQueryClient();
   const { token, refreshToken, user, setSession, logout } = useAuthStore();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
   const [email, setEmail] = useState('buyer@demo.local');
   const [password, setPassword] = useState('Password123!');
   const [displayName, setDisplayName] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [chatOrderId, setChatOrderId] = useState<string | null>(null);
+  const [trackOrderId, setTrackOrderId] = useState<string | null>(null);
   const [chatDraft, setChatDraft] = useState('');
+
+  const walletQuery = useQuery({
+    queryKey: ['wallet', token],
+    queryFn: () => fetchWallet(token!),
+    enabled: Boolean(token),
+  });
+
+  const shipmentQuery = useQuery({
+    queryKey: ['shipment', trackOrderId, token],
+    queryFn: () => fetchOrderShipment(token!, trackOrderId!),
+    enabled: Boolean(token && trackOrderId),
+  });
 
   const ordersQuery = useQuery({
     queryKey: ['my-orders', token],
@@ -65,15 +85,46 @@ export default function AccountScreen() {
   });
 
   const authMutation = useMutation({
-    mutationFn: () =>
-      mode === 'login'
-        ? loginRequest(email, password)
-        : registerRequest(email, password, displayName, 'buyer'),
-    onSuccess: (data) => {
-      setSession(data.access_token, data.refresh_token, data.user);
+    mutationFn: async () => {
+      if (mode === 'login') {
+        return { kind: 'auth' as const, data: await loginRequest(email, password) };
+      }
+      if (mode === 'register') {
+        return {
+          kind: 'auth' as const,
+          data: await registerRequest(email, password, displayName, 'buyer'),
+        };
+      }
+      if (mode === 'forgot') {
+        return { kind: 'forgot' as const, data: await forgotPasswordRequest(email) };
+      }
+      return {
+        kind: 'reset' as const,
+        data: await resetPasswordRequest(resetToken, password),
+      };
+    },
+    onSuccess: (res) => {
       setErrorMsg(null);
+      if (res.kind === 'auth') {
+        setSession(res.data.access_token, res.data.refresh_token, res.data.user);
+        setInfoMsg(null);
+      } else if (res.kind === 'forgot') {
+        if (res.data.dev_token) setResetToken(res.data.dev_token);
+        setInfoMsg(res.data.message);
+        setMode('reset');
+      } else {
+        setInfoMsg('Password reset! Sign in with your new password.');
+        setMode('login');
+      }
     },
     onError: (err: Error) => setErrorMsg(err.message),
+  });
+
+  const topupMutation = useMutation({
+    mutationFn: () => topupWallet(token!, 50000),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+    },
   });
 
   const returnMutation = useMutation({
@@ -114,6 +165,23 @@ export default function AccountScreen() {
           <Text style={styles.heading}>{user.display_name}</Text>
           <Text style={styles.muted}>{user.email}</Text>
           <Text style={styles.badge}>Role: {user.role}</Text>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View>
+              <Text style={styles.sectionTitle}>Wallet &amp; Loyalty</Text>
+              <Text style={styles.price}>
+                {((walletQuery.data?.balance_cents ?? 0) / 100).toLocaleString()} THB ·{' '}
+                {walletQuery.data?.points ?? 0} pts
+              </Text>
+            </View>
+            <Pressable
+              style={styles.smallBtn}
+              onPress={() => topupMutation.mutate()}>
+              <Text style={styles.smallBtnText}>+500 THB</Text>
+            </Pressable>
+          </View>
         </View>
 
         <Pressable style={styles.secondaryButton} onPress={() => void handleLogout()}>
@@ -178,6 +246,13 @@ export default function AccountScreen() {
                 <Pressable
                   style={styles.smallBtn}
                   onPress={() =>
+                    setTrackOrderId(trackOrderId === item.id ? null : item.id)
+                  }>
+                  <Text style={styles.smallBtnText}>Track</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.smallBtn}
+                  onPress={() =>
                     setChatOrderId(chatOrderId === item.id ? null : item.id)
                   }>
                   <Text style={styles.smallBtnText}>Chat</Text>
@@ -191,6 +266,21 @@ export default function AccountScreen() {
                 )}
               </View>
             </View>
+
+            {trackOrderId === item.id && (
+              <View style={styles.chatBox}>
+                {shipmentQuery.isLoading ? (
+                  <Text style={styles.muted}>Loading parcel tracking...</Text>
+                ) : shipmentQuery.data ? (
+                  <Text style={styles.badge}>
+                    {shipmentQuery.data.carrier} · {shipmentQuery.data.tracking_number} · Stage:{' '}
+                    {shipmentQuery.data.stage.toUpperCase()}
+                  </Text>
+                ) : (
+                  <Text style={styles.muted}>No shipment dispatched yet.</Text>
+                )}
+              </View>
+            )}
 
             {chatOrderId === item.id && (
               <View style={styles.chatBox}>
@@ -224,7 +314,13 @@ export default function AccountScreen() {
   return (
     <View style={styles.container}>
       <Text style={styles.heading}>
-        {mode === 'login' ? 'Sign In' : 'Create Account'}
+        {mode === 'login'
+          ? 'Sign In'
+          : mode === 'register'
+            ? 'Create Account'
+            : mode === 'forgot'
+              ? 'Forgot Password'
+              : 'Reset Password'}
       </Text>
       <Text style={styles.muted}>Demo buyer: buyer@demo.local / Password123!</Text>
 
@@ -238,24 +334,38 @@ export default function AccountScreen() {
         />
       )}
 
-      <TextInput
-        value={email}
-        onChangeText={setEmail}
-        autoCapitalize="none"
-        keyboardType="email-address"
-        placeholder="Email"
-        placeholderTextColor="#94a3b8"
-        style={styles.input}
-      />
-      <TextInput
-        value={password}
-        onChangeText={setPassword}
-        secureTextEntry
-        placeholder="Password"
-        placeholderTextColor="#94a3b8"
-        style={styles.input}
-      />
+      {mode !== 'reset' && (
+        <TextInput
+          value={email}
+          onChangeText={setEmail}
+          autoCapitalize="none"
+          keyboardType="email-address"
+          placeholder="Email"
+          placeholderTextColor="#94a3b8"
+          style={styles.input}
+        />
+      )}
+      {mode === 'reset' && (
+        <TextInput
+          value={resetToken}
+          onChangeText={setResetToken}
+          placeholder="Reset token"
+          placeholderTextColor="#94a3b8"
+          style={styles.input}
+        />
+      )}
+      {mode !== 'forgot' && (
+        <TextInput
+          value={password}
+          onChangeText={setPassword}
+          secureTextEntry
+          placeholder={mode === 'reset' ? 'New password' : 'Password'}
+          placeholderTextColor="#94a3b8"
+          style={styles.input}
+        />
+      )}
 
+      {infoMsg ? <Text style={styles.badge}>{infoMsg}</Text> : null}
       {errorMsg ? <Text style={styles.error}>{errorMsg}</Text> : null}
 
       <Pressable
@@ -267,7 +377,11 @@ export default function AccountScreen() {
             ? 'Please wait...'
             : mode === 'login'
               ? 'Sign In'
-              : 'Register'}
+              : mode === 'register'
+                ? 'Register'
+                : mode === 'forgot'
+                  ? 'Send Reset Link'
+                  : 'Set New Password'}
         </Text>
       </Pressable>
 
@@ -279,9 +393,19 @@ export default function AccountScreen() {
         <Text style={styles.link}>
           {mode === 'login'
             ? 'Need an account? Register'
-            : 'Already have an account? Sign In'}
+            : 'Back to Sign In'}
         </Text>
       </Pressable>
+
+      {mode === 'login' && (
+        <Pressable
+          onPress={() => {
+            setMode('forgot');
+            setErrorMsg(null);
+          }}>
+          <Text style={styles.link}>Forgot password?</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
