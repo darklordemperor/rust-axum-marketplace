@@ -1,0 +1,746 @@
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+use crate::{auth::AuthUser, error::AppError, state::AppState};
+
+const CATALOG_CACHE_KEY: &str = "catalog:products:default";
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/categories", get(list_categories))
+        .route("/api/v1/products", get(list_products).post(create_product))
+        .route(
+            "/api/v1/products/{id}",
+            get(get_product)
+                .patch(update_product)
+                .delete(delete_product),
+        )
+        .route(
+            "/api/v1/products/{id}/variants",
+            get(list_product_variants).post(create_product_variant),
+        )
+        .route("/api/v1/seller/stock-movements", get(list_stock_movements))
+        .route("/api/v1/wishlist", get(list_wishlist))
+        .route(
+            "/api/v1/wishlist/{product_id}",
+            post(add_to_wishlist).delete(remove_from_wishlist),
+        )
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CategoryDto {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct ProductListQuery {
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+    pub q: Option<String>,
+    pub shop_id: Option<Uuid>,
+    pub category_id: Option<Uuid>,
+    pub min_price: Option<i64>,
+    pub max_price: Option<i64>,
+    pub sort: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ProductSummaryDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub category_id: Option<Uuid>,
+    pub title: String,
+    pub slug: String,
+    pub description: String,
+    pub image_url: Option<String>,
+    pub price_cents: i64,
+    pub currency: String,
+    pub stock: i32,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ProductListResponse {
+    pub items: Vec<ProductSummaryDto>,
+    pub page: i64,
+    pub page_size: i64,
+    pub total: i64,
+    pub cached: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateProductRequest {
+    pub shop_id: Uuid,
+    pub category_id: Option<Uuid>,
+    pub title: String,
+    pub slug: String,
+    #[serde(default)]
+    pub description: String,
+    pub image_url: Option<String>,
+    pub price_cents: i64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    pub stock: i32,
+}
+
+fn default_currency() -> String {
+    "THB".to_string()
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProductRequest {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub image_url: Option<String>,
+    pub price_cents: Option<i64>,
+    pub stock: Option<i32>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductVariantDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub sku: String,
+    pub label: String,
+    pub price_cents: i64,
+    pub stock: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateVariantRequest {
+    pub sku: String,
+    pub label: String,
+    pub price_cents: i64,
+    pub stock: i32,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct StockMovementDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub product_title: String,
+    pub variant_id: Option<Uuid>,
+    pub delta: i32,
+    pub reason: String,
+    pub reference_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/categories",
+    tag = "Catalog",
+    responses((status = 200, description = "Product categories", body = [CategoryDto]))
+)]
+pub async fn list_categories(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<CategoryDto>>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let cats = sqlx::query_as::<_, CategoryDto>(
+        "SELECT id, name, slug FROM categories ORDER BY name ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(cats))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/products",
+    tag = "Catalog",
+    params(ProductListQuery),
+    responses((status = 200, description = "Paginated active products with FTS and price range", body = ProductListResponse))
+)]
+pub async fn list_products(
+    State(state): State<AppState>,
+    Query(query): Query<ProductListQuery>,
+) -> Result<Json<ProductListResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let page = query.page.unwrap_or(1).max(1);
+    let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * page_size;
+    let raw_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let ilike_q = raw_q.as_ref().map(|s| format!("%{s}%"));
+    let sort = query.sort.as_deref().unwrap_or("newest");
+
+    let is_default_query = page == 1
+        && page_size == 20
+        && raw_q.is_none()
+        && query.shop_id.is_none()
+        && query.category_id.is_none()
+        && query.min_price.is_none()
+        && query.max_price.is_none()
+        && sort == "newest";
+
+    if is_default_query && let Some(redis) = &state.redis {
+        if let Some(mut cached) = redis.get_json::<ProductListResponse>(CATALOG_CACHE_KEY).await {
+            state.metrics.inc_cache_hit();
+            cached.cached = true;
+            return Ok(Json(cached));
+        }
+        state.metrics.inc_cache_miss();
+    }
+
+    let order_clause = match sort {
+        "price_asc" => "price_cents ASC, created_at DESC",
+        "price_desc" => "price_cents DESC, created_at DESC",
+        _ => "created_at DESC",
+    };
+
+    let sql = format!(
+        r#"
+        SELECT id, shop_id, category_id, title, slug, description, image_url, price_cents,
+               TRIM(currency) AS currency, stock, is_active, created_at
+        FROM products
+        WHERE is_active = TRUE
+          AND (
+              $1::text IS NULL
+              OR search_vector @@ websearch_to_tsquery('english', $1)
+              OR title ILIKE $2
+          )
+          AND ($3::uuid IS NULL OR shop_id = $3)
+          AND ($4::uuid IS NULL OR category_id = $4)
+          AND ($5::bigint IS NULL OR price_cents >= $5)
+          AND ($6::bigint IS NULL OR price_cents <= $6)
+        ORDER BY {order_clause}
+        LIMIT $7 OFFSET $8
+        "#
+    );
+
+    let items = sqlx::query_as::<_, ProductSummaryDto>(&sql)
+        .bind(&raw_q)
+        .bind(&ilike_q)
+        .bind(query.shop_id)
+        .bind(query.category_id)
+        .bind(query.min_price)
+        .bind(query.max_price)
+        .bind(page_size)
+        .bind(offset)
+        .fetch_all(pool)
+        .await?;
+
+    let total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM products
+        WHERE is_active = TRUE
+          AND (
+              $1::text IS NULL
+              OR search_vector @@ websearch_to_tsquery('english', $1)
+              OR title ILIKE $2
+          )
+          AND ($3::uuid IS NULL OR shop_id = $3)
+          AND ($4::uuid IS NULL OR category_id = $4)
+          AND ($5::bigint IS NULL OR price_cents >= $5)
+          AND ($6::bigint IS NULL OR price_cents <= $6)
+        "#,
+    )
+    .bind(&raw_q)
+    .bind(&ilike_q)
+    .bind(query.shop_id)
+    .bind(query.category_id)
+    .bind(query.min_price)
+    .bind(query.max_price)
+    .fetch_one(pool)
+    .await?;
+
+    let resp = ProductListResponse {
+        items,
+        page,
+        page_size,
+        total,
+        cached: false,
+    };
+
+    if is_default_query && let Some(redis) = &state.redis {
+        redis.set_json_ex(CATALOG_CACHE_KEY, &resp, 15).await;
+    }
+
+    Ok(Json(resp))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/products/{id}",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    responses((status = 200, description = "Product detail", body = ProductSummaryDto))
+)]
+pub async fn get_product(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ProductSummaryDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let product = sqlx::query_as::<_, ProductSummaryDto>(
+        r#"
+        SELECT id, shop_id, category_id, title, slug, description, image_url, price_cents,
+               TRIM(currency) AS currency, stock, is_active, created_at
+        FROM products
+        WHERE id = $1 AND is_active = TRUE
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("product {id} not found")))?;
+
+    Ok(Json(product))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/products",
+    tag = "Catalog",
+    request_body = CreateProductRequest,
+    responses((status = 201, description = "Product created", body = ProductSummaryDto))
+)]
+pub async fn create_product(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateProductRequest>,
+) -> Result<(StatusCode, Json<ProductSummaryDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner_id: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+
+    match owner_id {
+        None => return Err(AppError::NotFound("shop not found".to_string())),
+        Some(owner) if owner != auth.user_id && auth.role != "admin" => {
+            return Err(AppError::Forbidden("you do not own this shop".to_string()));
+        }
+        _ => {}
+    }
+
+    let title = payload.title.trim().to_string();
+    let slug = payload.slug.trim().to_lowercase();
+    let currency = payload.currency.trim().to_uppercase();
+
+    if title.len() < 2 {
+        return Err(AppError::BadRequest(
+            "title must be at least 2 characters".to_string(),
+        ));
+    }
+    if slug.len() < 2 || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(AppError::BadRequest(
+            "slug must contain only lowercase letters, numbers, and hyphens".to_string(),
+        ));
+    }
+    if payload.price_cents < 0 || payload.stock < 0 {
+        return Err(AppError::BadRequest(
+            "price_cents and stock must be non-negative".to_string(),
+        ));
+    }
+
+    let product_id = Uuid::now_v7();
+    let mut tx = pool.begin().await?;
+    let product = sqlx::query_as::<_, ProductSummaryDto>(
+        r#"
+        INSERT INTO products (id, shop_id, category_id, title, slug, description, image_url, price_cents, currency, stock)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING id, shop_id, category_id, title, slug, description, image_url, price_cents,
+                  TRIM(currency) AS currency, stock, is_active, created_at
+        "#,
+    )
+    .bind(product_id)
+    .bind(payload.shop_id)
+    .bind(payload.category_id)
+    .bind(&title)
+    .bind(&slug)
+    .bind(payload.description.trim())
+    .bind(payload.image_url.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(payload.price_cents)
+    .bind(&currency)
+    .bind(payload.stock)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if payload.stock > 0 {
+        sqlx::query(
+            "INSERT INTO stock_movements (id, product_id, delta, reason) VALUES ($1, $2, $3, 'initial_stock')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(product_id)
+        .bind(payload.stock)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix(CATALOG_CACHE_KEY).await;
+    }
+
+    Ok((StatusCode::CREATED, Json(product)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/products/{id}",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    request_body = UpdateProductRequest,
+    responses((status = 200, description = "Product updated", body = ProductSummaryDto))
+)]
+pub async fn update_product(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<UpdateProductRequest>,
+) -> Result<Json<ProductSummaryDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT s.owner_id, p.stock FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+
+    let (owner, old_stock) =
+        row.ok_or_else(|| AppError::NotFound(format!("product {id} not found")))?;
+    if owner != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product's shop".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    let updated = sqlx::query_as::<_, ProductSummaryDto>(
+        r#"
+        UPDATE products
+        SET title = COALESCE($2, title),
+            description = COALESCE($3, description),
+            image_url = COALESCE($4, image_url),
+            price_cents = COALESCE($5, price_cents),
+            stock = COALESCE($6, stock),
+            is_active = COALESCE($7, is_active),
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, shop_id, category_id, title, slug, description, image_url, price_cents,
+                  TRIM(currency) AS currency, stock, is_active, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(payload.title.map(|s| s.trim().to_string()))
+    .bind(payload.description.map(|s| s.trim().to_string()))
+    .bind(payload.image_url.map(|s| s.trim().to_string()))
+    .bind(payload.price_cents)
+    .bind(payload.stock)
+    .bind(payload.is_active)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if let Some(new_stock) = payload.stock
+        && new_stock != old_stock
+    {
+        sqlx::query(
+            "INSERT INTO stock_movements (id, product_id, delta, reason) VALUES ($1, $2, $3, 'seller_adjustment')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(id)
+        .bind(new_stock - old_stock)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix(CATALOG_CACHE_KEY).await;
+    }
+
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/products/{id}",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    responses((status = 204, description = "Product archived"))
+)]
+pub async fn delete_product(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+
+    match owner_id {
+        None => return Err(AppError::NotFound(format!("product {id} not found"))),
+        Some(owner) if owner != auth.user_id && auth.role != "admin" => {
+            return Err(AppError::Forbidden(
+                "you do not own this product's shop".to_string(),
+            ));
+        }
+        _ => {}
+    }
+
+    sqlx::query("UPDATE products SET is_active = FALSE, updated_at = NOW() WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix(CATALOG_CACHE_KEY).await;
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/products/{id}/variants",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    responses((status = 200, description = "Product SKU variants", body = [ProductVariantDto]))
+)]
+pub async fn list_product_variants(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductVariantDto>>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let items = sqlx::query_as::<_, ProductVariantDto>(
+        r#"
+        SELECT id, product_id, sku, label, price_cents, stock, created_at
+        FROM product_variants
+        WHERE product_id = $1
+        ORDER BY created_at ASC
+        "#,
+    )
+    .bind(product_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(items))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/products/{id}/variants",
+    tag = "Catalog",
+    params(("id" = Uuid, Path, description = "Product ID")),
+    request_body = CreateVariantRequest,
+    responses((status = 201, description = "Variant created", body = ProductVariantDto))
+)]
+pub async fn create_product_variant(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<CreateVariantRequest>,
+) -> Result<(StatusCode, Json<ProductVariantDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+
+    match owner_id {
+        None => return Err(AppError::NotFound("product not found".to_string())),
+        Some(owner) if owner != auth.user_id && auth.role != "admin" => {
+            return Err(AppError::Forbidden("you do not own this product".to_string()));
+        }
+        _ => {}
+    }
+
+    let variant_id = Uuid::now_v7();
+    let variant = sqlx::query_as::<_, ProductVariantDto>(
+        r#"
+        INSERT INTO product_variants (id, product_id, sku, label, price_cents, stock)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id, product_id, sku, label, price_cents, stock, created_at
+        "#,
+    )
+    .bind(variant_id)
+    .bind(product_id)
+    .bind(payload.sku.trim().to_uppercase())
+    .bind(payload.label.trim())
+    .bind(payload.price_cents)
+    .bind(payload.stock)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(variant)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/stock-movements",
+    tag = "Catalog",
+    responses((status = 200, description = "Append-only inventory ledger for seller shops", body = [StockMovementDto]))
+)]
+pub async fn list_stock_movements(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<StockMovementDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let items = sqlx::query_as::<_, StockMovementDto>(
+        r#"
+        SELECT m.id, m.product_id, p.title AS product_title, m.variant_id, m.delta, m.reason, m.reference_id, m.created_at
+        FROM stock_movements m
+        JOIN products p ON p.id = m.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY m.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(items))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/wishlist",
+    tag = "Catalog",
+    responses((status = 200, description = "Saved wishlist products", body = [ProductSummaryDto]))
+)]
+pub async fn list_wishlist(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ProductSummaryDto>>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let items = sqlx::query_as::<_, ProductSummaryDto>(
+        r#"
+        SELECT p.id, p.shop_id, p.category_id, p.title, p.slug, p.description, p.image_url,
+               p.price_cents, TRIM(p.currency) AS currency, p.stock, p.is_active, p.created_at
+        FROM wishlists w
+        JOIN products p ON p.id = w.product_id
+        WHERE w.user_id = $1 AND p.is_active = TRUE
+        ORDER BY w.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(items))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/wishlist/{product_id}",
+    tag = "Catalog",
+    params(("product_id" = Uuid, Path, description = "Product ID")),
+    responses((status = 204, description = "Added to wishlist"))
+)]
+pub async fn add_to_wishlist(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO wishlists (user_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/wishlist/{product_id}",
+    tag = "Catalog",
+    params(("product_id" = Uuid, Path, description = "Product ID")),
+    responses((status = 204, description = "Removed from wishlist"))
+)]
+pub async fn remove_from_wishlist(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM wishlists WHERE user_id = $1 AND product_id = $2")
+        .bind(auth.user_id)
+        .bind(product_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
