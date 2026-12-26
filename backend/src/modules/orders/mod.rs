@@ -156,6 +156,8 @@ pub struct CreateCheckoutRequest {
     pub simulate_payment_failure: bool,
     /// `"instant"` (default) or `"intent"` (async payment gateway flow with webhook confirmation).
     pub payment_mode: Option<String>,
+    /// `"standard"` (default) or `"express"` dynamic per-shop shipping.
+    pub shipping_method: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -254,6 +256,7 @@ struct LockedProductRow {
     price_cents: i64,
     currency: String,
     stock: i32,
+    low_stock_threshold: i32,
     is_active: bool,
 }
 
@@ -287,7 +290,9 @@ struct LockedCouponRow {
     id: Uuid,
     shop_id: Option<Uuid>,
     code: String,
+    discount_type: String,
     discount_percent: i16,
+    fixed_discount_cents: i64,
     min_subtotal_cents: i64,
     max_uses: i32,
     used_count: i32,
@@ -451,7 +456,7 @@ pub async fn create_checkout(
     let product_ids: Vec<Uuid> = qty_by_product.keys().copied().collect();
     let locked_products = sqlx::query_as::<_, LockedProductRow>(
         r#"
-        SELECT id, shop_id, title, price_cents, TRIM(currency) AS currency, stock, is_active
+        SELECT id, shop_id, title, price_cents, TRIM(currency) AS currency, stock, low_stock_threshold, is_active
         FROM products
         WHERE id = ANY($1)
         ORDER BY id ASC
@@ -554,7 +559,7 @@ pub async fn create_checkout(
         let code_upper = raw_code.to_uppercase();
         let coupon = sqlx::query_as::<_, LockedCouponRow>(
             r#"
-            SELECT id, shop_id, code, discount_percent, min_subtotal_cents, max_uses, used_count, is_active, expires_at
+            SELECT id, shop_id, code, discount_type, discount_percent, fixed_discount_cents, min_subtotal_cents, max_uses, used_count, is_active, expires_at
             FROM coupons
             WHERE UPPER(code) = $1
             FOR UPDATE
@@ -598,13 +603,73 @@ pub async fn create_checkout(
             )));
         }
 
-        discount_cents = (eligible_subtotal * i64::from(coupon.discount_percent)) / 100;
+        discount_cents = if coupon.discount_type == "fixed" {
+            coupon.fixed_discount_cents.min(eligible_subtotal)
+        } else {
+            (eligible_subtotal * i64::from(coupon.discount_percent)) / 100
+        };
         applied_coupon = Some(coupon.code.clone());
 
         sqlx::query("UPDATE coupons SET used_count = used_count + 1 WHERE id = $1")
             .bind(coupon.id)
             .execute(&mut *tx)
             .await?;
+    } else if let Some(auto_coupon) = sqlx::query_as::<_, LockedCouponRow>(
+        r#"
+        SELECT id, shop_id, code, discount_type, discount_percent, fixed_discount_cents, min_subtotal_cents, max_uses, used_count, is_active, expires_at
+        FROM coupons
+        WHERE is_active = TRUE
+          AND auto_apply = TRUE
+          AND shop_id IS NULL
+          AND used_count < max_uses
+          AND (expires_at IS NULL OR expires_at > NOW())
+          AND min_subtotal_cents <= $1
+        ORDER BY fixed_discount_cents DESC, discount_percent DESC
+        LIMIT 1
+        FOR UPDATE
+        "#,
+    )
+    .bind(grand_subtotal)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        discount_cents = if auto_coupon.discount_type == "fixed" {
+            auto_coupon.fixed_discount_cents.min(grand_subtotal)
+        } else {
+            (grand_subtotal * i64::from(auto_coupon.discount_percent)) / 100
+        };
+        applied_coupon = Some(auto_coupon.code.clone());
+        sqlx::query("UPDATE coupons SET used_count = used_count + 1 WHERE id = $1")
+            .bind(auto_coupon.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    // Dynamic per-shop shipping calculation
+    let is_express = payload
+        .shipping_method
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("express"));
+    let mut shipping_by_shop: BTreeMap<Uuid, i64> = BTreeMap::new();
+    let mut total_shipping_cents: i64 = 0;
+    for (shop_id, shop_items) in &items_by_shop {
+        let shop_sub: i64 = shop_items.iter().map(|(_, q, ep)| ep * i64::from(*q)).sum();
+        let profile: Option<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT standard_fee_cents, express_fee_cents, free_shipping_threshold_cents FROM shipping_profiles WHERE shop_id = $1",
+        )
+        .bind(shop_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (std_fee, exp_fee, free_thresh) = profile.unwrap_or((0, 12000, 100_000));
+        let fee = if !is_express && shop_sub >= free_thresh {
+            0
+        } else if is_express {
+            exp_fee
+        } else {
+            std_fee
+        };
+        shipping_by_shop.insert(*shop_id, fee);
+        total_shipping_cents += fee;
     }
 
     if payload.simulate_payment_failure {
@@ -614,7 +679,7 @@ pub async fn create_checkout(
         ));
     }
 
-    let mut final_total = (grand_subtotal - discount_cents).max(0);
+    let mut final_total = (grand_subtotal - discount_cents + total_shipping_cents).max(0);
     let checkout_id = Uuid::now_v7();
     let mut wallet_used_cents: i64 = 0;
 
@@ -712,10 +777,11 @@ pub async fn create_checkout(
         let order_id = Uuid::now_v7();
         created_order_ids.push(order_id);
 
+        let shop_shipping = shipping_by_shop.get(shop_id).copied().unwrap_or(0);
         sqlx::query(
             r#"
-            INSERT INTO orders (id, checkout_id, buyer_id, shop_id, subtotal_cents, currency, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO orders (id, checkout_id, buyer_id, shop_id, subtotal_cents, shipping_cents, currency, status)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             "#,
         )
         .bind(order_id)
@@ -723,6 +789,7 @@ pub async fn create_checkout(
         .bind(auth.user_id)
         .bind(shop_id)
         .bind(shop_subtotal)
+        .bind(shop_shipping)
         .bind(&currency)
         .bind(initial_order_status)
         .execute(&mut *tx)
@@ -737,6 +804,35 @@ pub async fn create_checkout(
                 .bind(prod.id)
                 .execute(&mut *tx)
                 .await?;
+
+            // Emit Low-Stock Alert to shop owner when remaining stock hits threshold
+            let remaining = prod.stock - *qty;
+            if remaining <= prod.low_stock_threshold
+                && let Ok(Some(owner_id)) =
+                    sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM shops WHERE id = $1")
+                        .bind(shop_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+            {
+                let alert = serde_json::json!({
+                    "product_id": prod.id,
+                    "shop_id": shop_id,
+                    "buyer_id": owner_id,
+                    "remaining_stock": remaining,
+                    "threshold": prod.low_stock_threshold,
+                    "notification_title": format!("Low Stock Alert: {}", prod.title),
+                    "notification_body": format!("Only {} unit(s) left (threshold {}).", remaining, prod.low_stock_threshold)
+                });
+                let _ = enqueue_event(
+                    &mut tx,
+                    "product",
+                    prod.id,
+                    &state.config.kafka_topic_orders,
+                    "LowStockAlert",
+                    &alert,
+                )
+                .await;
+            }
 
             sqlx::query(
                 "INSERT INTO stock_movements (id, product_id, variant_id, delta, reason, reference_id) VALUES ($1, $2, $3, $4, 'checkout', $5)",

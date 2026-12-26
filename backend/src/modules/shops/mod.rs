@@ -1,4 +1,9 @@
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post, put},
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -11,6 +16,12 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/shops", get(list_shops).post(create_shop))
         .route("/api/v1/shops/mine", get(list_my_shops))
+        .route("/api/v1/shops/{slug}", get(get_shop_storefront))
+        .route(
+            "/api/v1/shops/{id}/follow",
+            post(follow_shop).delete(unfollow_shop),
+        )
+        .route("/api/v1/shops/{id}/shipping", put(update_shipping_profile))
         .route("/api/v1/seller/analytics", get(seller_analytics))
 }
 
@@ -21,8 +32,33 @@ pub struct ShopDto {
     pub name: String,
     pub slug: String,
     pub description: String,
+    pub banner_url: Option<String>,
     pub status: String,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShippingProfileDto {
+    pub shop_id: Uuid,
+    pub standard_fee_cents: i64,
+    pub express_fee_cents: i64,
+    pub free_shipping_threshold_cents: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateShippingProfileRequest {
+    pub standard_fee_cents: i64,
+    pub express_fee_cents: i64,
+    pub free_shipping_threshold_cents: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ShopStorefrontDto {
+    pub shop: ShopDto,
+    pub follower_count: i64,
+    pub product_count: i64,
+    pub average_rating: f64,
+    pub shipping_profile: ShippingProfileDto,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -31,12 +67,14 @@ pub struct CreateShopRequest {
     pub slug: String,
     #[serde(default)]
     pub description: String,
+    pub banner_url: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SellerAnalyticsDto {
     pub total_shops: i64,
     pub active_products: i64,
+    pub low_stock_products: i64,
     pub total_orders: i64,
     pub gross_revenue_cents: i64,
     pub pending_fulfillment_orders: i64,
@@ -57,7 +95,7 @@ pub async fn list_shops(State(state): State<AppState>) -> Result<Json<Vec<ShopDt
 
     let shops = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, status, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, created_at
         FROM shops
         WHERE status = 'active'
         ORDER BY created_at DESC
@@ -87,7 +125,7 @@ pub async fn list_my_shops(
 
     let shops = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, status, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, created_at
         FROM shops
         WHERE owner_id = $1 OR $2 = 'admin'
         ORDER BY created_at DESC
@@ -99,6 +137,195 @@ pub async fn list_my_shops(
     .await?;
 
     Ok(Json(shops))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/shops/{slug}",
+    tag = "Shops",
+    params(("slug" = String, Path, description = "Shop slug")),
+    responses((status = 200, description = "Public shop storefront with followers, rating, and shipping profile", body = ShopStorefrontDto))
+)]
+pub async fn get_shop_storefront(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Json<ShopStorefrontDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let shop = sqlx::query_as::<_, ShopDto>(
+        r#"
+        SELECT id, owner_id, name, slug, description, banner_url, status, created_at
+        FROM shops
+        WHERE slug = $1 AND status = 'active'
+        "#,
+    )
+    .bind(slug.trim().to_lowercase())
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    let follower_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM shop_followers WHERE shop_id = $1")
+            .bind(shop.id)
+            .fetch_one(pool)
+            .await?;
+
+    let product_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM products WHERE shop_id = $1 AND is_active = TRUE")
+            .bind(shop.id)
+            .fetch_one(pool)
+            .await?;
+
+    let average_rating: f64 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(AVG(r.rating)::FLOAT8, 0.0)
+        FROM reviews r
+        JOIN products p ON p.id = r.product_id
+        WHERE p.shop_id = $1
+        "#,
+    )
+    .bind(shop.id)
+    .fetch_one(pool)
+    .await?;
+
+    let shipping_profile = sqlx::query_as::<_, ShippingProfileDto>(
+        "SELECT shop_id, standard_fee_cents, express_fee_cents, free_shipping_threshold_cents FROM shipping_profiles WHERE shop_id = $1",
+    )
+    .bind(shop.id)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or(ShippingProfileDto {
+        shop_id: shop.id,
+        standard_fee_cents: 5000,
+        express_fee_cents: 12000,
+        free_shipping_threshold_cents: 100_000,
+    });
+
+    Ok(Json(ShopStorefrontDto {
+        shop,
+        follower_count,
+        product_count,
+        average_rating: (average_rating * 100.0).round() / 100.0,
+        shipping_profile,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/shops/{id}/follow",
+    tag = "Shops",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    responses((status = 204, description = "Followed shop"))
+)]
+pub async fn follow_shop(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO shop_followers (user_id, shop_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .bind(shop_id)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/shops/{id}/follow",
+    tag = "Shops",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    responses((status = 204, description = "Unfollowed shop"))
+)]
+pub async fn unfollow_shop(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM shop_followers WHERE user_id = $1 AND shop_id = $2")
+        .bind(auth.user_id)
+        .bind(shop_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/shops/{id}/shipping",
+    tag = "Shops",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    request_body = UpdateShippingProfileRequest,
+    responses((status = 200, description = "Shop shipping rates updated", body = ShippingProfileDto))
+)]
+pub async fn update_shipping_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+    Json(payload): Json<UpdateShippingProfileRequest>,
+) -> Result<Json<ShippingProfileDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.standard_fee_cents < 0
+        || payload.express_fee_cents < 0
+        || payload.free_shipping_threshold_cents < 0
+    {
+        return Err(AppError::BadRequest(
+            "shipping fees and thresholds must be non-negative".to_string(),
+        ));
+    }
+
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShippingProfileDto>(
+        r#"
+        INSERT INTO shipping_profiles (shop_id, standard_fee_cents, express_fee_cents, free_shipping_threshold_cents, updated_at)
+        VALUES ($1, $2, $3, $4, NOW())
+        ON CONFLICT (shop_id)
+        DO UPDATE SET
+            standard_fee_cents = EXCLUDED.standard_fee_cents,
+            express_fee_cents = EXCLUDED.express_fee_cents,
+            free_shipping_threshold_cents = EXCLUDED.free_shipping_threshold_cents,
+            updated_at = NOW()
+        RETURNING shop_id, standard_fee_cents, express_fee_cents, free_shipping_threshold_cents
+        "#,
+    )
+    .bind(shop_id)
+    .bind(payload.standard_fee_cents)
+    .bind(payload.express_fee_cents)
+    .bind(payload.free_shipping_threshold_cents)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }
 
 #[utoipa::path(
@@ -134,9 +361,9 @@ pub async fn create_shop(
 
     let shop = sqlx::query_as::<_, ShopDto>(
         r#"
-        INSERT INTO shops (id, owner_id, name, slug, description, status)
-        VALUES ($1, $2, $3, $4, $5, 'active')
-        RETURNING id, owner_id, name, slug, description, status, created_at
+        INSERT INTO shops (id, owner_id, name, slug, description, banner_url, status)
+        VALUES ($1, $2, $3, $4, $5, $6, 'active')
+        RETURNING id, owner_id, name, slug, description, banner_url, status, created_at
         "#,
     )
     .bind(Uuid::now_v7())
@@ -144,6 +371,7 @@ pub async fn create_shop(
     .bind(&name)
     .bind(&slug)
     .bind(payload.description.trim())
+    .bind(payload.banner_url.as_deref().map(str::trim))
     .fetch_one(pool)
     .await?;
 
@@ -154,7 +382,7 @@ pub async fn create_shop(
     get,
     path = "/api/v1/seller/analytics",
     tag = "Shops",
-    responses((status = 200, description = "Seller/Admin KPI summary", body = SellerAnalyticsDto))
+    responses((status = 200, description = "Seller/Admin KPI summary including low-stock count", body = SellerAnalyticsDto))
 )]
 pub async fn seller_analytics(
     State(state): State<AppState>,
@@ -173,9 +401,12 @@ pub async fn seller_analytics(
             .fetch_one(pool)
             .await?;
 
-    let active_products: i64 = sqlx::query_scalar(
+    let (active_products, low_stock_products): (i64, i64) = sqlx::query_as(
         r#"
-        SELECT COUNT(*) FROM products p
+        SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE p.stock <= p.low_stock_threshold)
+        FROM products p
         JOIN shops s ON s.id = p.shop_id
         WHERE p.is_active = TRUE AND (s.owner_id = $1 OR $2 = 'admin')
         "#,
@@ -218,6 +449,7 @@ pub async fn seller_analytics(
     Ok(Json(SellerAnalyticsDto {
         total_shops,
         active_products,
+        low_stock_products,
         total_orders,
         gross_revenue_cents,
         pending_fulfillment_orders,

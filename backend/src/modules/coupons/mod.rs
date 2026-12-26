@@ -16,7 +16,10 @@ pub struct CouponDto {
     pub id: Uuid,
     pub shop_id: Option<Uuid>,
     pub code: String,
+    pub discount_type: String,
     pub discount_percent: i16,
+    pub fixed_discount_cents: i64,
+    pub auto_apply: bool,
     pub min_subtotal_cents: i64,
     pub max_uses: i32,
     pub used_count: i32,
@@ -29,11 +32,22 @@ pub struct CouponDto {
 pub struct CreateCouponRequest {
     pub shop_id: Option<Uuid>,
     pub code: String,
+    #[serde(default = "default_discount_type")]
+    pub discount_type: String,
+    #[serde(default)]
     pub discount_percent: i16,
+    #[serde(default)]
+    pub fixed_discount_cents: i64,
+    #[serde(default)]
+    pub auto_apply: bool,
     #[serde(default)]
     pub min_subtotal_cents: i64,
     #[serde(default = "default_max_uses")]
     pub max_uses: i32,
+}
+
+fn default_discount_type() -> String {
+    "percent".to_string()
 }
 
 fn default_max_uses() -> i32 {
@@ -44,7 +58,7 @@ fn default_max_uses() -> i32 {
     get,
     path = "/api/v1/coupons",
     tag = "Coupons",
-    responses((status = 200, description = "Active promo coupons", body = [CouponDto]))
+    responses((status = 200, description = "Active promo coupons & auto-apply promotions", body = [CouponDto]))
 )]
 pub async fn list_coupons(State(state): State<AppState>) -> Result<Json<Vec<CouponDto>>, AppError> {
     let pool = state
@@ -54,7 +68,8 @@ pub async fn list_coupons(State(state): State<AppState>) -> Result<Json<Vec<Coup
 
     let coupons = sqlx::query_as::<_, CouponDto>(
         r#"
-        SELECT id, shop_id, code, discount_percent, min_subtotal_cents, max_uses, used_count, is_active, expires_at, created_at
+        SELECT id, shop_id, code, discount_type, discount_percent, fixed_discount_cents, auto_apply,
+               min_subtotal_cents, max_uses, used_count, is_active, expires_at, created_at
         FROM coupons
         WHERE is_active = TRUE
         ORDER BY created_at DESC
@@ -71,7 +86,7 @@ pub async fn list_coupons(State(state): State<AppState>) -> Result<Json<Vec<Coup
     path = "/api/v1/coupons",
     tag = "Coupons",
     request_body = CreateCouponRequest,
-    responses((status = 201, description = "Coupon created", body = CouponDto))
+    responses((status = 201, description = "Coupon or auto-apply promotion created", body = CouponDto))
 )]
 pub async fn create_coupon(
     State(state): State<AppState>,
@@ -94,11 +109,28 @@ pub async fn create_coupon(
             "coupon code must be at least 3 alphanumeric characters".to_string(),
         ));
     }
-    if !(1..=90).contains(&payload.discount_percent) {
+
+    let discount_type = payload.discount_type.trim().to_lowercase();
+    if discount_type != "percent" && discount_type != "fixed" {
         return Err(AppError::BadRequest(
-            "discount_percent must be between 1 and 90".to_string(),
+            "discount_type must be 'percent' or 'fixed'".to_string(),
         ));
     }
+    if discount_type == "percent" && !(1..=90).contains(&payload.discount_percent) {
+        return Err(AppError::BadRequest(
+            "discount_percent must be between 1 and 90 for percent coupons".to_string(),
+        ));
+    }
+    if discount_type == "fixed" && payload.fixed_discount_cents <= 0 {
+        return Err(AppError::BadRequest(
+            "fixed_discount_cents must be positive for fixed coupons".to_string(),
+        ));
+    }
+    let stored_percent = if discount_type == "fixed" {
+        1
+    } else {
+        payload.discount_percent
+    };
 
     if let Some(shop_id) = payload.shop_id {
         let owner_id: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
@@ -120,15 +152,19 @@ pub async fn create_coupon(
 
     let coupon = sqlx::query_as::<_, CouponDto>(
         r#"
-        INSERT INTO coupons (id, shop_id, code, discount_percent, min_subtotal_cents, max_uses)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id, shop_id, code, discount_percent, min_subtotal_cents, max_uses, used_count, is_active, expires_at, created_at
+        INSERT INTO coupons (id, shop_id, code, discount_type, discount_percent, fixed_discount_cents, auto_apply, min_subtotal_cents, max_uses)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING id, shop_id, code, discount_type, discount_percent, fixed_discount_cents, auto_apply,
+                  min_subtotal_cents, max_uses, used_count, is_active, expires_at, created_at
         "#,
     )
     .bind(Uuid::now_v7())
     .bind(payload.shop_id)
     .bind(&code)
-    .bind(payload.discount_percent)
+    .bind(&discount_type)
+    .bind(stored_percent)
+    .bind(payload.fixed_discount_cents)
+    .bind(payload.auto_apply)
     .bind(payload.min_subtotal_cents)
     .bind(payload.max_uses)
     .fetch_one(pool)

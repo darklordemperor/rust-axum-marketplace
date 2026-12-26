@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,10 +13,12 @@ use uuid::Uuid;
 use crate::{auth::AuthUser, error::AppError, state::AppState};
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/products/{id}/reviews",
-        get(list_product_reviews).post(upsert_product_review),
-    )
+    Router::new()
+        .route(
+            "/api/v1/products/{id}/reviews",
+            get(list_product_reviews).post(upsert_product_review),
+        )
+        .route("/api/v1/seller/reviews/{id}/reply", post(reply_to_review))
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -27,6 +29,10 @@ pub struct ReviewDto {
     pub buyer_name: String,
     pub rating: i16,
     pub comment: String,
+    pub verified_purchase: bool,
+    pub image_url: Option<String>,
+    pub seller_reply: Option<String>,
+    pub seller_replied_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -43,6 +49,12 @@ pub struct UpsertReviewRequest {
     pub rating: i16,
     #[serde(default)]
     pub comment: String,
+    pub image_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ReplyReviewRequest {
+    pub reply: String,
 }
 
 #[utoipa::path(
@@ -63,11 +75,12 @@ pub async fn list_product_reviews(
 
     let items = sqlx::query_as::<_, ReviewDto>(
         r#"
-        SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment, r.created_at
+        SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.product_id = $1
-        ORDER BY r.created_at DESC
+        ORDER BY r.verified_purchase DESC, r.created_at DESC
         "#,
     )
     .bind(product_id)
@@ -96,7 +109,7 @@ pub async fn list_product_reviews(
     tag = "Reviews",
     params(("id" = Uuid, Path, description = "Product ID")),
     request_body = UpsertReviewRequest,
-    responses((status = 201, description = "Review saved", body = ReviewDto))
+    responses((status = 201, description = "Review saved with verified-purchase check", body = ReviewDto))
 )]
 pub async fn upsert_product_review(
     State(state): State<AppState>,
@@ -125,12 +138,41 @@ pub async fn upsert_product_review(
         )));
     }
 
+    let verified_purchase: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM orders o
+            JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.buyer_id = $1
+              AND oi.product_id = $2
+              AND o.status IN ('paid', 'processing', 'shipped', 'delivered')
+        )
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    let image_url = payload
+        .image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     let review_id: Uuid = sqlx::query_scalar(
         r#"
-        INSERT INTO reviews (id, product_id, buyer_id, rating, comment)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO reviews (id, product_id, buyer_id, rating, comment, verified_purchase, image_url)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (product_id, buyer_id)
-        DO UPDATE SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, updated_at = NOW()
+        DO UPDATE SET
+            rating = EXCLUDED.rating,
+            comment = EXCLUDED.comment,
+            verified_purchase = EXCLUDED.verified_purchase,
+            image_url = COALESCE(EXCLUDED.image_url, reviews.image_url),
+            updated_at = NOW()
         RETURNING id
         "#,
     )
@@ -139,12 +181,15 @@ pub async fn upsert_product_review(
     .bind(auth.user_id)
     .bind(payload.rating)
     .bind(payload.comment.trim())
+    .bind(verified_purchase)
+    .bind(&image_url)
     .fetch_one(pool)
     .await?;
 
     let review = sqlx::query_as::<_, ReviewDto>(
         r#"
-        SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment, r.created_at
+        SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.id = $1
@@ -155,4 +200,73 @@ pub async fn upsert_product_review(
     .await?;
 
     Ok((StatusCode::CREATED, Json(review)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/seller/reviews/{id}/reply",
+    tag = "Reviews",
+    params(("id" = Uuid, Path, description = "Review ID")),
+    request_body = ReplyReviewRequest,
+    responses((status = 200, description = "Seller reply posted to review", body = ReviewDto))
+)]
+pub async fn reply_to_review(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(review_id): Path<Uuid>,
+    Json(payload): Json<ReplyReviewRequest>,
+) -> Result<Json<ReviewDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let reply = payload.reply.trim().to_string();
+    if reply.len() < 2 {
+        return Err(AppError::BadRequest(
+            "reply must be at least 2 characters".to_string(),
+        ));
+    }
+
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT s.owner_id
+        FROM reviews r
+        JOIN products p ON p.id = r.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE r.id = $1
+        "#,
+    )
+    .bind(review_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let owner = owner_id.ok_or_else(|| AppError::NotFound("review not found".to_string()))?;
+    if owner != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this review".to_string(),
+        ));
+    }
+
+    sqlx::query("UPDATE reviews SET seller_reply = $1, seller_replied_at = NOW() WHERE id = $2")
+        .bind(&reply)
+        .bind(review_id)
+        .execute(pool)
+        .await?;
+
+    let review = sqlx::query_as::<_, ReviewDto>(
+        r#"
+        SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
+        FROM reviews r
+        JOIN users u ON u.id = r.buyer_id
+        WHERE r.id = $1
+        "#,
+    )
+    .bind(review_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(review))
 }

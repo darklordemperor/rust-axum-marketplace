@@ -32,6 +32,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/verify-email", post(verify_email))
         .route("/api/v1/auth/forgot-password", post(forgot_password))
         .route("/api/v1/auth/reset-password", post(reset_password))
+        .route("/api/v1/auth/2fa/setup", post(setup_2fa))
+        .route("/api/v1/auth/2fa/verify", post(verify_2fa))
+        .route("/api/v1/auth/2fa/disable", post(disable_2fa))
+        .route("/api/v1/auth/sessions", get(list_active_sessions))
+        .route("/api/v1/auth/sessions/{id}", delete(revoke_session))
         .route("/api/v1/auth/me", get(me))
         .route(
             "/api/v1/addresses",
@@ -78,6 +83,39 @@ pub struct ForgotPasswordRequest {
 pub struct ResetPasswordRequest {
     pub token: String,
     pub new_password: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ActiveSessionDto {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TwoFaSetupResponse {
+    pub secret: String,
+    pub otpauth_uri: String,
+    pub current_dev_code: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VerifyTwoFaRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TwoFaStatusResponse {
+    pub totp_enabled: bool,
+}
+
+/// Computes a 6-digit RFC 6238-style TOTP code for a given secret and 30-second time step.
+pub fn compute_totp_code(secret: &str, unix_secs: u64) -> String {
+    use crate::modules::orders::compute_hmac_sha256_hex;
+    let step = (unix_secs / 30).to_be_bytes();
+    let hex = compute_hmac_sha256_hex(secret.as_bytes(), &step);
+    let num = u32::from_str_radix(&hex[..8], 16).unwrap_or(0) % 1_000_000;
+    format!("{num:06}")
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -752,6 +790,176 @@ pub async fn delete_address(
 
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound("address not found".to_string()));
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/2fa/setup",
+    tag = "Auth",
+    responses((status = 200, description = "Generated TOTP secret and otpauth URI", body = TwoFaSetupResponse))
+)]
+pub async fn setup_2fa(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<TwoFaSetupResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let secret = Uuid::now_v7().simple().to_string().to_uppercase();
+    sqlx::query("UPDATE users SET totp_secret = $1, updated_at = NOW() WHERE id = $2")
+        .bind(&secret)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    let now = Utc::now().timestamp().max(0) as u64;
+    let current_dev_code = compute_totp_code(&secret, now);
+    let otpauth_uri = format!(
+        "otpauth://totp/RustMarketplace:{}?secret={secret}&issuer=RustMarketplace",
+        auth.email
+    );
+
+    Ok(Json(TwoFaSetupResponse {
+        secret,
+        otpauth_uri,
+        current_dev_code,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/2fa/verify",
+    tag = "Auth",
+    request_body = VerifyTwoFaRequest,
+    responses((status = 200, description = "2FA TOTP verified and enabled", body = TwoFaStatusResponse))
+)]
+pub async fn verify_2fa(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<VerifyTwoFaRequest>,
+) -> Result<Json<TwoFaStatusResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let secret: Option<String> = sqlx::query_scalar("SELECT totp_secret FROM users WHERE id = $1")
+        .bind(auth.user_id)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+
+    let secret =
+        secret.ok_or_else(|| AppError::BadRequest("run /auth/2fa/setup first".to_string()))?;
+
+    let now = Utc::now().timestamp().max(0) as u64;
+    let code = payload.code.trim();
+    let valid = [now.saturating_sub(30), now, now + 30]
+        .iter()
+        .any(|t| compute_totp_code(&secret, *t) == code);
+
+    if !valid {
+        return Err(AppError::Unauthorized("invalid 2FA TOTP code".to_string()));
+    }
+
+    sqlx::query("UPDATE users SET totp_enabled = TRUE, updated_at = NOW() WHERE id = $1")
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(Json(TwoFaStatusResponse { totp_enabled: true }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/2fa/disable",
+    tag = "Auth",
+    responses((status = 200, description = "2FA TOTP disabled", body = TwoFaStatusResponse))
+)]
+pub async fn disable_2fa(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<TwoFaStatusResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "UPDATE users SET totp_enabled = FALSE, totp_secret = NULL, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .execute(pool)
+    .await?;
+
+    Ok(Json(TwoFaStatusResponse {
+        totp_enabled: false,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/sessions",
+    tag = "Auth",
+    responses((status = 200, description = "Active refresh-token sessions for current user", body = [ActiveSessionDto]))
+)]
+pub async fn list_active_sessions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ActiveSessionDto>>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ActiveSessionDto>(
+        r#"
+        SELECT id, created_at, expires_at
+        FROM refresh_tokens
+        WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+        ORDER BY created_at DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/auth/sessions/{id}",
+    tag = "Auth",
+    params(("id" = Uuid, Path, description = "Session ID")),
+    responses((status = 204, description = "Session revoked"))
+)]
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(session_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let res = sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(session_id)
+    .bind(auth.user_id)
+    .execute(pool)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("active session not found".to_string()));
     }
 
     Ok(StatusCode::NO_CONTENT)

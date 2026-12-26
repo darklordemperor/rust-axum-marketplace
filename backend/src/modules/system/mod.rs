@@ -1,25 +1,36 @@
 use axum::{
     Json, Router,
-    extract::{Multipart, State},
+    extract::{Multipart, Path, State},
     http::{StatusCode, header::CONTENT_TYPE},
     response::IntoResponse,
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{
+    auth::AuthUser, error::AppError, modules::commerce::record_audit_log, state::AppState,
+};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health_check))
         .route("/metrics", get(runtime_metrics))
         .route("/metrics/prometheus", get(prometheus_metrics))
+        .route("/api/v1/currency/rates", get(get_currency_rates))
         .route("/api/v1/system/outbox", get(list_outbox_events))
+        .route("/api/v1/admin/outbox/{id}/retry", post(retry_outbox_event))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CurrencyRatesResponse {
+    pub base: String,
+    pub rates: std::collections::BTreeMap<String, f64>,
+    pub cached: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -233,6 +244,90 @@ pub async fn list_outbox_events(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/currency/rates",
+    tag = "System",
+    responses((status = 200, description = "Redis-cached multi-currency display rates (THB base)", body = CurrencyRatesResponse))
+)]
+pub async fn get_currency_rates(
+    State(state): State<AppState>,
+) -> Result<Json<CurrencyRatesResponse>, AppError> {
+    const CACHE_KEY: &str = "system:currency:rates";
+    if let Some(redis) = &state.redis
+        && let Some(mut cached) = redis.get_json::<CurrencyRatesResponse>(CACHE_KEY).await
+    {
+        cached.cached = true;
+        return Ok(Json(cached));
+    }
+
+    let mut rates = std::collections::BTreeMap::new();
+    rates.insert("THB".to_string(), 1.0);
+    rates.insert("USD".to_string(), 0.029);
+    rates.insert("JPY".to_string(), 4.45);
+    rates.insert("EUR".to_string(), 0.027);
+
+    let resp = CurrencyRatesResponse {
+        base: "THB".to_string(),
+        rates,
+        cached: false,
+    };
+
+    if let Some(redis) = &state.redis {
+        redis.set_json_ex(CACHE_KEY, &resp, 300).await;
+    }
+
+    Ok(Json(resp))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/outbox/{id}/retry",
+    tag = "System",
+    params(("id" = Uuid, Path, description = "Outbox event ID")),
+    responses((status = 200, description = "Outbox event reset to pending for Kafka replay", body = OutboxEventDto))
+)]
+pub async fn retry_outbox_event(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(event_id): Path<Uuid>,
+) -> Result<Json<OutboxEventDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, OutboxEventDto>(
+        r#"
+        UPDATE outbox_events
+        SET status = 'pending', attempts = 0, published_at = NULL, last_error = NULL
+        WHERE id = $1
+        RETURNING id, aggregate_type, aggregate_id, topic, event_type, status, attempts, created_at, published_at
+        "#,
+    )
+    .bind(event_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("outbox event not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "outbox.replayed",
+        "outbox_event",
+        Some(event_id),
+        serde_json::json!({ "topic": row.topic, "event_type": row.event_type }),
+        None,
+    )
+    .await;
+
+    Ok(Json(row))
 }
 
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
