@@ -52,6 +52,50 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/settlements/{id}/status",
             patch(admin_update_settlement_status),
         )
+        // Batch 4: Immutable Admin & Seller Audit Logs
+        .route("/api/v1/admin/audit-logs", get(admin_list_audit_logs))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AuditLogDto {
+    pub id: Uuid,
+    pub actor_id: Uuid,
+    pub actor_role: String,
+    pub action: String,
+    pub resource_type: String,
+    pub resource_id: Option<Uuid>,
+    pub metadata: serde_json::Value,
+    pub request_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn record_audit_log(
+    pool: &sqlx::PgPool,
+    actor_id: Uuid,
+    actor_role: &str,
+    action: &str,
+    resource_type: &str,
+    resource_id: Option<Uuid>,
+    metadata: serde_json::Value,
+    request_id: Option<&str>,
+) {
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO audit_logs (id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor_id)
+    .bind(actor_role)
+    .bind(action)
+    .bind(resource_type)
+    .bind(resource_id)
+    .bind(metadata)
+    .bind(request_id)
+    .execute(pool)
+    .await;
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -224,6 +268,18 @@ pub async fn admin_update_shop_status(
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "shop.status_updated",
+        "shop",
+        Some(shop_id),
+        serde_json::json!({ "status": status }),
+        None,
+    )
+    .await;
 
     Ok(Json(row))
 }
@@ -911,5 +967,49 @@ pub async fn admin_update_settlement_status(
     .fetch_one(pool)
     .await?;
 
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "settlement.status_updated",
+        "settlement",
+        Some(settlement_id),
+        serde_json::json!({ "status": next_status, "payout_reference": payout_ref }),
+        None,
+    )
+    .await;
+
     Ok(Json(dto))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/audit-logs",
+    tag = "Commerce",
+    responses((status = 200, description = "Immutable admin and seller activity audit log", body = [AuditLogDto]))
+)]
+pub async fn admin_list_audit_logs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<AuditLogDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, AuditLogDto>(
+        r#"
+        SELECT id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id, created_at
+        FROM audit_logs
+        ORDER BY created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
 }

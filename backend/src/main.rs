@@ -102,6 +102,7 @@ async fn main() {
 
     spawn_outbox_worker(state.clone());
     spawn_kafka_consumer(state.clone());
+    marketplace_api::modules::orders::spawn_payment_reaper(state.clone());
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(addr)
