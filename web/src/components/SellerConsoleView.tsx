@@ -51,6 +51,8 @@ export function SellerConsoleView({ token }: Props) {
   const [shipTracking, setShipTracking] = useState('')
   const [qaDrafts, setQaDrafts] = useState<Record<string, string>>({})
   const [analyticsDays, setAnalyticsDays] = useState<7 | 30 | 90>(7)
+  const [tierMinQty, setTierMinQty] = useState('5')
+  const [tierPriceThb, setTierPriceThb] = useState('450')
 
   const [selectedShopId, setSelectedShopId] = useState('')
   const [prodTitle, setProdTitle] = useState('')
@@ -118,7 +120,9 @@ export function SellerConsoleView({ token }: Props) {
   const productsList = useQuery({
     queryKey: ['seller-products-picker'],
     queryFn: () =>
-      apiRequest<{ items: { id: string; title: string }[] }>('/api/v1/products?page_size=50'),
+      apiRequest<{ items: { id: string; title: string; price_cents: number }[] }>(
+        '/api/v1/products?page_size=50',
+      ),
   })
 
   const activeTargetProductId = targetProductId || productsList.data?.items?.[0]?.id || ''
@@ -246,6 +250,52 @@ export function SellerConsoleView({ token }: Props) {
     },
     onError: (e: Error) =>
       notifyToast({ title: 'Restock Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const upsertPriceTier = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/products/${activeTargetProductId}/price-tiers`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          min_qty: Math.max(2, Number(tierMinQty)),
+          unit_price_cents: Math.max(100, Math.round(Number(tierPriceThb) * 100)),
+        }),
+      }),
+    onSuccess: () => {
+      notifyToast({
+        title: 'Wholesale Tier Saved',
+        subtitle: `${tierMinQty}+ units @ ${tierPriceThb} THB/ea`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['product-price-tiers'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Tier Save Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const bulkAdjustCatalog = useMutation({
+    mutationFn: (pctDelta: number) => {
+      const sample = (productsList.data?.items ?? []).slice(0, 10)
+      return apiRequest<{ updated: number; skipped: number }>('/api/v1/seller/products/bulk', {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({
+          items: sample.map((p) => ({
+            product_id: p.id,
+            price_cents: Math.max(100, Math.round(p.price_cents * (1 + pctDelta))),
+          })),
+        }),
+      })
+    },
+    onSuccess: (res) => {
+      notifyToast({
+        title: 'Bulk Price Update Applied',
+        subtitle: `Updated ${res.updated} product(s) atomically`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['products'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Bulk Update Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const answerQuestion = useMutation({
@@ -1019,6 +1069,40 @@ export function SellerConsoleView({ token }: Props) {
                 + Gallery
               </button>
             </form>
+            <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
+              <input
+                type="number"
+                min="2"
+                value={tierMinQty}
+                onChange={(e) => setTierMinQty(e.target.value)}
+                placeholder="Min Qty"
+                className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+              />
+              <input
+                type="number"
+                min="1"
+                value={tierPriceThb}
+                onChange={(e) => setTierPriceThb(e.target.value)}
+                placeholder="Tier THB"
+                className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+              />
+              <button
+                type="button"
+                disabled={!activeTargetProductId || upsertPriceTier.isPending}
+                onClick={() => upsertPriceTier.mutate()}
+                className="rounded-lg bg-violet-500/20 px-2.5 py-1 text-xs font-semibold text-violet-300 hover:bg-violet-500/30"
+              >
+                + Wholesale Tier
+              </button>
+              <button
+                type="button"
+                disabled={bulkAdjustCatalog.isPending}
+                onClick={() => bulkAdjustCatalog.mutate(-0.05)}
+                className="ml-auto rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-amber-300 hover:border-amber-500"
+              >
+                Bulk -5% Sale
+              </button>
+            </div>
           </div>
         </section>
       </div>

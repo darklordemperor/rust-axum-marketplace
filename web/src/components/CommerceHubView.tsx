@@ -70,6 +70,7 @@ export function CommerceHubView({ token, role }: Props) {
   const [userSearch, setUserSearch] = useState('')
   const [userRoleFilter, setUserRoleFilter] = useState('')
   const [userPage, setUserPage] = useState(1)
+  const [auditFilter, setAuditFilter] = useState('')
 
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
@@ -596,16 +597,56 @@ export function CommerceHubView({ token, role }: Props) {
       )}
 
       {role === 'admin' && (
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-            <ShieldCheck className="h-4 w-4 text-amber-400" />
-            Immutable Admin &amp; Seller Audit Log ({auditLogs.data?.length ?? 0})
-          </h3>
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <ShieldCheck className="h-4 w-4 text-amber-400" />
+              Immutable Admin &amp; Seller Audit Log ({auditLogs.data?.length ?? 0})
+            </h3>
+            <div className="flex items-center gap-2">
+              <input
+                value={auditFilter}
+                onChange={(e) => setAuditFilter(e.target.value)}
+                placeholder="Filter action..."
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!token) return
+                  const res = await fetch('/api/v1/admin/audit-logs/export.csv', {
+                    headers: { Authorization: `Bearer ${token}` },
+                  })
+                  if (!res.ok) return
+                  const csv = await res.text()
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = 'audit-logs.csv'
+                  a.click()
+                  URL.revokeObjectURL(url)
+                  notifyToast({ title: 'Audit CSV Exported', subtitle: 'audit-logs.csv' })
+                }}
+                className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                <Download className="h-3 w-3 text-amber-400" />
+                Export CSV
+              </button>
+            </div>
+          </div>
           {auditLogs.data?.length === 0 ? (
             <p className="text-xs text-slate-400">No audit events recorded yet.</p>
           ) : (
             <ul className="space-y-1.5 text-xs">
-              {auditLogs.data?.slice(0, 15).map((log) => (
+              {auditLogs.data
+                ?.filter(
+                  (log) =>
+                    !auditFilter.trim() ||
+                    log.action.toLowerCase().includes(auditFilter.toLowerCase()),
+                )
+                .slice(0, 15)
+                .map((log) => (
                 <li
                   key={log.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"

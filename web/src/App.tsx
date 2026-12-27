@@ -144,6 +144,37 @@ export default function App() {
     localStorage.setItem('marketplace_theme_v1', theme)
   }, [theme])
 
+  // Batch 13: Auto-import ?shared_cart=<CODE> snapshot into local cart
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get('shared_cart')?.trim()
+    if (!code) return
+    void apiRequest<{ code: string; items: { product_id: string; quantity: number }[] }>(
+      `/api/v1/cart/shared/${encodeURIComponent(code)}`,
+    )
+      .then(async (shared) => {
+        const fetched = await Promise.all(
+          shared.items.map(async (it) => {
+            try {
+              const prod = await apiRequest<ProductSummary>(`/api/v1/products/${it.product_id}`)
+              return { product: prod, quantity: Math.max(1, it.quantity) } as CartItem
+            } catch {
+              return null
+            }
+          }),
+        )
+        const valid = fetched.filter((x): x is CartItem => x !== null)
+        if (valid.length > 0) {
+          setCart(valid)
+          setActiveTab('cart')
+          notifyToast({
+            title: `Shared Cart Imported (${shared.code})`,
+            subtitle: `${valid.length} item(s) added to your cart`,
+          })
+        }
+      })
+      .catch(() => {})
+  }, [])
+
   // Global Ctrl+K / Cmd+K Command Palette shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

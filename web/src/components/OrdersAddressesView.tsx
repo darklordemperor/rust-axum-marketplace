@@ -53,6 +53,17 @@ export function OrdersAddressesView({ token }: Props) {
     enabled: Boolean(token),
   })
 
+  const referrals = useQuery({
+    queryKey: ['my-referrals', token],
+    queryFn: () =>
+      apiRequest<{
+        referral_code: string
+        total_referrals: number
+        total_earned_cents: number
+      }>('/api/v1/referrals/me', { token }),
+    enabled: Boolean(token),
+  })
+
   const setup2fa = useMutation({
     mutationFn: () =>
       apiRequest<{ secret: string; otpauth_uri: string; current_dev_code: string }>(
@@ -568,6 +579,39 @@ export function OrdersAddressesView({ token }: Props) {
         </form>
 
         <div className="mt-6 space-y-3 border-t border-slate-800 pt-5">
+          {referrals.data && (
+            <div className="rounded-xl border border-emerald-800/50 bg-emerald-950/20 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-emerald-300">
+                    Invite Friends &amp; Earn +100 THB Wallet Credit
+                  </p>
+                  <p className="text-slate-400">
+                    Code:{' '}
+                    <strong className="font-mono text-slate-100">
+                      {referrals.data.referral_code}
+                    </strong>{' '}
+                    · {referrals.data.total_referrals} referral(s) · Earned{' '}
+                    {(referrals.data.total_earned_cents / 100).toLocaleString()} THB
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(referrals.data.referral_code)
+                    notifyToast({
+                      title: 'Referral Code Copied',
+                      subtitle: referrals.data.referral_code,
+                      tone: 'info',
+                    })
+                  }}
+                  className="rounded-lg bg-emerald-500/20 px-2.5 py-1 font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                >
+                  Copy Code
+                </button>
+              </div>
+            </div>
+          )}
           <h4 className="text-sm font-semibold text-slate-100">
             Account Security (2FA TOTP &amp; Active Sessions)
           </h4>

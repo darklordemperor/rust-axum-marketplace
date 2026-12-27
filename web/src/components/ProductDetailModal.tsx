@@ -29,6 +29,9 @@ export function ProductDetailModal({
   const [hoverRating, setHoverRating] = useState<number | null>(null)
   const [comment, setComment] = useState('')
   const [questionDraft, setQuestionDraft] = useState('')
+  const [targetPriceThb, setTargetPriceThb] = useState(
+    String(Math.max(1, Math.floor((product.price_cents * 0.9) / 100))),
+  )
   const [errMsg, setErrMsg] = useState<string | null>(null)
 
   useEffect(() => {
@@ -59,6 +62,24 @@ export function ProductDetailModal({
       apiRequest<{ id: string; min_qty: number; unit_price_cents: number }[]>(
         `/api/v1/products/${product.id}/price-tiers`,
       ),
+  })
+
+  const setPriceAlert = useMutation({
+    mutationFn: () =>
+      apiRequest<void>(`/api/v1/products/${product.id}/price-alert`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          target_price_cents: Math.max(100, Math.round(Number(targetPriceThb) * 100)),
+        }),
+      }),
+    onSuccess: () =>
+      notifyToast({
+        title: 'Price-Drop Alert Armed',
+        subtitle: `We will notify you if price drops to ≤ ${targetPriceThb} THB`,
+      }),
+    onError: (e: Error) =>
+      notifyToast({ title: 'Alert Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const askQuestion = useMutation({
@@ -222,6 +243,28 @@ export function ProductDetailModal({
         <p className="mb-4 text-sm text-slate-300">
           {product.description || 'No description provided.'}
         </p>
+
+        {token && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <span className="text-slate-300">Alert me if price drops to ≤</span>
+            <input
+              type="number"
+              min="1"
+              value={targetPriceThb}
+              onChange={(e) => setTargetPriceThb(e.target.value)}
+              className="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs"
+            />
+            <span className="text-slate-400">THB</span>
+            <button
+              type="button"
+              disabled={setPriceAlert.isPending}
+              onClick={() => setPriceAlert.mutate()}
+              className="ml-auto rounded-lg bg-sky-500/20 px-3 py-1 font-semibold text-sky-300 hover:bg-sky-500/30"
+            >
+              Set Price Alert
+            </button>
+          </div>
+        )}
 
         {priceTiers.data && priceTiers.data.length > 0 && (
           <div className="mb-4 rounded-xl border border-emerald-800/50 bg-emerald-950/20 p-3">
