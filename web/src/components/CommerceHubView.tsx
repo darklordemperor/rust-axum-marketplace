@@ -71,6 +71,8 @@ export function CommerceHubView({ token, role }: Props) {
   const [userRoleFilter, setUserRoleFilter] = useState('')
   const [userPage, setUserPage] = useState(1)
   const [auditFilter, setAuditFilter] = useState('')
+  const [giftCode, setGiftCode] = useState('')
+  const [createdGiftCode, setCreatedGiftCode] = useState<string | null>(null)
 
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
@@ -133,6 +135,44 @@ export function CommerceHubView({ token, role }: Props) {
     },
     onError: (e: Error) =>
       notifyToast({ title: 'Verify Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const issueGiftCard = useMutation({
+    mutationFn: () =>
+      apiRequest<{ code: string; initial_cents: number }>('/api/v1/gift-cards', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ amount_cents: 50_000 }),
+      }),
+    onSuccess: (res) => {
+      setCreatedGiftCode(res.code)
+      setGiftCode(res.code)
+      notifyToast({
+        title: 'Gift Card Issued (500 THB)',
+        subtitle: res.code,
+      })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Issue Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const redeemGiftCard = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/gift-cards/redeem', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ code: giftCode }),
+      }),
+    onSuccess: () => {
+      setGiftCode('')
+      notifyToast({
+        title: 'Gift Card Redeemed',
+        subtitle: 'Wallet balance credited immediately',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Redeem Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const updateUserRole = useMutation({
@@ -420,6 +460,45 @@ export function CommerceHubView({ token, role }: Props) {
               ))}
             </ul>
           )}
+        </section>
+      )}
+
+      {token && (
+        <section className="rounded-xl border border-emerald-800/40 bg-slate-900/60 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-emerald-300">
+              Digital Gift Cards (Issue &amp; Redeem to Wallet)
+            </h3>
+            <button
+              type="button"
+              disabled={issueGiftCard.isPending}
+              onClick={() => issueGiftCard.mutate()}
+              className="rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
+            >
+              + Issue 500 THB Gift Card
+            </button>
+          </div>
+          {createdGiftCode && (
+            <p className="font-mono text-xs text-sky-300">
+              Latest Issued Code: <strong>{createdGiftCode}</strong>
+            </p>
+          )}
+          <div className="flex gap-2">
+            <input
+              value={giftCode}
+              onChange={(e) => setGiftCode(e.target.value)}
+              placeholder="Enter Gift Card code (e.g. GIFT-XXXX-XXXX)"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs uppercase"
+            />
+            <button
+              type="button"
+              disabled={giftCode.trim().length < 6 || redeemGiftCard.isPending}
+              onClick={() => redeemGiftCard.mutate()}
+              className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+            >
+              Redeem
+            </button>
+          </div>
         </section>
       )}
 

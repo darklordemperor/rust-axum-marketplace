@@ -123,6 +123,16 @@ export function OrdersAddressesView({ token }: Props) {
     enabled: Boolean(token),
   })
 
+  const buyAgain = useQuery({
+    queryKey: ['buy-again', token],
+    queryFn: () =>
+      apiRequest<{ id: string; title: string; price_cents: number; currency: string; stock: number }[]>(
+        '/api/v1/orders/buy-again',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
   const returns = useQuery({
     queryKey: ['returns', token],
     queryFn: () => apiRequest<ReturnRequestDto[]>('/api/v1/returns', { token }),
@@ -579,6 +589,24 @@ export function OrdersAddressesView({ token }: Props) {
         </form>
 
         <div className="mt-6 space-y-3 border-t border-slate-800 pt-5">
+          {buyAgain.data && buyAgain.data.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs space-y-2">
+              <p className="font-semibold text-sky-300">
+                Buy Again ({buyAgain.data.length} previously purchased)
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {buyAgain.data.slice(0, 6).map((item) => (
+                  <a
+                    key={item.id}
+                    href={`/?product=${item.id}`}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-emerald-500"
+                  >
+                    {item.title} · {(item.price_cents / 100).toLocaleString()} {item.currency}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
           {referrals.data && (
             <div className="rounded-xl border border-emerald-800/50 bg-emerald-950/20 p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">

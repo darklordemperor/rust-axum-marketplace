@@ -53,6 +53,10 @@ export function SellerConsoleView({ token }: Props) {
   const [analyticsDays, setAnalyticsDays] = useState<7 | 30 | 90>(7)
   const [tierMinQty, setTierMinQty] = useState('5')
   const [tierPriceThb, setTierPriceThb] = useState('450')
+  const [whUrl, setWhUrl] = useState('')
+  const [whSecret, setWhSecret] = useState('shop-webhook-secret-123')
+  const [apiKeyName, setApiKeyName] = useState('')
+  const [lastRawKey, setLastRawKey] = useState<string | null>(null)
 
   const [selectedShopId, setSelectedShopId] = useState('')
   const [prodTitle, setProdTitle] = useState('')
@@ -230,6 +234,75 @@ export function SellerConsoleView({ token }: Props) {
           currency: string
         }[]
       >('/api/v1/seller/inventory/alerts', { token }),
+  })
+
+  const webhooks = useQuery({
+    queryKey: ['seller-webhooks', token],
+    queryFn: () =>
+      apiRequest<{ id: string; shop_id: string; target_url: string; events: string[] }[]>(
+        '/api/v1/seller/webhooks',
+        { token },
+      ),
+  })
+
+  const apiKeys = useQuery({
+    queryKey: ['seller-api-keys', token],
+    queryFn: () =>
+      apiRequest<{ id: string; name: string; key_prefix: string; created_at: string }[]>(
+        '/api/v1/seller/api-keys',
+        { token },
+      ),
+  })
+
+  const createWebhook = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/webhooks', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          target_url: whUrl,
+          signing_secret: whSecret,
+        }),
+      }),
+    onSuccess: () => {
+      setWhUrl('')
+      notifyToast({ title: 'Webhook Registered', subtitle: 'HMAC-SHA256 signing active' })
+      void queryClient.invalidateQueries({ queryKey: ['seller-webhooks'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Webhook Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const testWebhook = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<{ status_code: number | null; latency_ms: number; error_message: string | null }>(
+        `/api/v1/seller/webhooks/${id}/test`,
+        { method: 'POST', token },
+      ),
+    onSuccess: (res) =>
+      notifyToast({
+        title: res.status_code ? `Ping HTTP ${res.status_code}` : 'Ping Logged (Unreachable)',
+        subtitle: `Latency: ${res.latency_ms}ms`,
+        tone: res.status_code && res.status_code < 400 ? 'success' : 'info',
+      }),
+  })
+
+  const createApiKey = useMutation({
+    mutationFn: () =>
+      apiRequest<{ raw_key: string; name: string }>('/api/v1/seller/api-keys', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ name: apiKeyName }),
+      }),
+    onSuccess: (res) => {
+      setApiKeyName('')
+      setLastRawKey(res.raw_key)
+      notifyToast({ title: 'B2B API Key Created', subtitle: 'Copy key now — shown once only' })
+      void queryClient.invalidateQueries({ queryKey: ['seller-api-keys'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Key Create Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const quickRestock = useMutation({
@@ -1393,6 +1466,92 @@ export function SellerConsoleView({ token }: Props) {
           </ul>
         )}
       </section>
+
+      {/* Developer Console: Outbound Webhooks & B2B API Keys */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Outbound Shop Webhooks ({webhooks.data?.length ?? 0})
+          </h3>
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={whUrl}
+              onChange={(e) => setWhUrl(e.target.value)}
+              placeholder="https://erp.example.com/webhook"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            />
+            <input
+              value={whSecret}
+              onChange={(e) => setWhSecret(e.target.value)}
+              placeholder="Signing secret"
+              className="w-40 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs"
+            />
+            <button
+              type="button"
+              disabled={!activeShopId || !whUrl.trim() || createWebhook.isPending}
+              onClick={() => createWebhook.mutate()}
+              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+            >
+              Add
+            </button>
+          </div>
+          <ul className="space-y-1.5 text-xs">
+            {webhooks.data?.map((wh) => (
+              <li
+                key={wh.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+              >
+                <span className="truncate font-mono text-slate-300">{wh.target_url}</span>
+                <button
+                  type="button"
+                  onClick={() => testWebhook.mutate(wh.id)}
+                  className="shrink-0 rounded bg-sky-500/20 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-sky-500/30"
+                >
+                  Send Test Ping
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-slate-100">
+            B2B Merchant API Keys (`X-Api-Key`) ({apiKeys.data?.length ?? 0})
+          </h3>
+          <div className="flex gap-2">
+            <input
+              value={apiKeyName}
+              onChange={(e) => setApiKeyName(e.target.value)}
+              placeholder="Key label (e.g. ERP Sync)"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              disabled={apiKeyName.trim().length < 2 || createApiKey.isPending}
+              onClick={() => createApiKey.mutate()}
+              className="rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+            >
+              Generate Key
+            </button>
+          </div>
+          {lastRawKey && (
+            <p className="break-all rounded-lg border border-emerald-700/50 bg-emerald-950/30 p-2 font-mono text-[11px] text-emerald-300">
+              {lastRawKey}
+            </p>
+          )}
+          <ul className="space-y-1.5 text-xs">
+            {apiKeys.data?.map((k) => (
+              <li
+                key={k.id}
+                className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-1.5"
+              >
+                <span className="font-medium text-slate-200">{k.name}</span>
+                <span className="font-mono text-slate-400">{k.key_prefix}…</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
     </div>
   )
 }

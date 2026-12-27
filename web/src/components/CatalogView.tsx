@@ -187,6 +187,12 @@ export function CatalogView({
     staleTime: 60_000,
   })
 
+  const trending = useQuery({
+    queryKey: ['products-trending'],
+    queryFn: () => apiRequest<ProductSummary[]>('/api/v1/products/trending'),
+    staleTime: 60_000,
+  })
+
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1)
 
   const suggestions = useQuery({
@@ -555,6 +561,40 @@ export function CatalogView({
             Verified Shop Items: {facets.data.verified_shop_count.toLocaleString()}
           </span>
         </div>
+      )}
+
+      {trending.data && trending.data.length > 0 && !debouncedSearch && page === 1 && (
+        <section className="rounded-xl border border-amber-800/40 bg-slate-900/50 p-3.5">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
+            Trending Now (7-Day Top Picks)
+          </p>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {trending.data.slice(0, 6).map((tp) => (
+              <button
+                key={tp.id}
+                type="button"
+                onClick={() => openProduct(tp)}
+                className="flex w-52 shrink-0 items-center gap-2.5 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-amber-500/50"
+              >
+                {tp.image_url && (
+                  <img
+                    src={tp.image_url}
+                    alt={tp.title}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-10 w-10 shrink-0 rounded object-cover"
+                  />
+                )}
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-slate-100">{tp.title}</p>
+                  <p className="font-mono text-[11px] text-emerald-400">
+                    {formatDisplayPrice(tp.price_cents, currency, rates)}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
       {products.isLoading && <ProductGridSkeleton count={6} />}
