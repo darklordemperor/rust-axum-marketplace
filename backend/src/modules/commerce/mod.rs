@@ -68,6 +68,19 @@ pub fn router() -> Router<AppState> {
             get(list_shop_webhooks).post(create_shop_webhook),
         )
         .route("/api/v1/seller/webhooks/{id}", delete(delete_shop_webhook))
+        .route(
+            "/api/v1/seller/webhooks/{id}/deliveries",
+            get(list_webhook_deliveries),
+        )
+        .route("/api/v1/seller/webhooks/{id}/test", post(test_shop_webhook))
+        // Batch 14: Digital Gift Cards & B2B Merchant API Keys
+        .route("/api/v1/gift-cards", post(create_gift_card))
+        .route("/api/v1/gift-cards/redeem", post(redeem_gift_card))
+        .route(
+            "/api/v1/seller/api-keys",
+            get(list_api_keys).post(create_api_key),
+        )
+        .route("/api/v1/seller/api-keys/{id}", delete(revoke_api_key))
         // Batch 7: Admin User Directory (500 Users)
         .route("/api/v1/admin/users", get(admin_list_users))
         .route(
@@ -1293,6 +1306,382 @@ pub async fn delete_shop_webhook(
     .bind(&auth.role)
     .execute(pool)
     .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WebhookDeliveryDto {
+    pub id: Uuid,
+    pub webhook_id: Uuid,
+    pub event_type: String,
+    pub status_code: Option<i32>,
+    pub latency_ms: i32,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn list_webhook_deliveries(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(webhook_id): Path<Uuid>,
+) -> Result<Json<Vec<WebhookDeliveryDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, WebhookDeliveryDto>(
+        r#"
+        SELECT d.id, d.webhook_id, d.event_type, d.status_code, d.latency_ms, d.error_message, d.created_at
+        FROM webhook_deliveries d
+        JOIN shop_webhooks w ON w.id = d.webhook_id
+        JOIN shops s ON s.id = w.shop_id
+        WHERE d.webhook_id = $1 AND (s.owner_id = $2 OR $3 = 'admin')
+        ORDER BY d.created_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(webhook_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn test_shop_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(webhook_id): Path<Uuid>,
+) -> Result<Json<WebhookDeliveryDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT s.owner_id, w.target_url, w.signing_secret FROM shop_webhooks w JOIN shops s ON s.id = w.shop_id WHERE w.id = $1",
+    )
+    .bind(webhook_id)
+    .fetch_optional(pool)
+    .await?;
+    let (owner_id, target_url, secret) =
+        row.ok_or_else(|| AppError::NotFound("webhook not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this webhook".to_string(),
+        ));
+    }
+
+    let body = serde_json::json!({
+        "event": "webhook.test",
+        "webhook_id": webhook_id,
+        "timestamp": Utc::now().to_rfc3339()
+    })
+    .to_string();
+    let sig = sign_outbound_webhook(&secret, body.as_bytes());
+    let started = std::time::Instant::now();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap_or_default();
+
+    let (status_code, error_message) = match client
+        .post(&target_url)
+        .header("Content-Type", "application/json")
+        .header("X-Marketplace-Event", "webhook.test")
+        .header("X-Marketplace-Signature", sig)
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(resp) => (Some(i32::from(resp.status().as_u16())), None),
+        Err(err) => (None, Some(err.to_string())),
+    };
+    let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+
+    let delivery = sqlx::query_as::<_, WebhookDeliveryDto>(
+        r#"
+        INSERT INTO webhook_deliveries (id, webhook_id, event_type, status_code, latency_ms, error_message)
+        VALUES ($1, $2, 'webhook.test', $3, $4, $5)
+        RETURNING id, webhook_id, event_type, status_code, latency_ms, error_message, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(webhook_id)
+    .bind(status_code)
+    .bind(latency_ms)
+    .bind(&error_message)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(delivery))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateGiftCardRequest {
+    pub amount_cents: i64,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct GiftCardDto {
+    pub code: String,
+    pub initial_cents: i64,
+    pub remaining_cents: i64,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RedeemGiftCardRequest {
+    pub code: String,
+}
+
+pub async fn create_gift_card(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateGiftCardRequest>,
+) -> Result<(StatusCode, Json<GiftCardDto>), AppError> {
+    if payload.amount_cents < 10_000 || payload.amount_cents > 5_000_000 {
+        return Err(AppError::BadRequest(
+            "amount_cents must be between 10,000 (100 THB) and 5,000,000 (50,000 THB)".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let raw = Uuid::now_v7().simple().to_string().to_uppercase();
+    let code = format!("GIFT-{}-{}", &raw[raw.len() - 8..raw.len() - 4], &raw[raw.len() - 4..]);
+    let expires_at = Utc::now() + chrono::Duration::days(365);
+
+    let dto = sqlx::query_as::<_, GiftCardDto>(
+        r#"
+        INSERT INTO gift_cards (code, initial_cents, remaining_cents, created_by, expires_at)
+        VALUES ($1, $2, $2, $3, $4)
+        RETURNING code, initial_cents, remaining_cents, expires_at, created_at
+        "#,
+    )
+    .bind(&code)
+    .bind(payload.amount_cents)
+    .bind(auth.user_id)
+    .bind(expires_at)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn redeem_gift_card(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<RedeemGiftCardRequest>,
+) -> Result<Json<WalletResponse>, AppError> {
+    let code = payload.code.trim().to_uppercase();
+    if code.len() < 6 {
+        return Err(AppError::BadRequest("invalid gift card code".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(i64, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT remaining_cents, expires_at, redeemed_at FROM gift_cards WHERE UPPER(code) = $1 FOR UPDATE",
+    )
+    .bind(&code)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (remaining_cents, expires_at, redeemed_at) =
+        row.ok_or_else(|| AppError::NotFound("gift card not found".to_string()))?;
+    if redeemed_at.is_some() || remaining_cents <= 0 {
+        return Err(AppError::Conflict(
+            "gift card has already been redeemed".to_string(),
+        ));
+    }
+    if expires_at < Utc::now() {
+        return Err(AppError::BadRequest("gift card has expired".to_string()));
+    }
+
+    sqlx::query(
+        "UPDATE gift_cards SET remaining_cents = 0, redeemed_by = $2, redeemed_at = NOW() WHERE UPPER(code) = $1",
+    )
+    .bind(&code)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO wallet_accounts (user_id, balance_cents, points)
+        VALUES ($1, $2, 0)
+        ON CONFLICT (user_id)
+        DO UPDATE SET balance_cents = wallet_accounts.balance_cents + EXCLUDED.balance_cents, updated_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(remaining_cents)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, 0, 'gift_card_redeem')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(remaining_cents)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "gift_card.redeemed",
+        "gift_card",
+        None,
+        serde_json::json!({ "code": code, "amount_cents": remaining_cents }),
+        None,
+    )
+    .await;
+
+    get_my_wallet(State(state), auth).await
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ApiKeyDto {
+    pub id: Uuid,
+    pub name: String,
+    pub key_prefix: String,
+    pub scopes: Vec<String>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateApiKeyRequest {
+    pub name: String,
+    pub scopes: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CreatedApiKeyResponse {
+    pub id: Uuid,
+    pub name: String,
+    pub key_prefix: String,
+    pub raw_key: String,
+    pub scopes: Vec<String>,
+}
+
+pub async fn list_api_keys(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ApiKeyDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ApiKeyDto>(
+        "SELECT id, name, key_prefix, scopes, last_used_at, created_at FROM api_keys WHERE user_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_api_key(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateApiKeyRequest>,
+) -> Result<(StatusCode, Json<CreatedApiKeyResponse>), AppError> {
+    auth.require_seller_or_admin()?;
+    let name = payload.name.trim().to_string();
+    if name.len() < 2 {
+        return Err(AppError::BadRequest(
+            "API key name must be at least 2 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let raw_key = format!(
+        "mk_live_{}{}",
+        Uuid::now_v7().simple(),
+        Uuid::now_v7().simple()
+    );
+    let key_prefix = raw_key[..16].to_string();
+    let key_hash = crate::auth::hash_refresh_token(&raw_key);
+    let scopes = payload
+        .scopes
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| vec!["read:orders".to_string(), "write:products".to_string()]);
+    let id = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, scopes) VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(&name)
+    .bind(&key_prefix)
+    .bind(&key_hash)
+    .bind(&scopes)
+    .execute(pool)
+    .await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "api_key.created",
+        "api_key",
+        Some(id),
+        serde_json::json!({ "name": name, "prefix": key_prefix }),
+        None,
+    )
+    .await;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedApiKeyResponse {
+            id,
+            name,
+            key_prefix,
+            raw_key,
+            scopes,
+        }),
+    ))
+}
+
+pub async fn revoke_api_key(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(key_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("UPDATE api_keys SET revoked_at = NOW() WHERE id = $1 AND user_id = $2")
+        .bind(key_id)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
 
     Ok(StatusCode::NO_CONTENT)
 }

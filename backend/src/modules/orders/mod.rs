@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
             post(expire_stale_payment_intents),
         )
         .route("/api/v1/orders", get(list_my_orders))
+        .route("/api/v1/orders/buy-again", get(list_buy_again_products))
         .route("/api/v1/orders/{id}/invoice", get(get_order_invoice))
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
@@ -986,6 +987,43 @@ pub async fn create_checkout(
     .await?;
 
     let orders = hydrate_orders(pool, rows).await?;
+
+    // Batch 14: Real-time Anti-Fraud Checkout Risk Scoring
+    let orders_10m: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orders WHERE buyer_id = $1 AND created_at >= NOW() - INTERVAL '10 minutes'",
+    )
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    let age_hours: i64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (NOW() - created_at))::BIGINT / 3600 FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(48);
+    let total_qty: i32 = payload.items.iter().map(|i| i.quantity).sum();
+    let risk = crate::infra::risk::assess_checkout_risk(&crate::infra::risk::CheckoutRiskInput {
+        total_cents: final_total,
+        item_count: total_qty,
+        orders_last_10m: orders_10m,
+        account_age_hours: age_hours,
+    });
+    if risk.flagged {
+        state.metrics.inc_high_risk_checkout();
+        record_audit_log(
+            pool,
+            auth.user_id,
+            &auth.role,
+            "checkout.high_risk_flagged",
+            "checkout",
+            Some(checkout_id),
+            serde_json::json!({ "score": risk.score, "reasons": risk.reasons, "total_cents": final_total }),
+            None,
+        )
+        .await;
+    }
 
     Ok((
         StatusCode::CREATED,
@@ -2739,4 +2777,37 @@ pub async fn get_shared_cart(
         expires_at,
         items,
     }))
+}
+
+/// Returns up to 12 distinct active products previously purchased by the buyer for 1-click reorder.
+pub async fn list_buy_again_products(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<crate::modules::catalog::ProductSummaryDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, crate::modules::catalog::ProductSummaryDto>(
+        r#"
+        SELECT p.id, p.shop_id, p.category_id, p.title, p.slug, p.description, p.image_url,
+               p.price_cents, TRIM(p.currency) AS currency, p.stock, p.is_active, p.created_at
+        FROM products p
+        JOIN (
+            SELECT oi.product_id, MAX(o.created_at) AS last_bought
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE o.buyer_id = $1 AND o.status NOT IN ('cancelled', 'refunded')
+            GROUP BY oi.product_id
+        ) recent ON recent.product_id = p.id
+        WHERE p.is_active = TRUE
+        ORDER BY recent.last_bought DESC
+        LIMIT 12
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

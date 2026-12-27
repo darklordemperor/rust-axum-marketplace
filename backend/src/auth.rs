@@ -114,6 +114,49 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        // Batch 14: Support B2B Merchant API Key authentication via X-Api-Key
+        if let Some(raw_key) = parts
+            .headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let pool = state.db.as_ref().ok_or_else(|| {
+                AppError::ServiceUnavailable("Database is not connected".to_string())
+            })?;
+            let key_hash = hash_refresh_token(raw_key);
+            let row: Option<(Uuid, Uuid, String, String, bool)> = sqlx::query_as(
+                r#"
+                SELECT k.id, u.id, u.email, u.role, u.is_suspended
+                FROM api_keys k
+                JOIN users u ON u.id = k.user_id
+                WHERE k.key_hash = $1 AND k.revoked_at IS NULL
+                "#,
+            )
+            .bind(&key_hash)
+            .fetch_optional(pool)
+            .await?;
+
+            let (key_id, user_id, email, role, is_suspended) =
+                row.ok_or_else(|| AppError::Unauthorized("invalid or revoked API key".to_string()))?;
+            if is_suspended {
+                return Err(AppError::Forbidden("account is suspended".to_string()));
+            }
+            let _ = sqlx::query("UPDATE api_keys SET last_used_at = NOW() WHERE id = $1")
+                .bind(key_id)
+                .execute(pool)
+                .await;
+
+            return Ok(AuthUser {
+                jti: key_id,
+                user_id,
+                email,
+                role,
+                exp: (Utc::now().timestamp() + 3600) as usize,
+            });
+        }
+
         let header = parts
             .headers
             .get(AUTHORIZATION)

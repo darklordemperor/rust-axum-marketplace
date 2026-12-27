@@ -268,6 +268,7 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
     let auth_lockouts = state.metrics.auth_lockouts_total.load(ord);
     let refresh_reuse = state.metrics.refresh_reuse_detected_total.load(ord);
     let webhook_replays = state.metrics.webhook_replays_blocked_total.load(ord);
+    let high_risk = state.metrics.high_risk_checkouts_total.load(ord);
     let (pool_size, pool_idle) = match &state.db {
         Some(pool) => (pool.size(), pool.num_idle()),
         None => (0, 0),
@@ -338,7 +339,10 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
          marketplace_refresh_reuse_detected_total {refresh_reuse}\n\
          # HELP marketplace_webhook_replays_blocked_total Payment webhook replay attempts blocked\n\
          # TYPE marketplace_webhook_replays_blocked_total counter\n\
-         marketplace_webhook_replays_blocked_total {webhook_replays}\n",
+         marketplace_webhook_replays_blocked_total {webhook_replays}\n\
+         # HELP marketplace_high_risk_checkouts_total High-risk checkouts flagged by anti-fraud scoring\n\
+         # TYPE marketplace_high_risk_checkouts_total counter\n\
+         marketplace_high_risk_checkouts_total {high_risk}\n",
         b0 = buckets[0],
         b1 = buckets[1],
         b2 = buckets[2],

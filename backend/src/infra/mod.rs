@@ -7,5 +7,6 @@ pub mod outbox;
 pub mod ratelimit;
 pub mod redis;
 pub mod resilience;
+pub mod risk;
 pub mod singleflight;
 pub mod storage;

@@ -91,6 +91,7 @@ pub struct RuntimeMetrics {
     pub auth_lockouts_total: AtomicU64,
     pub refresh_reuse_detected_total: AtomicU64,
     pub webhook_replays_blocked_total: AtomicU64,
+    pub high_risk_checkouts_total: AtomicU64,
     pub status_2xx: AtomicU64,
     pub status_4xx: AtomicU64,
     pub status_5xx: AtomicU64,
@@ -127,6 +128,7 @@ impl RuntimeMetrics {
             auth_lockouts_total: AtomicU64::new(0),
             refresh_reuse_detected_total: AtomicU64::new(0),
             webhook_replays_blocked_total: AtomicU64::new(0),
+            high_risk_checkouts_total: AtomicU64::new(0),
             status_2xx: AtomicU64::new(0),
             status_4xx: AtomicU64::new(0),
             status_5xx: AtomicU64::new(0),
@@ -164,6 +166,11 @@ impl RuntimeMetrics {
 
     pub fn inc_webhook_replay_blocked(&self) {
         self.webhook_replays_blocked_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_high_risk_checkout(&self) {
+        self.high_risk_checkouts_total
             .fetch_add(1, Ordering::Relaxed);
     }
 

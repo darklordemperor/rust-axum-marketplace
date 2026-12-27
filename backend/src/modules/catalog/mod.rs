@@ -22,6 +22,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/products", get(list_products).post(create_product))
         .route("/api/v1/products/suggest", get(suggest_products))
         .route("/api/v1/products/facets", get(get_product_facets))
+        .route("/api/v1/products/trending", get(list_trending_products))
         .route(
             "/api/v1/products/{id}/price-tiers",
             get(list_price_tiers).post(upsert_price_tier),
@@ -2079,6 +2080,56 @@ pub async fn subscribe_price_alert(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Redis-cached (60s) trending products ranked by recent 7-day sales & funnel engagement.
+pub async fn list_trending_products(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ProductSummaryDto>>, AppError> {
+    const TRENDING_KEY: &str = "catalog:trending:v1";
+    if let Some(redis) = &state.redis
+        && let Some(cached) = redis.get_json::<Vec<ProductSummaryDto>>(TRENDING_KEY).await
+    {
+        state.metrics.inc_cache_hit();
+        return Ok(Json(cached));
+    }
+
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductSummaryDto>(
+        r#"
+        SELECT p.id, p.shop_id, p.category_id, p.title, p.slug, p.description, p.image_url,
+               p.price_cents, TRIM(p.currency) AS currency, p.stock, p.is_active, p.created_at
+        FROM products p
+        LEFT JOIN (
+            SELECT oi.product_id, SUM(oi.quantity)::BIGINT * 5 AS sales_score
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE o.created_at >= NOW() - INTERVAL '7 days'
+              AND o.status NOT IN ('cancelled', 'refunded')
+            GROUP BY oi.product_id
+        ) s ON s.product_id = p.id
+        LEFT JOIN (
+            SELECT product_id, COUNT(*)::BIGINT AS eng_score
+            FROM analytics_events
+            WHERE created_at >= NOW() - INTERVAL '7 days' AND product_id IS NOT NULL
+            GROUP BY product_id
+        ) a ON a.product_id = p.id
+        WHERE p.is_active = TRUE AND p.stock > 0
+        ORDER BY (COALESCE(s.sales_score, 0) + COALESCE(a.eng_score, 0)) DESC, p.created_at DESC
+        LIMIT 8
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    if let Some(redis) = &state.redis {
+        redis.set_json_ex(TRENDING_KEY, &rows, 60).await;
+    }
+
+    Ok(Json(rows))
 }
 
 #[utoipa::path(
