@@ -26,6 +26,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/notifications/stream", get(stream_notifications))
         .route("/api/v1/notifications/read-all", post(mark_all_read))
         .route("/api/v1/notifications/{id}/read", patch(mark_read))
+        .route(
+            "/api/v1/notifications/preferences",
+            get(get_notification_prefs).put(update_notification_prefs),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -175,4 +179,71 @@ pub async fn mark_all_read(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct NotificationPrefsDto {
+    pub order_updates: bool,
+    pub price_drops: bool,
+    pub back_in_stock: bool,
+    pub promotions: bool,
+}
+
+pub async fn get_notification_prefs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<NotificationPrefsDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, NotificationPrefsDto>(
+        "SELECT order_updates, price_drops, back_in_stock, promotions FROM user_notification_prefs WHERE user_id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&pool)
+    .await?
+    .unwrap_or(NotificationPrefsDto {
+        order_updates: true,
+        price_drops: true,
+        back_in_stock: true,
+        promotions: true,
+    });
+
+    Ok(Json(row))
+}
+
+pub async fn update_notification_prefs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<NotificationPrefsDto>,
+) -> Result<Json<NotificationPrefsDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, NotificationPrefsDto>(
+        r#"
+        INSERT INTO user_notification_prefs (user_id, order_updates, price_drops, back_in_stock, promotions, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (user_id)
+        DO UPDATE SET
+            order_updates = EXCLUDED.order_updates,
+            price_drops = EXCLUDED.price_drops,
+            back_in_stock = EXCLUDED.back_in_stock,
+            promotions = EXCLUDED.promotions,
+            updated_at = NOW()
+        RETURNING order_updates, price_drops, back_in_stock, promotions
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(payload.order_updates)
+    .bind(payload.price_drops)
+    .bind(payload.back_in_stock)
+    .bind(payload.promotions)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(row))
 }

@@ -109,6 +109,23 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/security/ip-rules/{id}",
             delete(delete_ip_rule),
         )
+        // Batch 18: Order Disputes, Refund-Rate & Top-Search Analytics, Runtime Feature Flags
+        .route("/api/v1/orders/{id}/dispute", post(open_order_dispute))
+        .route("/api/v1/admin/disputes", get(admin_list_disputes))
+        .route("/api/v1/admin/disputes/{id}", patch(admin_resolve_dispute))
+        .route(
+            "/api/v1/admin/analytics/refund-rates",
+            get(get_refund_rate_analytics),
+        )
+        .route(
+            "/api/v1/admin/analytics/top-searches",
+            get(get_top_search_analytics),
+        )
+        .route("/api/v1/admin/feature-flags", get(list_feature_flags))
+        .route(
+            "/api/v1/admin/feature-flags/{key}",
+            patch(update_feature_flag),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -2611,4 +2628,394 @@ pub async fn delete_ip_rule(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct OrderDisputeDto {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub buyer_id: Uuid,
+    pub reason: String,
+    pub status: String,
+    pub resolution_note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct OpenDisputeRequest {
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ResolveDisputeRequest {
+    pub decision: String,
+    #[serde(default)]
+    pub resolution_note: String,
+}
+
+pub async fn open_order_dispute(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<OpenDisputeRequest>,
+) -> Result<(StatusCode, Json<OrderDisputeDto>), AppError> {
+    let reason = payload.reason.trim().to_string();
+    if reason.len() < 5 {
+        return Err(AppError::BadRequest(
+            "dispute reason must be at least 5 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT buyer_id, status FROM orders WHERE id = $1")
+            .bind(order_id)
+            .fetch_optional(pool)
+            .await?;
+    let (buyer_id, status) =
+        row.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id {
+        return Err(AppError::Forbidden(
+            "you can only dispute your own orders".to_string(),
+        ));
+    }
+    if !matches!(status.as_str(), "paid" | "processing" | "shipped" | "delivered") {
+        return Err(AppError::BadRequest(format!(
+            "cannot open dispute for order in status '{status}'"
+        )));
+    }
+
+    let dto = sqlx::query_as::<_, OrderDisputeDto>(
+        r#"
+        INSERT INTO order_disputes (id, order_id, buyer_id, reason, status)
+        VALUES ($1, $2, $3, $4, 'open')
+        ON CONFLICT (order_id) DO NOTHING
+        RETURNING id, order_id, buyer_id, reason, status, resolution_note, created_at, resolved_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(order_id)
+    .bind(auth.user_id)
+    .bind(&reason)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::Conflict("a dispute already exists for this order".to_string()))?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn admin_list_disputes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<OrderDisputeDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, OrderDisputeDto>(
+        "SELECT id, order_id, buyer_id, reason, status, resolution_note, created_at, resolved_at FROM order_disputes ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn admin_resolve_dispute(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(dispute_id): Path<Uuid>,
+    Json(payload): Json<ResolveDisputeRequest>,
+) -> Result<Json<OrderDisputeDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let decision = payload.decision.trim().to_lowercase();
+    if decision != "refund_buyer" && decision != "release_seller" {
+        return Err(AppError::BadRequest(
+            "decision must be 'refund_buyer' or 'release_seller'".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let existing: Option<(Uuid, Uuid, String, i64)> = sqlx::query_as(
+        r#"
+        SELECT d.order_id, d.buyer_id, d.status, o.subtotal_cents
+        FROM order_disputes d
+        JOIN orders o ON o.id = d.order_id
+        WHERE d.id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(dispute_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (order_id, buyer_id, cur_status, subtotal_cents) =
+        existing.ok_or_else(|| AppError::NotFound("dispute not found".to_string()))?;
+    if cur_status != "open" {
+        return Err(AppError::Conflict("dispute already resolved".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, OrderDisputeDto>(
+        r#"
+        UPDATE order_disputes
+        SET status = $1, resolution_note = $2, resolved_by = $3, resolved_at = NOW()
+        WHERE id = $4
+        RETURNING id, order_id, buyer_id, reason, status, resolution_note, created_at, resolved_at
+        "#,
+    )
+    .bind(&decision)
+    .bind(payload.resolution_note.trim())
+    .bind(auth.user_id)
+    .bind(dispute_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if decision == "refund_buyer" && subtotal_cents > 0 {
+        sqlx::query("UPDATE orders SET status = 'refunded', updated_at = NOW() WHERE id = $1")
+            .bind(order_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"
+            INSERT INTO wallet_accounts (user_id, balance_cents, points)
+            VALUES ($1, $2, 0)
+            ON CONFLICT (user_id)
+            DO UPDATE SET balance_cents = wallet_accounts.balance_cents + EXCLUDED.balance_cents, updated_at = NOW()
+            "#,
+        )
+        .bind(buyer_id)
+        .bind(subtotal_cents)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, 0, 'dispute_refund')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(buyer_id)
+        .bind(subtotal_cents)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "dispute.resolved",
+        "order_dispute",
+        Some(dispute_id),
+        serde_json::json!({ "order_id": order_id, "decision": decision }),
+        None,
+    )
+    .await;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopRefundRateDto {
+    pub shop_id: Uuid,
+    pub shop_name: String,
+    pub total_orders: i64,
+    pub refunded_or_cancelled: i64,
+    pub refund_rate_pct: f64,
+    pub refunded_cents: i64,
+}
+
+pub async fn get_refund_rate_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopRefundRateDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    #[derive(FromRow)]
+    struct RawRefund {
+        shop_id: Uuid,
+        shop_name: String,
+        total_orders: i64,
+        refunded_or_cancelled: i64,
+        refunded_cents: i64,
+    }
+
+    let rows = sqlx::query_as::<_, RawRefund>(
+        r#"
+        SELECT
+            s.id AS shop_id,
+            s.name AS shop_name,
+            COUNT(o.id)::BIGINT AS total_orders,
+            COUNT(o.id) FILTER (WHERE o.status IN ('cancelled', 'refunded'))::BIGINT AS refunded_or_cancelled,
+            COALESCE(SUM(CASE WHEN o.status IN ('cancelled', 'refunded') THEN o.subtotal_cents ELSE 0 END), 0)::BIGINT AS refunded_cents
+        FROM shops s
+        LEFT JOIN orders o ON o.shop_id = s.id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        GROUP BY s.id, s.name
+        HAVING COUNT(o.id) > 0
+        ORDER BY refunded_or_cancelled DESC, total_orders DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    let out = rows
+        .into_iter()
+        .map(|r| {
+            let refund_rate_pct = if r.total_orders > 0 {
+                ((r.refunded_or_cancelled as f64 / r.total_orders as f64) * 10_000.0).round()
+                    / 100.0
+            } else {
+                0.0
+            };
+            ShopRefundRateDto {
+                shop_id: r.shop_id,
+                shop_name: r.shop_name,
+                total_orders: r.total_orders,
+                refunded_or_cancelled: r.refunded_or_cancelled,
+                refund_rate_pct,
+                refunded_cents: r.refunded_cents,
+            }
+        })
+        .collect();
+
+    Ok(Json(out))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SearchTermStatDto {
+    pub query: String,
+    pub search_count: i64,
+    pub avg_results: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TopSearchAnalyticsDto {
+    pub top_queries: Vec<SearchTermStatDto>,
+    pub zero_result_gaps: Vec<SearchTermStatDto>,
+}
+
+pub async fn get_top_search_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<TopSearchAnalyticsDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let top_queries = sqlx::query_as::<_, SearchTermStatDto>(
+        r#"
+        SELECT query, COUNT(*)::BIGINT AS search_count, COALESCE(AVG(result_count)::BIGINT, 0) AS avg_results
+        FROM search_logs
+        GROUP BY query
+        ORDER BY search_count DESC
+        LIMIT 10
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let zero_result_gaps = sqlx::query_as::<_, SearchTermStatDto>(
+        r#"
+        SELECT query, COUNT(*)::BIGINT AS search_count, 0::BIGINT AS avg_results
+        FROM search_logs
+        WHERE result_count = 0
+        GROUP BY query
+        ORDER BY search_count DESC
+        LIMIT 10
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(TopSearchAnalyticsDto {
+        top_queries,
+        zero_result_gaps,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct FeatureFlagDto {
+    pub key: String,
+    pub enabled: bool,
+    pub description: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateFeatureFlagRequest {
+    pub enabled: bool,
+}
+
+pub async fn list_feature_flags(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<FeatureFlagDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, FeatureFlagDto>(
+        "SELECT key, enabled, description, updated_at FROM feature_flags ORDER BY key ASC",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn update_feature_flag(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(key): Path<String>,
+    Json(payload): Json<UpdateFeatureFlagRequest>,
+) -> Result<Json<FeatureFlagDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, FeatureFlagDto>(
+        "UPDATE feature_flags SET enabled = $1, updated_at = NOW() WHERE key = $2 RETURNING key, enabled, description, updated_at",
+    )
+    .bind(payload.enabled)
+    .bind(key.trim())
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("feature flag not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "feature_flag.updated",
+        "feature_flag",
+        None,
+        serde_json::json!({ "key": row.key, "enabled": row.enabled }),
+        None,
+    )
+    .await;
+
+    Ok(Json(row))
 }

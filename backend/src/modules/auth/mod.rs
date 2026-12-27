@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/sessions", get(list_active_sessions))
         .route("/api/v1/auth/sessions/{id}", delete(revoke_session))
         .route("/api/v1/auth/logout-all", post(logout_all_sessions))
+        .route("/api/v1/auth/change-password", post(change_password))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/me/export", get(export_my_data))
         .route("/api/v1/referrals/me", get(get_my_referrals))
@@ -1284,5 +1285,70 @@ pub async fn logout_all_sessions(
 
     Ok(Json(LogoutAllResponse {
         revoked_count: res.rows_affected(),
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ChangePasswordResponse {
+    pub message: &'static str,
+    pub revoked_sessions: u64,
+}
+
+/// Authenticated password change that verifies current password and atomically revokes all refresh sessions.
+pub async fn change_password(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<ChangePasswordRequest>,
+) -> Result<Json<ChangePasswordResponse>, AppError> {
+    if payload.new_password.len() < 8 {
+        return Err(AppError::BadRequest(
+            "new_password must be at least 8 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let current_hash: String =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
+
+    if !verify_password(&payload.current_password, &current_hash)? {
+        return Err(AppError::Unauthorized(
+            "current password is incorrect".to_string(),
+        ));
+    }
+
+    let new_hash = hash_password(&payload.new_password)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2")
+        .bind(&new_hash)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let revoked = sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    tx.commit().await?;
+
+    Ok(Json(ChangePasswordResponse {
+        message: "Password updated and all active sessions revoked",
+        revoked_sessions: revoked,
     }))
 }

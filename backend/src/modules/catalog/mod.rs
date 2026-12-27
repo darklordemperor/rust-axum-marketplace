@@ -87,7 +87,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/bundles", get(list_bundles).post(create_bundle))
         .route("/api/v1/bundles/{id}/add-to-cart", post(add_bundle_to_cart))
         .route("/api/v1/products/recently-viewed", get(list_recently_viewed))
+        .route("/api/v1/products/compare", get(compare_products))
         .route("/api/v1/products/{id}/view", post(record_product_view))
+        .route(
+            "/api/v1/seller/products/{id}/feature",
+            patch(toggle_product_featured),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -108,6 +113,7 @@ pub struct ProductListQuery {
     pub min_price: Option<i64>,
     pub max_price: Option<i64>,
     pub in_stock: Option<bool>,
+    pub featured: Option<bool>,
     pub sort: Option<String>,
 }
 
@@ -329,6 +335,7 @@ pub async fn list_products(
     let sort = query.sort.as_deref().unwrap_or("newest");
 
     let in_stock_only = query.in_stock.unwrap_or(false);
+    let featured_only = query.featured.unwrap_or(false);
     let is_default_query = page == 1
         && page_size == 20
         && query.cursor.is_none()
@@ -338,6 +345,7 @@ pub async fn list_products(
         && query.min_price.is_none()
         && query.max_price.is_none()
         && !in_stock_only
+        && !featured_only
         && sort == "newest";
 
     if is_default_query {
@@ -455,8 +463,9 @@ pub async fn list_products(
           AND ($6::bigint IS NULL OR price_cents <= $6)
           AND ($7::uuid IS NULL OR id < $7)
           AND ($8::bool IS NOT TRUE OR stock > 0)
+          AND ($9::bool IS NOT TRUE OR is_featured = TRUE)
         ORDER BY {order_clause}
-        LIMIT $9 OFFSET $10
+        LIMIT $10 OFFSET $11
         "#
     );
 
@@ -470,6 +479,7 @@ pub async fn list_products(
         .bind(query.max_price)
         .bind(query.cursor)
         .bind(in_stock_only)
+        .bind(featured_only)
         .bind(page_size + 1)
         .bind(effective_offset)
         .fetch_all(pool)
@@ -497,6 +507,7 @@ pub async fn list_products(
           AND ($5::bigint IS NULL OR price_cents >= $5)
           AND ($6::bigint IS NULL OR price_cents <= $6)
           AND ($7::bool IS NOT TRUE OR stock > 0)
+          AND ($8::bool IS NOT TRUE OR is_featured = TRUE)
         "#,
     )
     .bind(&raw_q)
@@ -506,8 +517,25 @@ pub async fn list_products(
     .bind(query.min_price)
     .bind(query.max_price)
     .bind(in_stock_only)
+    .bind(featured_only)
     .fetch_one(pool)
     .await?;
+
+    if let Some(q_logged) = raw_q.clone()
+        && let Some(write_pool) = state.db.clone()
+    {
+        let cnt = total.min(i32::MAX as i64) as i32;
+        tokio::spawn(async move {
+            let _ = sqlx::query(
+                "INSERT INTO search_logs (id, query, result_count) VALUES ($1, $2, $3)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(q_logged.to_lowercase())
+            .bind(cnt)
+            .execute(&write_pool)
+            .await;
+        });
+    }
 
     let resp = ProductListResponse {
         items,
@@ -2669,4 +2697,123 @@ pub async fn list_recently_viewed(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompareQuery {
+    pub ids: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductCompareItemDto {
+    pub id: Uuid,
+    pub title: String,
+    pub price_cents: i64,
+    pub currency: String,
+    pub stock: i32,
+    pub is_featured: bool,
+    pub category_name: String,
+    pub shop_name: String,
+    pub shop_verified: bool,
+    pub avg_rating: f64,
+    pub review_count: i64,
+}
+
+/// Side-by-side product comparison matrix (2..=4 product UUIDs).
+pub async fn compare_products(
+    State(state): State<AppState>,
+    Query(query): Query<CompareQuery>,
+) -> Result<Json<Vec<ProductCompareItemDto>>, AppError> {
+    let ids: Vec<Uuid> = query
+        .ids
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| Uuid::parse_str(s).ok())
+        .take(4)
+        .collect();
+    if ids.len() < 2 {
+        return Err(AppError::BadRequest(
+            "provide 2 to 4 valid product UUIDs in ?ids=".to_string(),
+        ));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductCompareItemDto>(
+        r#"
+        SELECT
+            p.id,
+            p.title,
+            p.price_cents,
+            TRIM(p.currency) AS currency,
+            p.stock,
+            p.is_featured,
+            COALESCE(c.name, 'General') AS category_name,
+            s.name AS shop_name,
+            s.is_verified AS shop_verified,
+            COALESCE(ROUND(AVG(r.rating)::NUMERIC, 2)::FLOAT8, 0.0) AS avg_rating,
+            COUNT(r.id)::BIGINT AS review_count
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        LEFT JOIN categories c ON c.id = p.category_id
+        LEFT JOIN reviews r ON r.product_id = p.id
+        WHERE p.id = ANY($1) AND p.is_active = TRUE
+        GROUP BY p.id, p.title, p.price_cents, p.currency, p.stock, p.is_featured, c.name, s.name, s.is_verified
+        "#,
+    )
+    .bind(&ids)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ToggleFeaturedRequest {
+    pub is_featured: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ToggleFeaturedResponse {
+    pub product_id: Uuid,
+    pub is_featured: bool,
+}
+
+pub async fn toggle_product_featured(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<ToggleFeaturedRequest>,
+) -> Result<Json<ToggleFeaturedResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    sqlx::query("UPDATE products SET is_featured = $1, updated_at = NOW() WHERE id = $2")
+        .bind(payload.is_featured)
+        .bind(product_id)
+        .execute(pool)
+        .await?;
+
+    Ok(Json(ToggleFeaturedResponse {
+        product_id,
+        is_featured: payload.is_featured,
+    }))
 }
