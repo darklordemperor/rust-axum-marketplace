@@ -51,6 +51,7 @@ pub fn router() -> Router<AppState> {
             delete(delete_product_image),
         )
         .route("/api/v1/products/{id}/related", get(list_related_products))
+        .route("/api/v1/products/{id}/also-viewed", get(list_also_viewed_products))
         .route(
             "/api/v1/products/{id}/questions",
             get(list_product_questions).post(ask_product_question),
@@ -3231,4 +3232,33 @@ pub async fn delete_saved_search(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Customers Also Viewed recommendations via co-occurrence in `user_recent_views`.
+pub async fn list_also_viewed_products(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductSummaryDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductSummaryDto>(
+        r#"
+        SELECT p.id, p.shop_id, p.category_id, p.title, p.slug, p.description, p.image_url,
+               p.price_cents, TRIM(p.currency) AS currency, p.stock, p.is_active, p.created_at
+        FROM user_recent_views v1
+        JOIN user_recent_views v2 ON v2.user_id = v1.user_id AND v2.product_id <> v1.product_id
+        JOIN products p ON p.id = v2.product_id
+        WHERE v1.product_id = $1 AND p.is_active = TRUE
+        GROUP BY p.id
+        ORDER BY COUNT(*) DESC, p.created_at DESC
+        LIMIT 6
+        "#,
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

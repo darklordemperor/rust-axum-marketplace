@@ -30,6 +30,22 @@ pub fn router() -> Router<AppState> {
             "/api/v1/shops/{id}/hours",
             get(list_shop_hours).put(upsert_shop_hours),
         )
+        .route(
+            "/api/v1/shops/{id}/pickup-points",
+            get(list_pickup_points).post(create_pickup_point),
+        )
+        .route(
+            "/api/v1/seller/staff",
+            get(list_shop_staff).post(add_shop_staff),
+        )
+        .route(
+            "/api/v1/seller/staff/{id}",
+            axum::routing::delete(remove_shop_staff),
+        )
+        .route(
+            "/api/v1/seller/analytics/hourly-heatmap",
+            get(get_seller_hourly_heatmap),
+        )
         .route("/api/v1/shipping/quote", get(quote_shipping_by_postal))
         .route("/api/v1/seller/shop/settings", patch(update_shop_settings))
         .route("/api/v1/seller/analytics", get(seller_analytics))
@@ -1353,4 +1369,259 @@ pub async fn upsert_shop_hours(
     tx.commit().await?;
 
     list_shop_hours(State(state), Path(shop_id)).await
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopStaffDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub user_id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub staff_role: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddShopStaffRequest {
+    pub shop_id: Uuid,
+    pub email: String,
+    #[serde(default = "default_staff_role")]
+    pub staff_role: String,
+}
+
+fn default_staff_role() -> String {
+    "support".to_string()
+}
+
+pub async fn list_shop_staff(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopStaffDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopStaffDto>(
+        r#"
+        SELECT sm.id, sm.shop_id, sm.user_id, u.email, u.display_name, sm.staff_role, sm.created_at
+        FROM shop_staff_members sm
+        JOIN shops s ON s.id = sm.shop_id
+        JOIN users u ON u.id = sm.user_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY sm.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn add_shop_staff(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<AddShopStaffRequest>,
+) -> Result<(StatusCode, Json<ShopStaffDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let role = payload.staff_role.trim().to_lowercase();
+    if !matches!(role.as_str(), "manager" | "fulfillment" | "support") {
+        return Err(AppError::BadRequest(
+            "staff_role must be manager, fulfillment, or support".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let target: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, email, display_name FROM users WHERE LOWER(email) = LOWER($1)",
+    )
+    .bind(payload.email.trim())
+    .fetch_optional(pool)
+    .await?;
+    let (target_uid, email, display_name) =
+        target.ok_or_else(|| AppError::NotFound("staff user email not found".to_string()))?;
+
+    let id = Uuid::now_v7();
+    let created_at: DateTime<Utc> = sqlx::query_scalar(
+        r#"
+        INSERT INTO shop_staff_members (id, shop_id, user_id, staff_role)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (shop_id, user_id)
+        DO UPDATE SET staff_role = EXCLUDED.staff_role
+        RETURNING created_at
+        "#,
+    )
+    .bind(id)
+    .bind(payload.shop_id)
+    .bind(target_uid)
+    .bind(&role)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ShopStaffDto {
+            id,
+            shop_id: payload.shop_id,
+            user_id: target_uid,
+            email,
+            display_name,
+            staff_role: role,
+            created_at,
+        }),
+    ))
+}
+
+pub async fn remove_shop_staff(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(staff_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        r#"
+        DELETE FROM shop_staff_members sm
+        USING shops s
+        WHERE sm.shop_id = s.id AND sm.id = $1 AND (s.owner_id = $2 OR $3 = 'admin')
+        "#,
+    )
+    .bind(staff_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct PickupPointDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub branch_name: String,
+    pub address: String,
+    pub opening_hours: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreatePickupPointRequest {
+    pub branch_name: String,
+    pub address: String,
+    #[serde(default = "default_pickup_hours")]
+    pub opening_hours: String,
+}
+
+fn default_pickup_hours() -> String {
+    "10:00 - 20:00".to_string()
+}
+
+pub async fn list_pickup_points(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<Vec<PickupPointDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, PickupPointDto>(
+        "SELECT id, shop_id, branch_name, address, opening_hours FROM shop_pickup_points WHERE shop_id = $1 ORDER BY created_at DESC",
+    )
+    .bind(shop_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_pickup_point(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+    Json(payload): Json<CreatePickupPointRequest>,
+) -> Result<(StatusCode, Json<PickupPointDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, PickupPointDto>(
+        "INSERT INTO shop_pickup_points (id, shop_id, branch_name, address, opening_hours) VALUES ($1, $2, $3, $4, $5) RETURNING id, shop_id, branch_name, address, opening_hours",
+    )
+    .bind(Uuid::now_v7())
+    .bind(shop_id)
+    .bind(payload.branch_name.trim())
+    .bind(payload.address.trim())
+    .bind(payload.opening_hours.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct HourlyHeatmapPointDto {
+    pub hour_of_day: i32,
+    pub order_count: i64,
+    pub gmv_cents: i64,
+}
+
+pub async fn get_seller_hourly_heatmap(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<HourlyHeatmapPointDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, HourlyHeatmapPointDto>(
+        r#"
+        SELECT
+            EXTRACT(HOUR FROM o.created_at)::INT AS hour_of_day,
+            COUNT(o.id)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS gmv_cents
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status NOT IN ('cancelled', 'refunded')
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY EXTRACT(HOUR FROM o.created_at)::INT
+        ORDER BY hour_of_day ASC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

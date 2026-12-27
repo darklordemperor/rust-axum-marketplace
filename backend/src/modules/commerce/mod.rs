@@ -194,6 +194,10 @@ pub fn router() -> Router<AppState> {
             post(receive_supplier_po),
         )
         .route("/api/v1/seller/analytics/coupon-roi", get(get_coupon_roi_analytics))
+        // Batch 24: Flash Polls & Deadlock-Free P2P Wallet Transfer
+        .route("/api/v1/polls", get(list_flash_polls).post(create_flash_poll))
+        .route("/api/v1/polls/{id}/vote", post(vote_flash_poll))
+        .route("/api/v1/wallet/transfer", post(transfer_wallet_credit))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -4861,4 +4865,239 @@ pub async fn get_coupon_roi_analytics(
         .collect();
 
     Ok(Json(out))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct FlashPollDto {
+    pub id: Uuid,
+    pub question: String,
+    pub product_id: Option<Uuid>,
+    pub votes_count: i64,
+    pub ends_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateFlashPollRequest {
+    pub question: String,
+    pub product_id: Option<Uuid>,
+    #[serde(default = "default_poll_hours")]
+    pub duration_hours: i64,
+}
+
+fn default_poll_hours() -> i64 {
+    48
+}
+
+pub async fn list_flash_polls(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<FlashPollDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, FlashPollDto>(
+        r#"
+        SELECT p.id, p.question, p.product_id, COUNT(v.user_id)::BIGINT AS votes_count, p.ends_at
+        FROM flash_polls p
+        LEFT JOIN flash_poll_votes v ON v.poll_id = p.id
+        WHERE p.is_active = TRUE AND p.ends_at > NOW()
+        GROUP BY p.id
+        ORDER BY votes_count DESC, p.created_at DESC
+        LIMIT 15
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_flash_poll(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateFlashPollRequest>,
+) -> Result<(StatusCode, Json<FlashPollDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let question = payload.question.trim().to_string();
+    if question.len() < 4 {
+        return Err(AppError::BadRequest(
+            "question must be at least 4 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let id = Uuid::now_v7();
+    let ends_at = Utc::now() + chrono::Duration::hours(payload.duration_hours.clamp(1, 336));
+    sqlx::query(
+        "INSERT INTO flash_polls (id, question, product_id, ends_at, is_active) VALUES ($1, $2, $3, $4, TRUE)",
+    )
+    .bind(id)
+    .bind(&question)
+    .bind(payload.product_id)
+    .bind(ends_at)
+    .execute(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(FlashPollDto {
+            id,
+            question,
+            product_id: payload.product_id,
+            votes_count: 0,
+            ends_at,
+        }),
+    ))
+}
+
+pub async fn vote_flash_poll(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(poll_id): Path<Uuid>,
+) -> Result<Json<FlashPollDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO flash_poll_votes (poll_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(poll_id)
+    .bind(auth.user_id)
+    .execute(pool)
+    .await?;
+
+    let dto = sqlx::query_as::<_, FlashPollDto>(
+        r#"
+        SELECT p.id, p.question, p.product_id, COUNT(v.user_id)::BIGINT AS votes_count, p.ends_at
+        FROM flash_polls p
+        LEFT JOIN flash_poll_votes v ON v.poll_id = p.id
+        WHERE p.id = $1
+        GROUP BY p.id
+        "#,
+    )
+    .bind(poll_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("poll not found".to_string()))?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct WalletTransferRequest {
+    pub recipient_email: String,
+    pub amount_cents: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WalletTransferResponse {
+    pub recipient_email: String,
+    pub transferred_cents: i64,
+    pub sender_new_balance_cents: i64,
+}
+
+/// Deadlock-free atomic P2P wallet transfer locking accounts in deterministic UUID order.
+pub async fn transfer_wallet_credit(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<WalletTransferRequest>,
+) -> Result<Json<WalletTransferResponse>, AppError> {
+    if payload.amount_cents < 100 || payload.amount_cents > 5_000_000 {
+        return Err(AppError::BadRequest(
+            "amount_cents must be between 100 (1 THB) and 5,000,000 (50,000 THB)".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let recipient_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE LOWER(email) = LOWER($1)")
+            .bind(payload.recipient_email.trim())
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("recipient email not found".to_string()))?;
+
+    if recipient_id == auth.user_id {
+        return Err(AppError::BadRequest(
+            "cannot transfer wallet credit to yourself".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    // Ensure both wallet rows exist, then lock in deterministic UUID order to prevent deadlocks
+    for uid in [auth.user_id, recipient_id] {
+        sqlx::query(
+            "INSERT INTO wallet_accounts (user_id, balance_cents, points) VALUES ($1, 0, 0) ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let (first_id, second_id) = if auth.user_id < recipient_id {
+        (auth.user_id, recipient_id)
+    } else {
+        (recipient_id, auth.user_id)
+    };
+    let _ = sqlx::query("SELECT user_id FROM wallet_accounts WHERE user_id IN ($1, $2) ORDER BY user_id ASC FOR UPDATE")
+        .bind(first_id)
+        .bind(second_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+    let sender_bal: i64 =
+        sqlx::query_scalar("SELECT balance_cents FROM wallet_accounts WHERE user_id = $1")
+            .bind(auth.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if sender_bal < payload.amount_cents {
+        return Err(AppError::Conflict("insufficient wallet balance".to_string()));
+    }
+
+    let sender_new_balance_cents: i64 = sqlx::query_scalar(
+        "UPDATE wallet_accounts SET balance_cents = balance_cents - $1, updated_at = NOW() WHERE user_id = $2 RETURNING balance_cents",
+    )
+    .bind(payload.amount_cents)
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE wallet_accounts SET balance_cents = balance_cents + $1, updated_at = NOW() WHERE user_id = $2",
+    )
+    .bind(payload.amount_cents)
+    .bind(recipient_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, 0, 'p2p_transfer_out')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(-payload.amount_cents)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, 0, 'p2p_transfer_in')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(recipient_id)
+    .bind(payload.amount_cents)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(WalletTransferResponse {
+        recipient_email: payload.recipient_email.trim().to_lowercase(),
+        transferred_cents: payload.amount_cents,
+        sender_new_balance_cents,
+    }))
 }

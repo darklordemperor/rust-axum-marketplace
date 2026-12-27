@@ -40,6 +40,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/db/vacuum-stats", get(admin_db_vacuum_stats))
         .route("/api/v1/admin/db/table-sizes", get(admin_db_table_sizes))
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
+        .route(
+            "/api/v1/admin/system/traffic-summary",
+            get(admin_traffic_summary),
+        )
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
 
@@ -1130,4 +1134,70 @@ pub async fn admin_db_table_sizes(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TrafficSummaryDto {
+    pub total_requests: u64,
+    pub avg_latency_ms: f64,
+    pub slow_queries_total: u64,
+    pub load_shed_total: u64,
+    pub timeouts_total: u64,
+    pub status_2xx: u64,
+    pub status_4xx: u64,
+    pub status_5xx: u64,
+}
+
+pub async fn admin_traffic_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<TrafficSummaryDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let lat_count = state
+        .metrics
+        .latency_count
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let lat_sum = state
+        .metrics
+        .latency_sum_micros
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let avg_latency_ms = if lat_count > 0 {
+        (((lat_sum as f64 / lat_count as f64) / 1000.0) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(TrafficSummaryDto {
+        total_requests: state
+            .metrics
+            .total_requests
+            .load(std::sync::atomic::Ordering::Relaxed),
+        avg_latency_ms,
+        slow_queries_total: state
+            .metrics
+            .slow_queries_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        load_shed_total: state
+            .metrics
+            .load_shed_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        timeouts_total: state
+            .metrics
+            .timeouts_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        status_2xx: state
+            .metrics
+            .status_2xx
+            .load(std::sync::atomic::Ordering::Relaxed),
+        status_4xx: state
+            .metrics
+            .status_4xx
+            .load(std::sync::atomic::Ordering::Relaxed),
+        status_5xx: state
+            .metrics
+            .status_5xx
+            .load(std::sync::atomic::Ordering::Relaxed),
+    }))
 }
