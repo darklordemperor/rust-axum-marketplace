@@ -26,6 +26,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/shops/{id}/shipping-zones",
             get(list_shipping_zones).post(upsert_shipping_zone),
         )
+        .route(
+            "/api/v1/shops/{id}/hours",
+            get(list_shop_hours).put(upsert_shop_hours),
+        )
         .route("/api/v1/shipping/quote", get(quote_shipping_by_postal))
         .route("/api/v1/seller/shop/settings", patch(update_shop_settings))
         .route("/api/v1/seller/analytics", get(seller_analytics))
@@ -1271,4 +1275,82 @@ pub async fn get_seller_tax_summary(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ShopOperatingHourDto {
+    pub day_of_week: i16,
+    pub open_time: String,
+    pub close_time: String,
+    pub is_closed: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertShopHoursRequest {
+    pub hours: Vec<ShopOperatingHourDto>,
+}
+
+pub async fn list_shop_hours(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<Vec<ShopOperatingHourDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopOperatingHourDto>(
+        "SELECT day_of_week, open_time, close_time, is_closed FROM shop_operating_hours WHERE shop_id = $1 ORDER BY day_of_week ASC",
+    )
+    .bind(shop_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_shop_hours(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+    Json(payload): Json<UpsertShopHoursRequest>,
+) -> Result<Json<Vec<ShopOperatingHourDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let mut tx = pool.begin().await?;
+    for h in &payload.hours {
+        if !(0..=6).contains(&h.day_of_week) {
+            return Err(AppError::BadRequest("day_of_week must be 0..=6".to_string()));
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO shop_operating_hours (shop_id, day_of_week, open_time, close_time, is_closed)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (shop_id, day_of_week)
+            DO UPDATE SET open_time = EXCLUDED.open_time, close_time = EXCLUDED.close_time, is_closed = EXCLUDED.is_closed
+            "#,
+        )
+        .bind(shop_id)
+        .bind(h.day_of_week)
+        .bind(h.open_time.trim())
+        .bind(h.close_time.trim())
+        .bind(h.is_closed)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    list_shop_hours(State(state), Path(shop_id)).await
 }

@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/system/dependencies", get(admin_dependencies_health))
         .route("/api/v1/admin/security/summary", get(admin_security_summary))
         .route("/api/v1/admin/db/vacuum-stats", get(admin_db_vacuum_stats))
+        .route("/api/v1/admin/db/table-sizes", get(admin_db_table_sizes))
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
@@ -1092,4 +1093,41 @@ pub async fn admin_runtime_info(
         status_5xx: s5,
         error_rate_5xx_pct: err_pct,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TableSizeStatDto {
+    pub table_name: String,
+    pub table_size_kb: i64,
+    pub index_size_kb: i64,
+    pub total_size_kb: i64,
+}
+
+pub async fn admin_db_table_sizes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TableSizeStatDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TableSizeStatDto>(
+        r#"
+        SELECT
+            relname::text AS table_name,
+            (pg_table_size(relid) / 1024)::BIGINT AS table_size_kb,
+            (pg_indexes_size(relid) / 1024)::BIGINT AS index_size_kb,
+            (pg_total_relation_size(relid) / 1024)::BIGINT AS total_size_kb
+        FROM pg_stat_user_tables
+        ORDER BY pg_total_relation_size(relid) DESC
+        LIMIT 15
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

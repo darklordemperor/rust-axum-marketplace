@@ -109,6 +109,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/price-history",
             get(list_product_price_history),
         )
+        .route(
+            "/api/v1/saved-searches",
+            get(list_saved_searches).post(create_saved_search),
+        )
+        .route("/api/v1/saved-searches/{id}", delete(delete_saved_search))
         .route("/api/v1/tags/popular", get(list_popular_tags))
 }
 
@@ -3135,4 +3140,95 @@ pub async fn list_product_price_history(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SavedSearchDto {
+    pub id: Uuid,
+    pub label: String,
+    pub query_text: String,
+    pub min_price_cents: Option<i64>,
+    pub max_price_cents: Option<i64>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateSavedSearchRequest {
+    pub label: String,
+    #[serde(default)]
+    pub query_text: String,
+    pub min_price_cents: Option<i64>,
+    pub max_price_cents: Option<i64>,
+}
+
+pub async fn list_saved_searches(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SavedSearchDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SavedSearchDto>(
+        "SELECT id, label, query_text, min_price_cents, max_price_cents, created_at FROM saved_searches WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_saved_search(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateSavedSearchRequest>,
+) -> Result<(StatusCode, Json<SavedSearchDto>), AppError> {
+    let label = payload.label.trim().to_string();
+    if label.len() < 2 {
+        return Err(AppError::BadRequest(
+            "label must be at least 2 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, SavedSearchDto>(
+        r#"
+        INSERT INTO saved_searches (id, user_id, label, query_text, min_price_cents, max_price_cents)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id, label, query_text, min_price_cents, max_price_cents, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&label)
+    .bind(payload.query_text.trim())
+    .bind(payload.min_price_cents)
+    .bind(payload.max_price_cents)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_saved_search(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(search_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM saved_searches WHERE id = $1 AND user_id = $2")
+        .bind(search_id)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }

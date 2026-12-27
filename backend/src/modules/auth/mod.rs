@@ -43,6 +43,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/me/export", get(export_my_data))
         .route("/api/v1/auth/me/delete-account", post(delete_my_account))
         .route(
+            "/api/v1/auth/me/consents",
+            get(list_my_consents).post(record_my_consent),
+        )
+        .route(
             "/api/v1/auth/me/tax-profile",
             get(get_tax_profile).put(upsert_tax_profile),
         )
@@ -1551,4 +1555,74 @@ pub async fn delete_my_account(
         anonymized_email: anon_email,
         status: "anonymized_and_deactivated",
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct UserConsentDto {
+    pub id: Uuid,
+    pub consent_type: String,
+    pub policy_version: String,
+    pub granted: bool,
+    pub recorded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RecordConsentRequest {
+    pub consent_type: String,
+    #[serde(default = "default_policy_ver")]
+    pub policy_version: String,
+    pub granted: bool,
+}
+
+fn default_policy_ver() -> String {
+    "v1.0".to_string()
+}
+
+pub async fn list_my_consents(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<UserConsentDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, UserConsentDto>(
+        "SELECT id, consent_type, policy_version, granted, recorded_at FROM user_consents WHERE user_id = $1 ORDER BY recorded_at DESC LIMIT 30",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn record_my_consent(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<RecordConsentRequest>,
+) -> Result<(StatusCode, Json<UserConsentDto>), AppError> {
+    let ct = payload.consent_type.trim().to_lowercase();
+    if !matches!(ct.as_str(), "privacy_policy" | "marketing_email" | "analytics_cookies") {
+        return Err(AppError::BadRequest(
+            "consent_type must be privacy_policy, marketing_email, or analytics_cookies"
+                .to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, UserConsentDto>(
+        "INSERT INTO user_consents (id, user_id, consent_type, policy_version, granted) VALUES ($1, $2, $3, $4, $5) RETURNING id, consent_type, policy_version, granted, recorded_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&ct)
+    .bind(payload.policy_version.trim())
+    .bind(payload.granted)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
 }

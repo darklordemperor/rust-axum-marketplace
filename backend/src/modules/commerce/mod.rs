@@ -178,6 +178,22 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/canned-replies/{id}",
             delete(delete_canned_reply),
         )
+        // Batch 23: Digital Warranties, Cart Promo Rules, Supplier POs & Coupon ROI
+        .route("/api/v1/warranties", get(list_my_warranties).post(register_warranty))
+        .route(
+            "/api/v1/promos/cart-rules",
+            get(list_cart_promo_rules).post(create_cart_promo_rule),
+        )
+        .route("/api/v1/cart/estimate-promo", post(estimate_cart_promo))
+        .route(
+            "/api/v1/seller/purchase-orders",
+            get(list_supplier_pos).post(create_supplier_po),
+        )
+        .route(
+            "/api/v1/seller/purchase-orders/{id}/receive",
+            post(receive_supplier_po),
+        )
+        .route("/api/v1/seller/analytics/coupon-roi", get(get_coupon_roi_analytics))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -4426,4 +4442,423 @@ pub async fn delete_canned_reply(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WarrantyDto {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub product_id: Uuid,
+    pub product_title: String,
+    pub serial_number: String,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RegisterWarrantyRequest {
+    pub order_id: Uuid,
+    pub product_id: Uuid,
+    pub serial_number: String,
+}
+
+pub async fn list_my_warranties(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<WarrantyDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, WarrantyDto>(
+        r#"
+        SELECT w.id, w.order_id, w.product_id, p.title AS product_title, w.serial_number, w.expires_at, w.created_at
+        FROM product_warranties w
+        JOIN products p ON p.id = w.product_id
+        WHERE w.user_id = $1
+        ORDER BY w.created_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn register_warranty(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<RegisterWarrantyRequest>,
+) -> Result<(StatusCode, Json<WarrantyDto>), AppError> {
+    let serial = payload.serial_number.trim().to_uppercase();
+    if serial.len() < 4 || serial.len() > 64 {
+        return Err(AppError::BadRequest(
+            "serial_number must be 4..64 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owns: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1 AND buyer_id = $2)",
+    )
+    .bind(payload.order_id)
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await?;
+    if !owns {
+        return Err(AppError::Forbidden(
+            "order does not belong to current user".to_string(),
+        ));
+    }
+
+    let id = Uuid::now_v7();
+    let expires_at = Utc::now() + chrono::Duration::days(365);
+    sqlx::query(
+        "INSERT INTO product_warranties (id, user_id, order_id, product_id, serial_number, expires_at) VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(payload.order_id)
+    .bind(payload.product_id)
+    .bind(&serial)
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+
+    let dto = sqlx::query_as::<_, WarrantyDto>(
+        "SELECT w.id, w.order_id, w.product_id, p.title AS product_title, w.serial_number, w.expires_at, w.created_at FROM product_warranties w JOIN products p ON p.id = w.product_id WHERE w.id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CartPromoRuleDto {
+    pub id: Uuid,
+    pub title: String,
+    pub min_subtotal_cents: i64,
+    pub discount_cents: i64,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCartPromoRuleRequest {
+    pub title: String,
+    pub min_subtotal_cents: i64,
+    pub discount_cents: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct EstimateCartPromoRequest {
+    pub subtotal_cents: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EstimateCartPromoResponse {
+    pub subtotal_cents: i64,
+    pub applied_rule_title: Option<String>,
+    pub discount_cents: i64,
+    pub final_cents: i64,
+}
+
+pub async fn list_cart_promo_rules(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<CartPromoRuleDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, CartPromoRuleDto>(
+        "SELECT id, title, min_subtotal_cents, discount_cents, is_active FROM cart_promo_rules WHERE is_active = TRUE ORDER BY min_subtotal_cents ASC",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_cart_promo_rule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateCartPromoRuleRequest>,
+) -> Result<(StatusCode, Json<CartPromoRuleDto>), AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    if payload.min_subtotal_cents <= 0 || payload.discount_cents <= 0 {
+        return Err(AppError::BadRequest(
+            "min_subtotal_cents and discount_cents must be positive".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, CartPromoRuleDto>(
+        "INSERT INTO cart_promo_rules (id, title, min_subtotal_cents, discount_cents, is_active) VALUES ($1, $2, $3, $4, TRUE) RETURNING id, title, min_subtotal_cents, discount_cents, is_active",
+    )
+    .bind(Uuid::now_v7())
+    .bind(payload.title.trim())
+    .bind(payload.min_subtotal_cents)
+    .bind(payload.discount_cents)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn estimate_cart_promo(
+    State(state): State<AppState>,
+    Json(payload): Json<EstimateCartPromoRequest>,
+) -> Result<Json<EstimateCartPromoResponse>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let best: Option<(String, i64)> = sqlx::query_as(
+        "SELECT title, discount_cents FROM cart_promo_rules WHERE is_active = TRUE AND min_subtotal_cents <= $1 ORDER BY discount_cents DESC LIMIT 1",
+    )
+    .bind(payload.subtotal_cents)
+    .fetch_optional(&pool)
+    .await?;
+
+    let (applied_rule_title, discount_cents) = match best {
+        Some((t, d)) => (Some(t), d.min(payload.subtotal_cents)),
+        None => (None, 0),
+    };
+
+    Ok(Json(EstimateCartPromoResponse {
+        subtotal_cents: payload.subtotal_cents,
+        applied_rule_title,
+        discount_cents,
+        final_cents: (payload.subtotal_cents - discount_cents).max(0),
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SupplierPoDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub product_id: Uuid,
+    pub supplier_name: String,
+    pub quantity: i32,
+    pub unit_cost_cents: i64,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub received_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateSupplierPoRequest {
+    pub product_id: Uuid,
+    pub supplier_name: String,
+    pub quantity: i32,
+    pub unit_cost_cents: i64,
+}
+
+pub async fn list_supplier_pos(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SupplierPoDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SupplierPoDto>(
+        r#"
+        SELECT po.id, po.shop_id, po.product_id, po.supplier_name, po.quantity, po.unit_cost_cents, po.status, po.created_at, po.received_at
+        FROM supplier_pos po
+        JOIN shops s ON s.id = po.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY po.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_supplier_po(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateSupplierPoRequest>,
+) -> Result<(StatusCode, Json<SupplierPoDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.quantity <= 0 || payload.unit_cost_cents < 0 {
+        return Err(AppError::BadRequest(
+            "quantity must be positive and unit_cost_cents non-negative".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let prod: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.shop_id, s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(payload.product_id)
+    .fetch_optional(pool)
+    .await?;
+    let (shop_id, owner_id) =
+        prod.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, SupplierPoDto>(
+        r#"
+        INSERT INTO supplier_pos (id, shop_id, product_id, supplier_name, quantity, unit_cost_cents, status)
+        VALUES ($1, $2, $3, $4, $5, $6, 'ordered')
+        RETURNING id, shop_id, product_id, supplier_name, quantity, unit_cost_cents, status, created_at, received_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(shop_id)
+    .bind(payload.product_id)
+    .bind(payload.supplier_name.trim())
+    .bind(payload.quantity)
+    .bind(payload.unit_cost_cents)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn receive_supplier_po(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(po_id): Path<Uuid>,
+) -> Result<Json<SupplierPoDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid, i32, String)> = sqlx::query_as(
+        "SELECT s.owner_id, po.product_id, po.quantity, po.status FROM supplier_pos po JOIN shops s ON s.id = po.shop_id WHERE po.id = $1 FOR UPDATE OF po",
+    )
+    .bind(po_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (owner_id, product_id, quantity, status) =
+        row.ok_or_else(|| AppError::NotFound("purchase order not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this purchase order".to_string(),
+        ));
+    }
+    if status != "ordered" {
+        return Err(AppError::Conflict(format!(
+            "purchase order already in status '{status}'"
+        )));
+    }
+
+    sqlx::query("UPDATE products SET stock = stock + $1, updated_at = NOW() WHERE id = $2")
+        .bind(quantity)
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO stock_movements (id, product_id, delta, reason, reference_id) VALUES ($1, $2, $3, 'po_received', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(product_id)
+    .bind(quantity)
+    .bind(po_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let dto = sqlx::query_as::<_, SupplierPoDto>(
+        "UPDATE supplier_pos SET status = 'received', received_at = NOW() WHERE id = $1 RETURNING id, shop_id, product_id, supplier_name, quantity, unit_cost_cents, status, created_at, received_at",
+    )
+    .bind(po_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CouponRoiDto {
+    pub coupon_code: String,
+    pub redemptions: i64,
+    pub total_discount_cents: i64,
+    pub attributed_gmv_cents: i64,
+    pub roi_multiple: f64,
+}
+
+pub async fn get_coupon_roi_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<CouponRoiDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    #[derive(FromRow)]
+    struct RawCouponRoi {
+        coupon_code: String,
+        redemptions: i64,
+        total_discount_cents: i64,
+        attributed_gmv_cents: i64,
+    }
+
+    let rows = sqlx::query_as::<_, RawCouponRoi>(
+        r#"
+        SELECT
+            coupon_code,
+            COUNT(*)::BIGINT AS redemptions,
+            COALESCE(SUM(discount_cents), 0)::BIGINT AS total_discount_cents,
+            COALESCE(SUM(total_cents), 0)::BIGINT AS attributed_gmv_cents
+        FROM checkouts
+        WHERE coupon_code IS NOT NULL
+        GROUP BY coupon_code
+        ORDER BY attributed_gmv_cents DESC
+        LIMIT 15
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let out = rows
+        .into_iter()
+        .map(|r| {
+            let roi_multiple = if r.total_discount_cents > 0 {
+                ((r.attributed_gmv_cents as f64 / r.total_discount_cents as f64) * 100.0).round()
+                    / 100.0
+            } else {
+                0.0
+            };
+            CouponRoiDto {
+                coupon_code: r.coupon_code,
+                redemptions: r.redemptions,
+                total_discount_cents: r.total_discount_cents,
+                attributed_gmv_cents: r.attributed_gmv_cents,
+                roi_multiple,
+            }
+        })
+        .collect();
+
+    Ok(Json(out))
 }
