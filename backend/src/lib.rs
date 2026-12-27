@@ -238,12 +238,61 @@ async fn load_shed_and_timeout_middleware(
     }
 }
 
+async fn ip_and_maintenance_guard_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if let Some(ip) = req
+        .headers()
+        .get("x-forwarded-for")
+        .or_else(|| req.headers().get("x-real-ip"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && state.metrics.is_ip_blocked(ip)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": { "code": "IP_BLOCKED", "message": "access denied by administrator IP policy" }
+            })),
+        )
+            .into_response();
+    }
+
+    if state.metrics.is_maintenance_mode() {
+        let path = req.uri().path();
+        let allowed = path.starts_with("/health")
+            || path.starts_with("/metrics")
+            || path.starts_with("/api/v1/admin/")
+            || path == "/api/v1/auth/login";
+        if !allowed {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, HeaderValue::from_static("60"))],
+                Json(serde_json::json!({
+                    "error": { "code": "MAINTENANCE_MODE", "message": "platform is temporarily in maintenance mode" }
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    next.run(req).await
+}
+
 pub fn build_router(state: AppState) -> Router {
     let cors = build_cors_layer(&state.config.cors_allowed_origins);
     let limiter = Arc::new(Semaphore::new(state.config.max_inflight_requests));
     Router::new()
         .route("/api-docs/openapi.json", get(openapi_json))
         .merge(modules::router())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            ip_and_maintenance_guard_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit_middleware,

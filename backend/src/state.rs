@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc, RwLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -99,6 +99,8 @@ pub struct RuntimeMetrics {
     pub latency_sum_micros: AtomicU64,
     pub latency_count: AtomicU64,
     pub draining: AtomicBool,
+    pub maintenance_mode: AtomicBool,
+    pub blocked_ips: RwLock<HashSet<String>>,
     pub kafka_cb: CircuitBreaker,
     pub storage_cb: CircuitBreaker,
     pub mailer_cb: CircuitBreaker,
@@ -143,6 +145,8 @@ impl RuntimeMetrics {
             latency_sum_micros: AtomicU64::new(0),
             latency_count: AtomicU64::new(0),
             draining: AtomicBool::new(false),
+            maintenance_mode: AtomicBool::new(false),
+            blocked_ips: RwLock::new(HashSet::new()),
             kafka_cb: CircuitBreaker::new("kafka", 3, Duration::from_secs(30)),
             storage_cb: CircuitBreaker::new("storage", 3, Duration::from_secs(30)),
             mailer_cb: CircuitBreaker::new("mailer", 3, Duration::from_secs(30)),
@@ -172,6 +176,31 @@ impl RuntimeMetrics {
     pub fn inc_high_risk_checkout(&self) {
         self.high_risk_checkouts_total
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn is_maintenance_mode(&self) -> bool {
+        self.maintenance_mode.load(Ordering::Relaxed)
+    }
+
+    pub fn set_maintenance_mode(&self, enabled: bool) {
+        self.maintenance_mode.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn is_ip_blocked(&self, ip: &str) -> bool {
+        self.blocked_ips
+            .read()
+            .map(|set| set.contains(ip))
+            .unwrap_or(false)
+    }
+
+    pub fn set_ip_blocked(&self, ip: String, blocked: bool) {
+        if let Ok(mut set) = self.blocked_ips.write() {
+            if blocked {
+                set.insert(ip);
+            } else {
+                set.remove(&ip);
+            }
+        }
     }
 
     /// In-memory fallback login failure tracker (15-min sliding window).

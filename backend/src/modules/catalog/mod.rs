@@ -84,6 +84,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/collections/{id}", delete(delete_collection))
         .route("/api/v1/collections/{id}/items", post(add_collection_item))
+        .route("/api/v1/bundles", get(list_bundles).post(create_bundle))
+        .route("/api/v1/bundles/{id}/add-to-cart", post(add_bundle_to_cart))
+        .route("/api/v1/products/recently-viewed", get(list_recently_viewed))
+        .route("/api/v1/products/{id}/view", post(record_product_view))
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -2358,4 +2362,311 @@ pub async fn subscribe_back_in_stock(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct BundleItemDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub price_cents: i64,
+    pub quantity: i32,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProductBundleDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub title: String,
+    pub description: String,
+    pub discount_percent: i32,
+    pub original_total_cents: i64,
+    pub bundle_price_cents: i64,
+    pub items: Vec<BundleItemDto>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateBundleItemInput {
+    pub product_id: Uuid,
+    #[serde(default = "default_bundle_qty")]
+    pub quantity: i32,
+}
+
+fn default_bundle_qty() -> i32 {
+    1
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateBundleRequest {
+    pub shop_id: Uuid,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub discount_percent: i32,
+    pub items: Vec<CreateBundleItemInput>,
+}
+
+pub async fn list_bundles(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ProductBundleDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let bundles: Vec<(Uuid, Uuid, String, String, i32)> = sqlx::query_as(
+        "SELECT id, shop_id, title, description, discount_percent FROM product_bundles WHERE is_active = TRUE ORDER BY created_at DESC LIMIT 20",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(bundles.len());
+    for (id, shop_id, title, description, discount_percent) in bundles {
+        let items = sqlx::query_as::<_, BundleItemDto>(
+            r#"
+            SELECT bi.product_id, p.title, p.price_cents, bi.quantity
+            FROM bundle_items bi
+            JOIN products p ON p.id = bi.product_id
+            WHERE bi.bundle_id = $1
+            "#,
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        let original_total_cents: i64 = items
+            .iter()
+            .map(|i| i.price_cents * i64::from(i.quantity))
+            .sum();
+        let bundle_price_cents =
+            original_total_cents - (original_total_cents * i64::from(discount_percent) / 100);
+        out.push(ProductBundleDto {
+            id,
+            shop_id,
+            title,
+            description,
+            discount_percent,
+            original_total_cents,
+            bundle_price_cents,
+            items,
+        });
+    }
+
+    Ok(Json(out))
+}
+
+pub async fn create_bundle(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateBundleRequest>,
+) -> Result<(StatusCode, Json<ProductBundleDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.items.len() < 2 {
+        return Err(AppError::BadRequest(
+            "a bundle must include at least 2 products".to_string(),
+        ));
+    }
+    if !(1..=80).contains(&payload.discount_percent) {
+        return Err(AppError::BadRequest(
+            "discount_percent must be between 1 and 80".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let bundle_id = Uuid::now_v7();
+    let title = payload.title.trim().to_string();
+    let description = payload.description.trim().to_string();
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO product_bundles (id, shop_id, title, description, discount_percent) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(bundle_id)
+    .bind(payload.shop_id)
+    .bind(&title)
+    .bind(&description)
+    .bind(payload.discount_percent)
+    .execute(&mut *tx)
+    .await?;
+
+    for item in &payload.items {
+        sqlx::query(
+            "INSERT INTO bundle_items (bundle_id, product_id, quantity) VALUES ($1, $2, $3) ON CONFLICT (bundle_id, product_id) DO UPDATE SET quantity = EXCLUDED.quantity",
+        )
+        .bind(bundle_id)
+        .bind(item.product_id)
+        .bind(item.quantity.max(1))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    let items = sqlx::query_as::<_, BundleItemDto>(
+        "SELECT bi.product_id, p.title, p.price_cents, bi.quantity FROM bundle_items bi JOIN products p ON p.id = bi.product_id WHERE bi.bundle_id = $1",
+    )
+    .bind(bundle_id)
+    .fetch_all(pool)
+    .await?;
+    let original_total_cents: i64 = items
+        .iter()
+        .map(|i| i.price_cents * i64::from(i.quantity))
+        .sum();
+    let bundle_price_cents =
+        original_total_cents - (original_total_cents * i64::from(payload.discount_percent) / 100);
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ProductBundleDto {
+            id: bundle_id,
+            shop_id: payload.shop_id,
+            title,
+            description,
+            discount_percent: payload.discount_percent,
+            original_total_cents,
+            bundle_price_cents,
+            items,
+        }),
+    ))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AddBundleToCartResponse {
+    pub bundle_id: Uuid,
+    pub added_items: usize,
+}
+
+pub async fn add_bundle_to_cart(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(bundle_id): Path<Uuid>,
+) -> Result<Json<AddBundleToCartResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let items: Vec<(Uuid, i32)> = sqlx::query_as(
+        r#"
+        SELECT bi.product_id, bi.quantity
+        FROM bundle_items bi
+        JOIN product_bundles b ON b.id = bi.bundle_id
+        WHERE b.id = $1 AND b.is_active = TRUE
+        "#,
+    )
+    .bind(bundle_id)
+    .fetch_all(pool)
+    .await?;
+
+    if items.is_empty() {
+        return Err(AppError::NotFound("active bundle not found".to_string()));
+    }
+
+    let mut tx = pool.begin().await?;
+    for (product_id, qty) in &items {
+        let updated = sqlx::query(
+            "UPDATE cart_items SET quantity = quantity + $1, updated_at = NOW() WHERE user_id = $2 AND product_id = $3 AND variant_id IS NULL",
+        )
+        .bind(*qty)
+        .bind(auth.user_id)
+        .bind(*product_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        if updated == 0 {
+            sqlx::query(
+                "INSERT INTO cart_items (id, user_id, product_id, variant_id, quantity) VALUES ($1, $2, $3, NULL, $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(auth.user_id)
+            .bind(*product_id)
+            .bind(*qty)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+
+    Ok(Json(AddBundleToCartResponse {
+        bundle_id,
+        added_items: items.len(),
+    }))
+}
+
+pub async fn record_product_view(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO user_recent_views (user_id, product_id, viewed_at)
+        VALUES ($1, $2, NOW())
+        ON CONFLICT (user_id, product_id)
+        DO UPDATE SET viewed_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .execute(pool)
+    .await?;
+
+    // Trim to latest 20 per user
+    let _ = sqlx::query(
+        r#"
+        DELETE FROM user_recent_views
+        WHERE user_id = $1
+          AND product_id NOT IN (
+              SELECT product_id FROM user_recent_views
+              WHERE user_id = $1
+              ORDER BY viewed_at DESC
+              LIMIT 20
+          )
+        "#,
+    )
+    .bind(auth.user_id)
+    .execute(pool)
+    .await;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_recently_viewed(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ProductSummaryDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductSummaryDto>(
+        r#"
+        SELECT p.id, p.shop_id, p.category_id, p.title, p.slug, p.description, p.image_url,
+               p.price_cents, TRIM(p.currency) AS currency, p.stock, p.is_active, p.created_at
+        FROM user_recent_views v
+        JOIN products p ON p.id = v.product_id
+        WHERE v.user_id = $1 AND p.is_active = TRUE
+        ORDER BY v.viewed_at DESC
+        LIMIT 12
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

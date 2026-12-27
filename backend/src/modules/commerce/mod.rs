@@ -32,6 +32,7 @@ pub fn router() -> Router<AppState> {
         )
         // Task 5: Loyalty Points & Wallet Credits
         .route("/api/v1/wallet", get(get_my_wallet))
+        .route("/api/v1/wallet/tier", get(get_my_loyalty_tier))
         .route("/api/v1/wallet/topup", post(topup_wallet_dev))
         // Task 6: CSV Bulk Product Import & Order Export
         .route(
@@ -98,6 +99,16 @@ pub fn router() -> Router<AppState> {
         // Batch 10: Funnel & Category GMV Analytics
         .route("/api/v1/analytics/events", post(record_analytics_event))
         .route("/api/v1/admin/analytics/funnel", get(get_analytics_funnel))
+        .route("/api/v1/admin/analytics/cohorts", get(get_monthly_cohorts))
+        // Batch 17: Admin IP Blocklist Rules
+        .route(
+            "/api/v1/admin/security/ip-rules",
+            get(list_ip_rules).post(create_ip_rule),
+        )
+        .route(
+            "/api/v1/admin/security/ip-rules/{id}",
+            delete(delete_ip_rule),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -2351,4 +2362,253 @@ pub async fn get_analytics_funnel(
         repeat_buyer_rate_pct,
         top_categories,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LoyaltyTierDto {
+    pub tier: &'static str,
+    pub cashback_pct: i32,
+    pub lifetime_spend_cents: i64,
+    pub next_tier: Option<&'static str>,
+    pub cents_to_next_tier: i64,
+}
+
+/// Computes Buyer Loyalty Tier (Bronze / Silver / Gold / Platinum) from lifetime completed spend.
+pub async fn get_my_loyalty_tier(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<LoyaltyTierDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let lifetime_spend_cents: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(subtotal_cents), 0)::BIGINT FROM orders WHERE buyer_id = $1 AND status IN ('paid', 'processing', 'shipped', 'delivered')",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let (tier, cashback_pct, next_tier, threshold) = if lifetime_spend_cents >= 5_000_000 {
+        ("Platinum", 5, None, 5_000_000i64)
+    } else if lifetime_spend_cents >= 1_500_000 {
+        ("Gold", 3, Some("Platinum"), 5_000_000i64)
+    } else if lifetime_spend_cents >= 300_000 {
+        ("Silver", 2, Some("Gold"), 1_500_000i64)
+    } else {
+        ("Bronze", 1, Some("Silver"), 300_000i64)
+    };
+
+    let cents_to_next_tier = if next_tier.is_some() {
+        (threshold - lifetime_spend_cents).max(0)
+    } else {
+        0
+    };
+
+    Ok(Json(LoyaltyTierDto {
+        tier,
+        cashback_pct,
+        lifetime_spend_cents,
+        next_tier,
+        cents_to_next_tier,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct MonthlyCohortDto {
+    pub cohort_month: String,
+    pub new_buyers: i64,
+    pub repeat_buyers: i64,
+    pub retention_pct: f64,
+    pub monthly_gmv_cents: i64,
+}
+
+/// Monthly Buyer Cohort Retention & GMV analytics.
+pub async fn get_monthly_cohorts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<MonthlyCohortDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    #[derive(FromRow)]
+    struct RawCohort {
+        cohort_month: String,
+        new_buyers: i64,
+        repeat_buyers: i64,
+        monthly_gmv_cents: i64,
+    }
+
+    let rows = sqlx::query_as::<_, RawCohort>(
+        r#"
+        WITH buyer_stats AS (
+            SELECT
+                buyer_id,
+                TO_CHAR(DATE_TRUNC('month', MIN(created_at)), 'YYYY-MM') AS cohort_month,
+                COUNT(*) AS order_cnt,
+                COALESCE(SUM(subtotal_cents), 0)::BIGINT AS total_cents
+            FROM orders
+            WHERE status IN ('paid', 'processing', 'shipped', 'delivered')
+            GROUP BY buyer_id
+        )
+        SELECT
+            cohort_month,
+            COUNT(*)::BIGINT AS new_buyers,
+            COUNT(*) FILTER (WHERE order_cnt >= 2)::BIGINT AS repeat_buyers,
+            COALESCE(SUM(total_cents), 0)::BIGINT AS monthly_gmv_cents
+        FROM buyer_stats
+        GROUP BY cohort_month
+        ORDER BY cohort_month DESC
+        LIMIT 12
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let out = rows
+        .into_iter()
+        .map(|r| {
+            let retention_pct = if r.new_buyers > 0 {
+                ((r.repeat_buyers as f64 / r.new_buyers as f64) * 10_000.0).round() / 100.0
+            } else {
+                0.0
+            };
+            MonthlyCohortDto {
+                cohort_month: r.cohort_month,
+                new_buyers: r.new_buyers,
+                repeat_buyers: r.repeat_buyers,
+                retention_pct,
+                monthly_gmv_cents: r.monthly_gmv_cents,
+            }
+        })
+        .collect();
+
+    Ok(Json(out))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct IpRuleDto {
+    pub id: Uuid,
+    pub ip_address: String,
+    pub action: String,
+    pub reason: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateIpRuleRequest {
+    pub ip_address: String,
+    #[serde(default = "default_ip_action")]
+    pub action: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+fn default_ip_action() -> String {
+    "block".to_string()
+}
+
+pub async fn list_ip_rules(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<IpRuleDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, IpRuleDto>(
+        "SELECT id, ip_address, action, reason, created_at FROM ip_rules ORDER BY created_at DESC LIMIT 100",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_ip_rule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateIpRuleRequest>,
+) -> Result<(StatusCode, Json<IpRuleDto>), AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let ip = payload.ip_address.trim().to_string();
+    if ip.is_empty() || ip.len() > 64 {
+        return Err(AppError::BadRequest("invalid ip_address".to_string()));
+    }
+    let action = payload.action.trim().to_lowercase();
+    if action != "block" && action != "allow" {
+        return Err(AppError::BadRequest(
+            "action must be 'block' or 'allow'".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, IpRuleDto>(
+        r#"
+        INSERT INTO ip_rules (id, ip_address, action, reason, created_by)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (ip_address)
+        DO UPDATE SET action = EXCLUDED.action, reason = EXCLUDED.reason
+        RETURNING id, ip_address, action, reason, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(&ip)
+    .bind(&action)
+    .bind(payload.reason.trim())
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await?;
+
+    state.metrics.set_ip_blocked(ip.clone(), action == "block");
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "security.ip_rule_upserted",
+        "ip_rule",
+        Some(dto.id),
+        serde_json::json!({ "ip_address": ip, "action": action }),
+        None,
+    )
+    .await;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_ip_rule(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(rule_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    if let Some(ip) = sqlx::query_scalar::<_, String>(
+        "DELETE FROM ip_rules WHERE id = $1 RETURNING ip_address",
+    )
+    .bind(rule_id)
+    .fetch_optional(pool)
+    .await?
+    {
+        state.metrics.set_ip_blocked(ip, false);
+    }
+
+    Ok(StatusCode::NO_CONTENT)
 }

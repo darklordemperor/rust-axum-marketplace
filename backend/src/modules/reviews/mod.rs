@@ -24,6 +24,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/seller/reviews", get(list_seller_reviews))
         .route("/api/v1/seller/reviews/{id}/reply", post(reply_to_review))
+        .route("/api/v1/reviews/{id}/helpful", post(vote_review_helpful))
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -38,6 +39,7 @@ pub struct ReviewDto {
     pub image_url: Option<String>,
     pub seller_reply: Option<String>,
     pub seller_replied_at: Option<DateTime<Utc>>,
+    pub helpful_count: i32,
     pub created_at: DateTime<Utc>,
 }
 
@@ -83,7 +85,7 @@ pub async fn list_product_reviews(
     let items = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.product_id = $1
@@ -227,7 +229,7 @@ pub async fn upsert_product_review(
     let review = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.id = $1
@@ -296,7 +298,7 @@ pub async fn reply_to_review(
     let review = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.id = $1
@@ -328,7 +330,7 @@ pub async fn list_seller_reviews(
     let items = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         JOIN products p ON p.id = r.product_id
@@ -344,4 +346,57 @@ pub async fn list_seller_reviews(
     .await?;
 
     Ok(Json(items))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HelpfulVoteResponse {
+    pub review_id: Uuid,
+    pub helpful_count: i32,
+    pub voted: bool,
+}
+
+/// Idempotent helpfulness upvote on a product review (1 vote per user per review).
+pub async fn vote_review_helpful(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(review_id): Path<Uuid>,
+) -> Result<Json<HelpfulVoteResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO review_votes (review_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(review_id)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    let helpful_count: i32 = if inserted > 0 {
+        sqlx::query_scalar(
+            "UPDATE reviews SET helpful_count = helpful_count + 1 WHERE id = $1 RETURNING helpful_count",
+        )
+        .bind(review_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::NotFound("review not found".to_string()))?
+    } else {
+        sqlx::query_scalar("SELECT helpful_count FROM reviews WHERE id = $1")
+            .bind(review_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| AppError::NotFound("review not found".to_string()))?
+    };
+
+    tx.commit().await?;
+
+    Ok(Json(HelpfulVoteResponse {
+        review_id,
+        helpful_count,
+        voted: true,
+    }))
 }

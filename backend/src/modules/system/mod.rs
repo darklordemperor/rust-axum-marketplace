@@ -28,6 +28,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/outbox/replay", post(replay_dead_letter_outbox))
         .route("/api/v1/admin/outbox/{id}/retry", post(retry_outbox_event))
         .route("/api/v1/admin/db/status", get(admin_db_status))
+        .route("/api/v1/admin/db/indexes-health", get(admin_db_indexes_health))
+        .route(
+            "/api/v1/admin/system/maintenance",
+            get(get_maintenance_mode).post(set_maintenance_mode),
+        )
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
 
@@ -712,4 +717,108 @@ pub async fn upload_product_image(
     Err(AppError::BadRequest(
         "multipart field 'file' is required".to_string(),
     ))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct UnusedIndexDto {
+    pub table_name: String,
+    pub index_name: String,
+    pub index_size_kb: i64,
+    pub idx_scan: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DbIndexesHealthResponse {
+    pub cache_hit_ratio_pct: f64,
+    pub unused_indexes: Vec<UnusedIndexDto>,
+}
+
+/// Admin PostgreSQL Buffer Cache Hit Ratio & Unused Index diagnostics.
+pub async fn admin_db_indexes_health(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<DbIndexesHealthResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let ratio: f64 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(
+            ROUND(
+                100.0 * SUM(heap_blks_hit) / NULLIF(SUM(heap_blks_hit + heap_blks_read), 0),
+                2
+            )::FLOAT8,
+            100.0
+        )
+        FROM pg_statio_user_tables
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let unused_indexes = sqlx::query_as::<_, UnusedIndexDto>(
+        r#"
+        SELECT
+            relname::text AS table_name,
+            indexrelname::text AS index_name,
+            (pg_relation_size(indexrelid) / 1024)::BIGINT AS index_size_kb,
+            idx_scan::BIGINT AS idx_scan
+        FROM pg_stat_user_indexes
+        WHERE idx_scan = 0
+          AND indexrelname NOT LIKE '%_pkey'
+        ORDER BY pg_relation_size(indexrelid) DESC
+        LIMIT 15
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(DbIndexesHealthResponse {
+        cache_hit_ratio_pct: ratio,
+        unused_indexes,
+    }))
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct MaintenanceModeDto {
+    pub enabled: bool,
+}
+
+pub async fn get_maintenance_mode(
+    State(state): State<AppState>,
+) -> Json<MaintenanceModeDto> {
+    Json(MaintenanceModeDto {
+        enabled: state.metrics.is_maintenance_mode(),
+    })
+}
+
+pub async fn set_maintenance_mode(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<MaintenanceModeDto>,
+) -> Result<Json<MaintenanceModeDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    state.metrics.set_maintenance_mode(payload.enabled);
+    if let Some(pool) = &state.db {
+        record_audit_log(
+            pool,
+            auth.user_id,
+            &auth.role,
+            "system.maintenance_toggled",
+            "system",
+            None,
+            serde_json::json!({ "enabled": payload.enabled }),
+            None,
+        )
+        .await;
+    }
+    Ok(Json(MaintenanceModeDto {
+        enabled: payload.enabled,
+    }))
 }
