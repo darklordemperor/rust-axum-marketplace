@@ -499,3 +499,23 @@ export function suggestProducts(q: string): Promise<
 > {
   return apiFetch(`/api/v1/products/suggest?q=${encodeURIComponent(q)}&limit=6`);
 }
+
+export function fetchMyReferrals(token: string): Promise<{
+  referral_code: string;
+  total_referrals: number;
+  total_earned_cents: number;
+}> {
+  return apiFetch('/api/v1/referrals/me', { token });
+}
+
+export function subscribePriceAlert(
+  token: string,
+  productId: string,
+  targetPriceCents: number
+): Promise<void> {
+  return apiFetch<void>(`/api/v1/products/${productId}/price-alert`, {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ target_price_cents: targetPriceCents }),
+  });
+}

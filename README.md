@@ -29,17 +29,26 @@ backend/src/
 | Apache Kafka 3.9.2 (KRaft) | `9096` | Topic `marketplace.orders` via Transactional Outbox |
 | SeaweedFS S3 | `8340` | Product image uploads (`product-images` bucket) |
 | Mailpit UI / SMTP | `8035` / `1035` | Local email inbox (`http://localhost:8035`) |
+| Grafana (RED + Loki + Tempo) | `3005` | Auto-provisioned dashboards & LogQL Explore (`--profile monitoring`) |
+| Prometheus + SLO Alerts | `9095` | Scrapes `/metrics/prometheus` + `deploy/observability/prometheus-alerts.yml` |
+| Grafana Loki / Tempo | `3100` / `3205` | Structured JSON logs (`LOKI_URL`) & OTLP/HTTP traces (`OTLP_ENDPOINT`) |
+| Edge NGINX Reverse Proxy | `8088` | Optional edge proxy (`--profile edge`) with SSE/WS + rate-limit |
 
-## Quick Start
+## Enterprise Capabilities (Batches 1–13)
+- **Resilience & Infra**: Coordinated graceful shutdown (`SIGTERM` + `watch`), `/health/live` & `/health/ready` probes, DB read-replica routing (`DATABASE_READ_URL`), Singleflight cache-stampede protection, lock-free Circuit Breakers, Outbox `FOR UPDATE SKIP LOCKED` + exponential backoff + DLQ, HTTP `ETag`/`304`, load shedding (`503`), and request timeouts (`504`).
+- **Security & Compliance**: Argon2id, JWT JTI revocation, OWASP Refresh Token Reuse family revocation, Brute-Force login lockout (`429`), 2FA TOTP, HMAC-SHA256 payment webhooks with ±5m replay guard, PDPA/GDPR self-service JSON export (`/api/v1/auth/me/export`), immutable Audit Logs + CSV export.
+- **Commerce & Growth**: Multi-vendor split checkout with price-lock (`expected_total_cents`), Wholesale Tiered Pricing, Flash Sales with per-user limits, Verified-Purchase Reviews, Product Q&A, Back-in-Stock & Price-Drop Auto-Alerts, Shareable Carts, Referral Rewards, `pg_trgm` Fuzzy Search & Dynamic Facets, Conversion Funnel Analytics, and Merchant Outbound Webhooks.
+
+## Quick Start & Operations
 
 ```powershell
-# 1. Start full 5-service Docker infrastructure
-docker compose up -d --wait
+# 1. Start core infra + Grafana/Loki/Prometheus/Tempo observability stack
+docker compose --profile monitoring up -d
 
-# 2. Seed demo data (buyer@demo.local, seller@demo.local, admin@demo.local / Password123!)
+# 2. Seed demo data (500 users, 50 shops, 2,000 products — buyer/seller/admin@demo.local / Password123!)
 cd backend
 cargo run --bin seed
-cargo run
+cargo run --bin marketplace-api
 
 # 3. Web Frontend & Console (new terminal)
 cd web
@@ -48,4 +57,8 @@ npm run dev
 # 4. Mobile App (new terminal)
 cd mobile
 npx expo start
+
+# 5. Automated Post-Deploy Smoke Test & DB EXPLAIN Audit
+powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1
+powershell -ExecutionPolicy Bypass -File scripts/db-explain-audit.ps1
 ```

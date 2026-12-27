@@ -21,6 +21,7 @@ import {
   fetchVariants,
   submitReview,
   subscribeBackInStock,
+  subscribePriceAlert,
 } from '@/src/lib/api';
 import { useAuthStore } from '@/src/store/auth';
 import { useCartStore } from '@/src/store/cart';
@@ -86,6 +87,12 @@ export default function ProductDetailScreen() {
   const waitlistMutation = useMutation({
     mutationFn: () => subscribeBackInStock(token!, id!),
     onSuccess: () => setWaitlistMsg('Subscribed! We will alert you when back in stock.'),
+    onError: (e: Error) => setErrMsg(e.message),
+  });
+
+  const priceAlertMutation = useMutation({
+    mutationFn: (targetCents: number) => subscribePriceAlert(token!, id!, targetCents),
+    onSuccess: () => setWaitlistMsg('Price-drop alert armed! We will notify you on discount.'),
     onError: (e: Error) => setErrMsg(e.message),
   });
 
@@ -166,6 +173,16 @@ export default function ProductDetailScreen() {
               disabled={waitlistMutation.isPending}
               onPress={() => waitlistMutation.mutate()}>
               <Text style={styles.primaryBtnText}>Notify Me When Back in Stock</Text>
+            </Pressable>
+          )}
+          {token && activeStock > 0 && (
+            <Pressable
+              style={styles.reviewBtn}
+              disabled={priceAlertMutation.isPending}
+              onPress={() =>
+                priceAlertMutation.mutate(Math.max(100, Math.floor(activePrice * 0.9)))
+              }>
+              <Text style={styles.primaryBtnText}>Alert Me on 10% Price Drop</Text>
             </Pressable>
           )}
           {waitlistMsg ? <Text style={styles.price}>{waitlistMsg}</Text> : null}

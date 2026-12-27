@@ -13,6 +13,7 @@ import {
   cancelMyOrder,
   fetchAddresses,
   fetchMyOrders,
+  fetchMyReferrals,
   fetchNotifications,
   fetchOrderMessages,
   fetchOrderShipment,
@@ -46,6 +47,12 @@ export default function AccountScreen() {
   const walletQuery = useQuery({
     queryKey: ['wallet', token],
     queryFn: () => fetchWallet(token!),
+    enabled: Boolean(token),
+  });
+
+  const referralsQuery = useQuery({
+    queryKey: ['my-referrals', token],
+    queryFn: () => fetchMyReferrals(token!),
     enabled: Boolean(token),
   });
 
@@ -174,6 +181,13 @@ export default function AccountScreen() {
           <Text style={styles.heading}>{user.display_name}</Text>
           <Text style={styles.muted}>{user.email}</Text>
           <Text style={styles.badge}>Role: {user.role}</Text>
+          {referralsQuery.data && (
+            <Text style={styles.price}>
+              Referral Code: {referralsQuery.data.referral_code} ·{' '}
+              {referralsQuery.data.total_referrals} invited (
+              {(referralsQuery.data.total_earned_cents / 100).toLocaleString()} THB)
+            </Text>
+          )}
         </View>
 
         <View style={styles.card}>
