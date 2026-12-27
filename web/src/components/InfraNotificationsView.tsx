@@ -53,6 +53,69 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const sessions = useQuery({
+    queryKey: ['auth-sessions', token],
+    queryFn: () =>
+      apiRequest<{ id: string; created_at: string; expires_at: string }[]>(
+        '/api/v1/auth/sessions',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
+  const deadLetters = useQuery({
+    queryKey: ['admin-outbox-dlq', token],
+    queryFn: () =>
+      apiRequest<{ id: string; event_type: string; topic: string; attempts: number; last_error: string | null }[]>(
+        '/api/v1/admin/outbox/dead-letter',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const revokeSession = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<void>(`/api/v1/auth/sessions/${id}`, { method: 'DELETE', token }),
+    onSuccess: () => {
+      notifyToast({ title: 'Session Revoked', tone: 'info' })
+      void queryClient.invalidateQueries({ queryKey: ['auth-sessions'] })
+    },
+  })
+
+  const logoutAllDevices = useMutation({
+    mutationFn: () =>
+      apiRequest<{ revoked_count: number }>('/api/v1/auth/logout-all', {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: 'Logged Out All Devices',
+        subtitle: `Revoked ${res.revoked_count} active refresh sessions`,
+        tone: 'info',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['auth-sessions'] })
+    },
+  })
+
+  const bulkReplayDlq = useMutation({
+    mutationFn: () =>
+      apiRequest<{ replayed_count: number }>('/api/v1/admin/outbox/replay', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({}),
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: 'DLQ Replayed',
+        subtitle: `Re-queued ${res.replayed_count} dead-letter events`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['admin-outbox-dlq'] })
+      void queryClient.invalidateQueries({ queryKey: ['outbox'] })
+    },
+  })
+
   const markAllRead = useMutation({
     mutationFn: () =>
       apiRequest<void>('/api/v1/notifications/read-all', {
@@ -266,6 +329,91 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                       Replay
                     </button>
                   </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {/* Batch 16: Active Device Sessions & Outbox Dead-Letter Inspector */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Active Login Sessions ({sessions.data?.length ?? 0})
+            </h3>
+            {token && (
+              <button
+                type="button"
+                disabled={logoutAllDevices.isPending}
+                onClick={() => logoutAllDevices.mutate()}
+                className="rounded-lg border border-rose-700/60 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20"
+              >
+                Logout All Devices
+              </button>
+            )}
+          </div>
+          {!token ? (
+            <p className="text-xs text-slate-400">Sign in to manage active refresh sessions.</p>
+          ) : sessions.data?.length === 0 ? (
+            <p className="text-xs text-slate-400">No active refresh sessions.</p>
+          ) : (
+            <ul className="space-y-1.5 text-xs">
+              {sessions.data?.slice(0, 6).map((s) => (
+                <li
+                  key={s.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                >
+                  <span className="font-mono text-[11px] text-slate-300">
+                    {s.id.slice(0, 8)} · exp {new Date(s.expires_at).toLocaleDateString()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => revokeSession.mutate(s.id)}
+                    className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-slate-700"
+                  >
+                    Revoke
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Admin Outbox Dead-Letter Queue ({deadLetters.data?.length ?? 0})
+            </h3>
+            {isSellerOrAdmin && (deadLetters.data?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                disabled={bulkReplayDlq.isPending}
+                onClick={() => bulkReplayDlq.mutate()}
+                className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950"
+              >
+                Replay All DLQ
+              </button>
+            )}
+          </div>
+          {!isSellerOrAdmin ? (
+            <p className="text-xs text-slate-400">Admin role required to inspect DLQ.</p>
+          ) : !deadLetters.data || deadLetters.data.length === 0 ? (
+            <p className="text-xs text-emerald-400">Zero dead-letter events — pipeline healthy.</p>
+          ) : (
+            <ul className="space-y-1.5 text-xs">
+              {deadLetters.data.slice(0, 6).map((d) => (
+                <li
+                  key={d.id}
+                  className="rounded-lg border border-rose-900/50 bg-rose-950/20 px-3 py-2"
+                >
+                  <p className="font-mono text-rose-200">
+                    {d.event_type} · {d.attempts} attempts
+                  </p>
+                  {d.last_error && (
+                    <p className="truncate text-[11px] text-rose-300/80">{d.last_error}</p>
+                  )}
                 </li>
               ))}
             </ul>

@@ -113,6 +113,47 @@ export function ProductDetailModal({
   })
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null)
   const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null)
+  const [newCollectionName, setNewCollectionName] = useState('')
+
+  const myCollections = useQuery({
+    queryKey: ['buyer-collections', token],
+    queryFn: () =>
+      apiRequest<{ id: string; name: string; item_count: number }[]>('/api/v1/collections', {
+        token,
+      }),
+    enabled: Boolean(token),
+  })
+
+  const createCollection = useMutation({
+    mutationFn: () =>
+      apiRequest<{ id: string; name: string }>('/api/v1/collections', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ name: newCollectionName.trim() }),
+      }),
+    onSuccess: (col) => {
+      setNewCollectionName('')
+      notifyToast({ title: 'Collection Created', subtitle: col.name })
+      void queryClient.invalidateQueries({ queryKey: ['buyer-collections'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Collection Error', subtitle: e.message, tone: 'error' }),
+  })
+
+  const saveToCollection = useMutation({
+    mutationFn: (collectionId: string) =>
+      apiRequest<void>(`/api/v1/collections/${collectionId}/items`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ product_id: product.id }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Saved to Collection', subtitle: product.title })
+      void queryClient.invalidateQueries({ queryKey: ['buyer-collections'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Save Failed', subtitle: e.message, tone: 'error' }),
+  })
 
   const variants = useQuery({
     queryKey: ['variants', product.id],
@@ -263,6 +304,45 @@ export function ProductDetailModal({
             >
               Set Price Alert
             </button>
+          </div>
+        )}
+
+        {token && (
+          <div className="mb-4 space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">Save to Collection</span>
+              <div className="flex gap-1.5">
+                <input
+                  value={newCollectionName}
+                  onChange={(e) => setNewCollectionName(e.target.value)}
+                  placeholder="New collection (e.g. Desk Setup)"
+                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={newCollectionName.trim().length < 2 || createCollection.isPending}
+                  onClick={() => createCollection.mutate()}
+                  className="rounded bg-emerald-500/20 px-2.5 py-1 font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
+                >
+                  + Create
+                </button>
+              </div>
+            </div>
+            {myCollections.data && myCollections.data.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {myCollections.data.map((col) => (
+                  <button
+                    key={col.id}
+                    type="button"
+                    disabled={saveToCollection.isPending}
+                    onClick={() => saveToCollection.mutate(col.id)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-emerald-500 hover:text-emerald-300"
+                  >
+                    + {col.name} ({col.item_count})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

@@ -268,6 +268,47 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/seller/analytics/top-buyers', { token }),
   })
 
+  const productVelocity = useQuery({
+    queryKey: ['seller-product-velocity', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          product_id: string
+          title: string
+          stock: number
+          units_sold_30d: number
+          revenue_30d_cents: number
+          daily_burn_rate: number
+          days_until_stockout: number | null
+        }[]
+      >('/api/v1/seller/analytics/product-velocity', { token }),
+  })
+
+  const [vacationMode, setVacationMode] = useState(false)
+  const [shopAnnouncement, setShopAnnouncement] = useState('')
+
+  const saveShopSettings = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/shop/settings', {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          is_vacation_mode: vacationMode,
+          announcement_text: shopAnnouncement.trim() || null,
+        }),
+      }),
+    onSuccess: () => {
+      notifyToast({
+        title: 'Shop Settings Saved',
+        subtitle: vacationMode ? 'Vacation Mode ENABLED (checkout paused)' : 'Shop is live',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['my-shops'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Settings Error', subtitle: e.message, tone: 'error' }),
+  })
+
   const createWebhook = useMutation({
     mutationFn: () =>
       apiRequest('/api/v1/seller/webhooks', {
@@ -1593,6 +1634,72 @@ export function SellerConsoleView({ token }: Props) {
           </ul>
         </section>
       )}
+
+      {/* Batch 16: Shop Vacation Mode / Announcement & Product Velocity Forecast */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Shop Vacation Mode &amp; Storefront Banner
+          </h3>
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={vacationMode}
+              onChange={(e) => setVacationMode(e.target.checked)}
+              className="rounded border-slate-700"
+            />
+            Enable Vacation Mode (temporarily pauses new checkouts for this shop)
+          </label>
+          <input
+            value={shopAnnouncement}
+            onChange={(e) => setShopAnnouncement(e.target.value)}
+            placeholder="Storefront banner (e.g. Holiday shipping resumes Jan 2)"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs"
+          />
+          <button
+            type="button"
+            disabled={!activeShopId || saveShopSettings.isPending}
+            onClick={() => saveShopSettings.mutate()}
+            className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+          >
+            Save Shop Settings
+          </button>
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Product Velocity &amp; Stockout Forecast (30d)
+          </h3>
+          {!productVelocity.data || productVelocity.data.length === 0 ? (
+            <p className="text-xs text-slate-400">No active SKUs to forecast yet.</p>
+          ) : (
+            <ul className="space-y-1.5 text-xs">
+              {productVelocity.data.slice(0, 6).map((v) => (
+                <li
+                  key={v.product_id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-slate-200">{v.title}</p>
+                    <p className="font-mono text-[11px] text-slate-400">
+                      Sold 30d: {v.units_sold_30d} · Burn: {v.daily_burn_rate}/day · Stock: {v.stock}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded px-2 py-0.5 font-mono text-[11px] ${
+                      v.days_until_stockout !== null && v.days_until_stockout <= 14
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-emerald-500/15 text-emerald-300'
+                    }`}
+                  >
+                    {v.days_until_stockout !== null ? `${v.days_until_stockout}d left` : 'Stable'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
     </div>
   )
 }
