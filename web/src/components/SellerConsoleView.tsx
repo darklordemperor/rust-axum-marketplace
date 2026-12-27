@@ -196,6 +196,21 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/seller/questions', { token }),
   })
 
+  const funnel = useQuery({
+    queryKey: ['analytics-funnel', token],
+    queryFn: () =>
+      apiRequest<{
+        views: number
+        add_to_carts: number
+        checkouts_started: number
+        orders_paid: number
+        conversion_rate_pct: number
+        average_order_value_cents: number
+        repeat_buyer_rate_pct: number
+        top_categories: { category_name: string; orders_count: number; gmv_cents: number }[]
+      }>('/api/v1/admin/analytics/funnel', { token }),
+  })
+
   const answerQuestion = useMutation({
     mutationFn: ({ id, answer }: { id: string; answer: string }) =>
       apiRequest(`/api/v1/seller/questions/${id}/answer`, {
@@ -1073,6 +1088,64 @@ export function SellerConsoleView({ token }: Props) {
           )}
         </section>
       </div>
+
+      {/* Conversion Funnel & Category GMV Analytics */}
+      {funnel.data && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <BarChart3 className="h-4 w-4 text-sky-400" />
+              E-Commerce Conversion Funnel &amp; Category GMV
+            </h3>
+            <div className="flex flex-wrap gap-3 text-xs font-mono">
+              <span className="text-emerald-400">
+                Conv: {funnel.data.conversion_rate_pct.toFixed(2)}%
+              </span>
+              <span className="text-sky-300">
+                AOV: {(funnel.data.average_order_value_cents / 100).toLocaleString()} THB
+              </span>
+              <span className="text-violet-300">
+                Repeat Buyers: {funnel.data.repeat_buyer_rate_pct.toFixed(1)}%
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {[
+              { label: 'Product Views', value: funnel.data.views, color: 'text-slate-100' },
+              { label: 'Add to Cart', value: funnel.data.add_to_carts, color: 'text-sky-300' },
+              { label: 'Checkout Started', value: funnel.data.checkouts_started, color: 'text-amber-300' },
+              { label: 'Paid Orders', value: funnel.data.orders_paid, color: 'text-emerald-400' },
+            ].map((stage) => (
+              <div
+                key={stage.label}
+                className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-center"
+              >
+                <p className={`font-mono text-lg font-bold ${stage.color}`}>
+                  {stage.value.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-400">{stage.label}</p>
+              </div>
+            ))}
+          </div>
+          {funnel.data.top_categories.length > 0 && (
+            <ul className="grid gap-1.5 text-xs sm:grid-cols-2">
+              {funnel.data.top_categories.map((cat) => (
+                <li
+                  key={cat.category_name}
+                  className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-1.5"
+                >
+                  <span className="text-slate-200">
+                    {cat.category_name} ({cat.orders_count} orders)
+                  </span>
+                  <span className="font-mono text-emerald-400">
+                    {(cat.gmv_cents / 100).toLocaleString()} THB
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {/* Product Q&A Management Inbox */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">

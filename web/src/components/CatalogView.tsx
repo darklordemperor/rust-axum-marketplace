@@ -20,6 +20,7 @@ import {
   type ShopDto,
   apiRequest,
 } from '../lib/api'
+import { trackFunnelEvent } from '../lib/analytics'
 import { type DisplayCurrency, formatDisplayPrice } from '../lib/i18n'
 import { notifyToast } from '../lib/toast'
 import { parseUrlState, syncUrlState } from '../lib/urlState'
@@ -98,6 +99,7 @@ export function CatalogView({
   })
 
   const openProduct = (p: ProductSummary) => {
+    trackFunnelEvent('view_product', { productId: p.id, valueCents: p.price_cents })
     setSelectedProduct(p)
     setRecentlyViewed((prev) => {
       const next = [p, ...prev.filter((x) => x.id !== p.id)].slice(0, 6)
@@ -212,11 +214,30 @@ export function CatalogView({
         method: saved ? 'DELETE' : 'POST',
         token,
       }),
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: ['wishlist', token] })
+      const previous = queryClient.getQueryData<ProductSummary[]>(['wishlist', token])
+      const targetProd = products.data?.items.find((p) => p.id === vars.id)
+      queryClient.setQueryData<ProductSummary[]>(['wishlist', token], (old = []) => {
+        if (vars.saved) return old.filter((p) => p.id !== vars.id)
+        if (targetProd && !old.some((p) => p.id === vars.id)) return [targetProd, ...old]
+        return old
+      })
+      return { previous }
+    },
+    onError: (err: Error, _vars, ctx) => {
+      if (ctx?.previous) {
+        queryClient.setQueryData(['wishlist', token], ctx.previous)
+      }
+      notifyToast({ title: 'Wishlist Update Failed', subtitle: err.message, tone: 'error' })
+    },
     onSuccess: (_data, vars) => {
       notifyToast({
         title: vars.saved ? 'Removed from Wishlist' : 'Saved to Wishlist',
         tone: vars.saved ? 'info' : 'success',
       })
+    },
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ['wishlist'] })
     },
   })
@@ -421,6 +442,8 @@ export function CatalogView({
                   <img
                     src={rv.image_url}
                     alt={rv.title}
+                    loading="lazy"
+                    decoding="async"
                     className="h-10 w-10 shrink-0 rounded object-cover"
                   />
                 )}

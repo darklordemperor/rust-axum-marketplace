@@ -12,19 +12,37 @@ import {
   UserCheck,
   X,
 } from 'lucide-react'
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, Suspense, lazy, useEffect, useRef, useState } from 'react'
 
 import { CartView } from './components/CartView'
 import { CatalogView } from './components/CatalogView'
 import { CommandPalette } from './components/CommandPalette'
-import { CommerceHubView } from './components/CommerceHubView'
-import { InfraNotificationsView } from './components/InfraNotificationsView'
-import { OrdersAddressesView } from './components/OrdersAddressesView'
 import { ProductDetailModal } from './components/ProductDetailModal'
 import { Select } from './components/Select'
-import { SellerConsoleView } from './components/SellerConsoleView'
 import { CardListSkeleton } from './components/Skeleton'
+import { trackFunnelEvent } from './lib/analytics'
 import { type CartItem, cartLineKey } from './lib/cart'
+
+const CommerceHubView = lazy(() =>
+  import('./components/CommerceHubView').then((m) => ({ default: m.CommerceHubView })),
+)
+const InfraNotificationsView = lazy(() =>
+  import('./components/InfraNotificationsView').then((m) => ({
+    default: m.InfraNotificationsView,
+  })),
+)
+const OrdersAddressesView = lazy(() =>
+  import('./components/OrdersAddressesView').then((m) => ({
+    default: m.OrdersAddressesView,
+  })),
+)
+const SellerConsoleView = lazy(() =>
+  import('./components/SellerConsoleView').then((m) => ({
+    default: m.SellerConsoleView,
+  })),
+)
+
+const LOCAL_CART_KEY = 'marketplace_cart_v1'
 import { type DisplayCurrency, LABELS, type Locale, formatDisplayPrice } from './lib/i18n'
 import { type ToastPayload, notifyToast, subscribeToast } from './lib/toast'
 import { type AppTab, parseUrlState, syncUrlState } from './lib/urlState'
@@ -58,7 +76,22 @@ export default function App() {
   const [paletteProduct, setPaletteProduct] = useState<ProductSummary | null>(null)
   const [locale, setLocale] = useState<Locale>('en')
   const [currency, setCurrency] = useState<DisplayCurrency>('THB')
-  const [cart, setCart] = useState<CartItem[]>([])
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_CART_KEY)
+      return raw ? (JSON.parse(raw) as CartItem[]) : []
+    } catch {
+      return []
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_CART_KEY, JSON.stringify(cart))
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [cart])
   const t = LABELS[locale]
   const [showAuth, setShowAuth] = useState(false)
   const [authMode, setAuthMode] = useState<AuthMode>('login')
@@ -202,6 +235,20 @@ export default function App() {
         setToken(result.data.access_token)
         setAuthMessage(null)
         setShowAuth(false)
+        if (cart.length > 0) {
+          void apiRequest('/api/v1/cart/items', {
+            method: 'PUT',
+            token: result.data.access_token,
+            body: JSON.stringify({
+              items: cart.map((e) => ({
+                product_id: e.product.id,
+                variant_id: e.variant?.id,
+                quantity: e.quantity,
+              })),
+              merge: true,
+            }),
+          }).catch(() => {})
+        }
         notifyToast({
           title: 'Signed In',
           subtitle: `Welcome back, ${result.data.user.display_name}`,
@@ -265,6 +312,10 @@ export default function App() {
   }
 
   const handleAddToCart = (product: ProductSummary, variant?: ProductVariantDto) => {
+    trackFunnelEvent('add_to_cart', {
+      productId: product.id,
+      valueCents: variant?.price_cents ?? product.price_cents,
+    })
     const key = cartLineKey(product.id, variant?.id)
     const maxStock = variant?.stock ?? product.stock
     setCart((prev) => {
@@ -751,26 +802,29 @@ export default function App() {
             rates={rates}
             onUpdateQty={handleUpdateQty}
             onClear={() => setCart([])}
+            onBrowseCatalog={() => setActiveTab('catalog')}
           />
         )}
 
-        {activeTab === 'orders' && <OrdersAddressesView token={token} />}
+        <Suspense fallback={<CardListSkeleton rows={4} />}>
+          {activeTab === 'orders' && <OrdersAddressesView token={token} />}
 
-        {activeTab === 'commerce' && (
-          <CommerceHubView token={token} role={me.data?.role} />
-        )}
+          {activeTab === 'commerce' && (
+            <CommerceHubView token={token} role={me.data?.role} />
+          )}
 
-        {activeTab === 'seller' && token && isSellerOrAdmin && (
-          <SellerConsoleView token={token} />
-        )}
+          {activeTab === 'seller' && token && isSellerOrAdmin && (
+            <SellerConsoleView token={token} />
+          )}
 
-        {activeTab === 'infra' && (
-          <InfraNotificationsView
-            token={token}
-            isSellerOrAdmin={isSellerOrAdmin}
-            health={health.data}
-          />
-        )}
+          {activeTab === 'infra' && (
+            <InfraNotificationsView
+              token={token}
+              isSellerOrAdmin={isSellerOrAdmin}
+              health={health.data}
+            />
+          )}
+        </Suspense>
       </main>
 
       <CommandPalette

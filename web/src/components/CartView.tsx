@@ -6,6 +6,7 @@ import {
   type CheckoutResponse,
   apiRequest,
 } from '../lib/api'
+import { trackFunnelEvent } from '../lib/analytics'
 import { type CartItem, cartLineKey } from '../lib/cart'
 import { type DisplayCurrency, formatDisplayPrice } from '../lib/i18n'
 import { notifyToast } from '../lib/toast'
@@ -18,6 +19,7 @@ interface Props {
   rates?: Record<string, number>
   onUpdateQty: (lineKey: string, delta: number) => void
   onClear: () => void
+  onBrowseCatalog?: () => void
 }
 
 export function CartView({
@@ -27,8 +29,10 @@ export function CartView({
   rates = { THB: 1, USD: 0.029, JPY: 4.45, EUR: 0.027 },
   onUpdateQty,
   onClear,
+  onBrowseCatalog,
 }: Props) {
   const queryClient = useQueryClient()
+  const [checkoutStep, setCheckoutStep] = useState<1 | 2 | 3>(1)
   const [couponCode, setCouponCode] = useState('WELCOME10')
   const [useWallet, setUseWallet] = useState(false)
   const [paymentMode, setPaymentMode] = useState<'instant' | 'intent'>('instant')
@@ -46,6 +50,7 @@ export function CartView({
   const checkoutMutation = useMutation({
     mutationFn: () => {
       if (!token) throw new Error('Sign in first to complete checkout.')
+      trackFunnelEvent('checkout_started', { valueCents: subtotalCents })
       const idempotencyKey = `web-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
       return apiRequest<CheckoutResponse>('/api/v1/checkouts', {
         method: 'POST',
@@ -67,6 +72,7 @@ export function CartView({
     },
     onSuccess: (res) => {
       setLastCheckout(res)
+      setCheckoutStep(3)
       setErrorMsg(null)
       onClear()
       notifyToast({
@@ -120,7 +126,32 @@ export function CartView({
   })
 
   return (
-    <div className="grid gap-6 lg:grid-cols-3">
+    <div className="space-y-4">
+      <ol className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-2.5 text-xs">
+        {[
+          { step: 1 as const, label: '1. Review Cart & Coupon' },
+          { step: 2 as const, label: '2. Shipping & Payment' },
+          { step: 3 as const, label: '3. Confirmation & Receipt' },
+        ].map((s) => (
+          <li key={s.step}>
+            <button
+              type="button"
+              onClick={() => setCheckoutStep(s.step)}
+              className={`rounded-full px-3 py-1 font-medium transition ${
+                checkoutStep === s.step
+                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                  : checkoutStep > s.step
+                    ? 'bg-slate-800 text-emerald-400'
+                    : 'bg-slate-950 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {s.label}
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-3 lg:col-span-2">
         {lastCheckout && (
           <div className="rounded-xl border border-emerald-700 bg-emerald-950/50 p-4 text-sm text-emerald-200">
@@ -173,9 +204,18 @@ export function CartView({
         )}
 
         {items.length === 0 ? (
-          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-10 text-center text-sm text-slate-400">
-            <ShoppingCart className="mx-auto mb-2 h-8 w-8 text-slate-600" />
-            Your cart is empty. Add products from the Catalog tab.
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-10 text-center text-sm text-slate-400 space-y-3">
+            <ShoppingCart className="mx-auto h-8 w-8 text-slate-600" />
+            <p>Your cart is empty. Add products from the Catalog tab.</p>
+            {onBrowseCatalog && (
+              <button
+                type="button"
+                onClick={onBrowseCatalog}
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                Explore 2,000+ Products
+              </button>
+            )}
           </div>
         ) : (
           items.map(({ product, variant, quantity }) => {
@@ -224,7 +264,7 @@ export function CartView({
         )}
       </div>
 
-      <div className="h-fit space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+      <div className="h-fit space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:sticky lg:top-6">
         <h3 className="text-base font-semibold">Order Summary</h3>
         <div className="space-y-1.5 text-sm">
           <div className="flex justify-between text-slate-400">
@@ -314,6 +354,7 @@ export function CartView({
               ? 'Create Payment Intent'
               : 'Pay & Split Per-Shop Orders'}
         </button>
+      </div>
       </div>
     </div>
   )
