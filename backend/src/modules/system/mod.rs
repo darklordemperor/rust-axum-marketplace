@@ -37,6 +37,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/cache/invalidate", post(admin_cache_invalidate))
         .route("/api/v1/admin/system/dependencies", get(admin_dependencies_health))
         .route("/api/v1/admin/security/summary", get(admin_security_summary))
+        .route(
+            "/api/v1/admin/security/api-keys-audit",
+            get(admin_api_keys_audit),
+        )
         .route("/api/v1/admin/db/vacuum-stats", get(admin_db_vacuum_stats))
         .route("/api/v1/admin/db/table-sizes", get(admin_db_table_sizes))
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
@@ -1199,5 +1203,46 @@ pub async fn admin_traffic_summary(
             .metrics
             .status_5xx
             .load(std::sync::atomic::Ordering::Relaxed),
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ApiKeysAuditDto {
+    pub active_keys: i64,
+    pub revoked_keys: i64,
+    pub stale_30d_keys: i64,
+}
+
+pub async fn admin_api_keys_audit(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ApiKeysAuditDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (active_keys, revoked_keys, stale_30d_keys): (i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*) FILTER (WHERE revoked_at IS NULL)::BIGINT,
+            COUNT(*) FILTER (WHERE revoked_at IS NOT NULL)::BIGINT,
+            COUNT(*) FILTER (
+                WHERE revoked_at IS NULL
+                  AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '30 days')
+                  AND created_at < NOW() - INTERVAL '30 days'
+            )::BIGINT
+        FROM api_keys
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(ApiKeysAuditDto {
+        active_keys,
+        revoked_keys,
+        stale_30d_keys,
     }))
 }

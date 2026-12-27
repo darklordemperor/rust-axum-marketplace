@@ -198,6 +198,27 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/polls", get(list_flash_polls).post(create_flash_poll))
         .route("/api/v1/polls/{id}/vote", post(vote_flash_poll))
         .route("/api/v1/wallet/transfer", post(transfer_wallet_credit))
+        // Batch 25: Shipping Vouchers, Wallet Withdrawals & User Growth Analytics
+        .route(
+            "/api/v1/shipping-vouchers",
+            get(list_shipping_vouchers).post(create_shipping_voucher),
+        )
+        .route(
+            "/api/v1/shipping-vouchers/{id}/claim",
+            post(claim_shipping_voucher),
+        )
+        .route(
+            "/api/v1/wallet/withdrawals",
+            get(list_my_withdrawals).post(request_wallet_withdrawal),
+        )
+        .route(
+            "/api/v1/admin/withdrawals/{id}",
+            patch(admin_process_withdrawal),
+        )
+        .route(
+            "/api/v1/admin/analytics/user-growth",
+            get(get_user_growth_analytics),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -5100,4 +5121,349 @@ pub async fn transfer_wallet_credit(
         transferred_cents: payload.amount_cents,
         sender_new_balance_cents,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShippingVoucherDto {
+    pub id: Uuid,
+    pub code: String,
+    pub title: String,
+    pub max_discount_cents: i64,
+    pub min_order_cents: i64,
+    pub max_claims: i32,
+    pub claimed_count: i32,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateShippingVoucherRequest {
+    pub code: String,
+    pub title: String,
+    pub max_discount_cents: i64,
+    #[serde(default)]
+    pub min_order_cents: i64,
+    #[serde(default = "default_max_claims")]
+    pub max_claims: i32,
+}
+
+fn default_max_claims() -> i32 {
+    500
+}
+
+pub async fn list_shipping_vouchers(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ShippingVoucherDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShippingVoucherDto>(
+        "SELECT id, code, title, max_discount_cents, min_order_cents, max_claims, claimed_count, expires_at FROM shipping_vouchers WHERE is_active = TRUE AND expires_at > NOW() ORDER BY created_at DESC LIMIT 20",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_shipping_voucher(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateShippingVoucherRequest>,
+) -> Result<(StatusCode, Json<ShippingVoucherDto>), AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let code = payload.code.trim().to_uppercase();
+    if code.len() < 3 || payload.max_discount_cents <= 0 {
+        return Err(AppError::BadRequest(
+            "code (3+ chars) and positive max_discount_cents required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, ShippingVoucherDto>(
+        r#"
+        INSERT INTO shipping_vouchers (id, code, title, max_discount_cents, min_order_cents, max_claims, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW() + INTERVAL '60 days')
+        RETURNING id, code, title, max_discount_cents, min_order_cents, max_claims, claimed_count, expires_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(&code)
+    .bind(payload.title.trim())
+    .bind(payload.max_discount_cents)
+    .bind(payload.min_order_cents.max(0))
+    .bind(payload.max_claims.max(1))
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn claim_shipping_voucher(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(voucher_id): Path<Uuid>,
+) -> Result<Json<ShippingVoucherDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(i32, i32, bool, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT claimed_count, max_claims, is_active, expires_at FROM shipping_vouchers WHERE id = $1 FOR UPDATE",
+    )
+    .bind(voucher_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (claimed, max_claims, active, expires_at) =
+        row.ok_or_else(|| AppError::NotFound("shipping voucher not found".to_string()))?;
+    if !active || expires_at <= Utc::now() {
+        return Err(AppError::Conflict("voucher has expired".to_string()));
+    }
+    if claimed >= max_claims {
+        return Err(AppError::Conflict("voucher quota exhausted".to_string()));
+    }
+
+    let inserted = sqlx::query(
+        "INSERT INTO user_shipping_vouchers (voucher_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(voucher_id)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(AppError::Conflict(
+            "you have already claimed this shipping voucher".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ShippingVoucherDto>(
+        "UPDATE shipping_vouchers SET claimed_count = claimed_count + 1 WHERE id = $1 RETURNING id, code, title, max_discount_cents, min_order_cents, max_claims, claimed_count, expires_at",
+    )
+    .bind(voucher_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WalletWithdrawalDto {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub amount_cents: i64,
+    pub bank_account: String,
+    pub status: String,
+    pub admin_note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub processed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateWithdrawalRequest {
+    pub amount_cents: i64,
+    pub bank_account: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ProcessWithdrawalRequest {
+    pub status: String,
+    #[serde(default)]
+    pub admin_note: String,
+}
+
+pub async fn list_my_withdrawals(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<WalletWithdrawalDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = if auth.role == "admin" {
+        sqlx::query_as::<_, WalletWithdrawalDto>(
+            "SELECT id, user_id, amount_cents, bank_account, status, admin_note, created_at, processed_at FROM wallet_withdrawals ORDER BY created_at DESC LIMIT 50",
+        )
+        .fetch_all(&pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, WalletWithdrawalDto>(
+            "SELECT id, user_id, amount_cents, bank_account, status, admin_note, created_at, processed_at FROM wallet_withdrawals WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30",
+        )
+        .bind(auth.user_id)
+        .fetch_all(&pool)
+        .await?
+    };
+
+    Ok(Json(rows))
+}
+
+pub async fn request_wallet_withdrawal(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateWithdrawalRequest>,
+) -> Result<(StatusCode, Json<WalletWithdrawalDto>), AppError> {
+    if payload.amount_cents < 10_000 {
+        return Err(AppError::BadRequest(
+            "minimum withdrawal is 10,000 cents (100 THB)".to_string(),
+        ));
+    }
+    let bank = payload.bank_account.trim().to_string();
+    if bank.len() < 6 {
+        return Err(AppError::BadRequest(
+            "valid bank_account is required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let bal: Option<i64> = sqlx::query_scalar(
+        "SELECT balance_cents FROM wallet_accounts WHERE user_id = $1 FOR UPDATE",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if bal.unwrap_or(0) < payload.amount_cents {
+        return Err(AppError::Conflict("insufficient wallet balance".to_string()));
+    }
+
+    sqlx::query(
+        "UPDATE wallet_accounts SET balance_cents = balance_cents - $1, updated_at = NOW() WHERE user_id = $2",
+    )
+    .bind(payload.amount_cents)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, 0, 'withdrawal_hold')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(-payload.amount_cents)
+    .execute(&mut *tx)
+    .await?;
+
+    let dto = sqlx::query_as::<_, WalletWithdrawalDto>(
+        "INSERT INTO wallet_withdrawals (id, user_id, amount_cents, bank_account, status) VALUES ($1, $2, $3, $4, 'pending') RETURNING id, user_id, amount_cents, bank_account, status, admin_note, created_at, processed_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(payload.amount_cents)
+    .bind(&bank)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn admin_process_withdrawal(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(withdrawal_id): Path<Uuid>,
+    Json(payload): Json<ProcessWithdrawalRequest>,
+) -> Result<Json<WalletWithdrawalDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let st = payload.status.trim().to_lowercase();
+    if st != "approved" && st != "rejected" {
+        return Err(AppError::BadRequest(
+            "status must be 'approved' or 'rejected'".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, i64, String)> = sqlx::query_as(
+        "SELECT user_id, amount_cents, status FROM wallet_withdrawals WHERE id = $1 FOR UPDATE",
+    )
+    .bind(withdrawal_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (uid, amount_cents, cur_status) =
+        row.ok_or_else(|| AppError::NotFound("withdrawal not found".to_string()))?;
+    if cur_status != "pending" {
+        return Err(AppError::Conflict("withdrawal already processed".to_string()));
+    }
+
+    if st == "rejected" {
+        sqlx::query(
+            "UPDATE wallet_accounts SET balance_cents = balance_cents + $1, updated_at = NOW() WHERE user_id = $2",
+        )
+        .bind(amount_cents)
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, 0, 'withdrawal_rejected_refund')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(uid)
+        .bind(amount_cents)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let dto = sqlx::query_as::<_, WalletWithdrawalDto>(
+        "UPDATE wallet_withdrawals SET status = $1, admin_note = $2, processed_at = NOW() WHERE id = $3 RETURNING id, user_id, amount_cents, bank_account, status, admin_note, created_at, processed_at",
+    )
+    .bind(&st)
+    .bind(payload.admin_note.trim())
+    .bind(withdrawal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct UserGrowthPointDto {
+    pub month: String,
+    pub new_buyers: i64,
+    pub new_sellers: i64,
+    pub total_new: i64,
+}
+
+pub async fn get_user_growth_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<UserGrowthPointDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, UserGrowthPointDto>(
+        r#"
+        SELECT
+            TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month,
+            COUNT(*) FILTER (WHERE role = 'buyer')::BIGINT AS new_buyers,
+            COUNT(*) FILTER (WHERE role = 'seller')::BIGINT AS new_sellers,
+            COUNT(*)::BIGINT AS total_new
+        FROM users
+        WHERE created_at >= NOW() - INTERVAL '6 months'
+        GROUP BY DATE_TRUNC('month', created_at)
+        ORDER BY DATE_TRUNC('month', created_at) DESC
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

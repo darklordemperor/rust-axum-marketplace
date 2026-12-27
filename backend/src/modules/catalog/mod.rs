@@ -19,6 +19,11 @@ const CATALOG_CACHE_KEY: &str = "catalog:products:default";
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/categories", get(list_categories))
+        .route("/api/v1/categories/subscribed", get(list_subscribed_categories))
+        .route(
+            "/api/v1/categories/{id}/subscribe",
+            post(subscribe_category).delete(unsubscribe_category),
+        )
         .route("/api/v1/products", get(list_products).post(create_product))
         .route("/api/v1/products/suggest", get(suggest_products))
         .route("/api/v1/products/facets", get(get_product_facets))
@@ -3261,4 +3266,68 @@ pub async fn list_also_viewed_products(
     .await?;
 
     Ok(Json(rows))
+}
+
+pub async fn list_subscribed_categories(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<CategoryDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, CategoryDto>(
+        r#"
+        SELECT c.id, c.name, c.slug
+        FROM category_subscriptions cs
+        JOIN categories c ON c.id = cs.category_id
+        WHERE cs.user_id = $1
+        ORDER BY cs.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn subscribe_category(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(category_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO category_subscriptions (user_id, category_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .bind(category_id)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unsubscribe_category(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(category_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM category_subscriptions WHERE user_id = $1 AND category_id = $2")
+        .bind(auth.user_id)
+        .bind(category_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }

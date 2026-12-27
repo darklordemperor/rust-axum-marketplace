@@ -30,10 +30,9 @@ pub fn router() -> Router<AppState> {
             "/api/v1/shops/{id}/hours",
             get(list_shop_hours).put(upsert_shop_hours),
         )
-        .route(
-            "/api/v1/shops/{id}/pickup-points",
-            get(list_pickup_points).post(create_pickup_point),
-        )
+        .route("/api/v1/shops/{id}/pickup-points", get(list_pickup_points).post(create_pickup_point))
+        .route("/api/v1/shops/{id}/trust-score", get(get_shop_trust_score))
+        .route("/api/v1/seller/shop/auto-reply", patch(update_shop_auto_reply))
         .route(
             "/api/v1/seller/staff",
             get(list_shop_staff).post(add_shop_staff),
@@ -1624,4 +1623,128 @@ pub async fn get_seller_hourly_heatmap(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateAutoReplyRequest {
+    pub shop_id: Uuid,
+    pub auto_reply_message: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AutoReplyResponse {
+    pub shop_id: Uuid,
+    pub auto_reply_message: Option<String>,
+}
+
+pub async fn update_shop_auto_reply(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpdateAutoReplyRequest>,
+) -> Result<Json<AutoReplyResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let clean = payload
+        .auto_reply_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(500).collect::<String>());
+
+    sqlx::query("UPDATE shops SET auto_reply_message = $1 WHERE id = $2")
+        .bind(&clean)
+        .bind(payload.shop_id)
+        .execute(pool)
+        .await?;
+
+    Ok(Json(AutoReplyResponse {
+        shop_id: payload.shop_id,
+        auto_reply_message: clean,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ShopTrustScoreDto {
+    pub shop_id: Uuid,
+    pub is_verified: bool,
+    pub avg_rating: f64,
+    pub total_orders: i64,
+    pub refund_rate_pct: f64,
+    pub trust_score: i32,
+    pub grade: &'static str,
+}
+
+/// Real-time Shop Trust Score (0..=100) based on rating, verification, and low refund/cancel rate.
+pub async fn get_shop_trust_score(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<ShopTrustScoreDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let is_verified: bool = sqlx::query_scalar("SELECT is_verified FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    let avg_rating: f64 = sqlx::query_scalar(
+        "SELECT COALESCE(AVG(r.rating)::FLOAT8, 4.5) FROM reviews r JOIN products p ON p.id = r.product_id WHERE p.shop_id = $1",
+    )
+    .bind(shop_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let (total_orders, bad_orders): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT, COUNT(*) FILTER (WHERE status IN ('cancelled', 'refunded'))::BIGINT FROM orders WHERE shop_id = $1",
+    )
+    .bind(shop_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let refund_rate_pct = if total_orders > 0 {
+        ((bad_orders as f64 / total_orders as f64) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    let mut score = (avg_rating * 14.0).round() as i32; // up to 70 pts
+    if is_verified {
+        score += 15;
+    }
+    score += ((100.0 - refund_rate_pct.min(100.0)) * 0.15).round() as i32; // up to 15 pts
+    let trust_score = score.clamp(0, 100);
+    let grade = if trust_score >= 90 {
+        "A+"
+    } else if trust_score >= 80 {
+        "A"
+    } else if trust_score >= 65 {
+        "B"
+    } else {
+        "C"
+    };
+
+    Ok(Json(ShopTrustScoreDto {
+        shop_id,
+        is_verified,
+        avg_rating: (avg_rating * 100.0).round() / 100.0,
+        total_orders,
+        refund_rate_pct,
+        trust_score,
+        grade,
+    }))
 }
