@@ -37,6 +37,7 @@ export function CartView({
   const [useWallet, setUseWallet] = useState(false)
   const [paymentMode, setPaymentMode] = useState<'instant' | 'intent'>('instant')
   const [shippingMethod, setShippingMethod] = useState<'standard' | 'express'>('standard')
+  const [buyerNote, setBuyerNote] = useState('')
   const [simulateFailure, setSimulateFailure] = useState(false)
   const [lastCheckout, setLastCheckout] = useState<CheckoutResponse | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -66,6 +67,7 @@ export function CartView({
           use_wallet: useWallet,
           payment_mode: paymentMode,
           shipping_method: shippingMethod,
+          buyer_note: buyerNote.trim() || undefined,
           simulate_payment_failure: simulateFailure,
         }),
       })
@@ -359,6 +361,16 @@ export function CartView({
               { value: 'instant', label: 'Instant Capture (Demo)' },
               { value: 'intent', label: 'Async Payment Intent + Signed Webhook' },
             ]}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="text-xs text-slate-400">Gift / Delivery Note (Optional)</label>
+          <input
+            value={buyerNote}
+            onChange={(e) => setBuyerNote(e.target.value)}
+            placeholder="e.g. Leave at lobby, gift wrap please..."
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs"
           />
         </div>
 

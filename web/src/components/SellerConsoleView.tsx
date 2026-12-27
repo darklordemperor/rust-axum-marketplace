@@ -254,6 +254,20 @@ export function SellerConsoleView({ token }: Props) {
       ),
   })
 
+  const topBuyers = useQuery({
+    queryKey: ['seller-top-buyers', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          buyer_id: string
+          display_name: string
+          email: string
+          order_count: number
+          total_spent_cents: number
+        }[]
+      >('/api/v1/seller/analytics/top-buyers', { token }),
+  })
+
   const createWebhook = useMutation({
     mutationFn: () =>
       apiRequest('/api/v1/seller/webhooks', {
@@ -1552,6 +1566,33 @@ export function SellerConsoleView({ token }: Props) {
           </ul>
         </section>
       </div>
+
+      {/* Top VIP Buyers (CLV Leaderboard) */}
+      {topBuyers.data && topBuyers.data.length > 0 && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Top VIP Buyers &amp; Customer Lifetime Value ({topBuyers.data.length})
+          </h3>
+          <ul className="grid gap-2 text-xs sm:grid-cols-2">
+            {topBuyers.data.slice(0, 6).map((b) => (
+              <li
+                key={b.buyer_id}
+                className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-slate-100">{b.display_name}</p>
+                  <p className="truncate font-mono text-[11px] text-slate-400">
+                    {b.order_count} orders · {b.email}
+                  </p>
+                </div>
+                <span className="shrink-0 font-mono font-semibold text-emerald-400">
+                  {(b.total_spent_cents / 100).toLocaleString()} THB
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   )
 }

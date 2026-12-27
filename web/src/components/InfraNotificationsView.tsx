@@ -40,6 +40,19 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     refetchInterval: 5000,
   })
 
+  const dbStatus = useQuery({
+    queryKey: ['admin-db-status', token],
+    queryFn: () =>
+      apiRequest<{
+        applied_migrations: number
+        latest_migration_version: number
+        database_size_mb: number
+        active_connections: number
+      }>('/api/v1/admin/db/status', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const markAllRead = useMutation({
     mutationFn: () =>
       apiRequest<void>('/api/v1/notifications/read-all', {
@@ -154,6 +167,12 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
               <span>HTTP Requests: {metrics.data.total_requests}</span>
               <span>Kafka Outbox Published: {metrics.data.outbox_published}</span>
               <span>Outbox Pending: {metrics.data.outbox_pending}</span>
+              {dbStatus.data && (
+                <span className="font-mono text-emerald-300">
+                  DB: {dbStatus.data.applied_migrations} migrations (v{dbStatus.data.latest_migration_version}) ·{' '}
+                  {dbStatus.data.database_size_mb} MB · {dbStatus.data.active_connections} conn
+                </span>
+              )}
             </div>
           </div>
         )}
