@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/system/dependencies", get(admin_dependencies_health))
         .route("/api/v1/admin/security/summary", get(admin_security_summary))
         .route("/api/v1/admin/db/vacuum-stats", get(admin_db_vacuum_stats))
+        .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
 
@@ -1048,4 +1049,47 @@ pub async fn admin_db_vacuum_stats(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuntimeInfoDto {
+    pub app_env: String,
+    pub crate_version: &'static str,
+    pub uptime_seconds: u64,
+    pub max_inflight_requests: usize,
+    pub request_timeout_secs: u64,
+    pub status_2xx: u64,
+    pub status_4xx: u64,
+    pub status_5xx: u64,
+    pub error_rate_5xx_pct: f64,
+}
+
+pub async fn admin_runtime_info(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<RuntimeInfoDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let s2 = state.metrics.status_2xx.load(std::sync::atomic::Ordering::Relaxed);
+    let s4 = state.metrics.status_4xx.load(std::sync::atomic::Ordering::Relaxed);
+    let s5 = state.metrics.status_5xx.load(std::sync::atomic::Ordering::Relaxed);
+    let total = s2 + s4 + s5;
+    let err_pct = if total > 0 {
+        ((s5 as f64 / total as f64) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(RuntimeInfoDto {
+        app_env: state.config.app_env.clone(),
+        crate_version: env!("CARGO_PKG_VERSION"),
+        uptime_seconds: state.metrics.started_at.elapsed().as_secs(),
+        max_inflight_requests: state.config.max_inflight_requests,
+        request_timeout_secs: state.config.request_timeout_secs,
+        status_2xx: s2,
+        status_4xx: s4,
+        status_5xx: s5,
+        error_rate_5xx_pct: err_pct,
+    }))
 }

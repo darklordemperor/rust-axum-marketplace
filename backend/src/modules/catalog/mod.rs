@@ -101,6 +101,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/products/{id}/adjust-stock",
             post(adjust_product_stock),
         )
+        .route(
+            "/api/v1/seller/products/{id}/preorder",
+            patch(set_product_preorder),
+        )
+        .route(
+            "/api/v1/products/{id}/price-history",
+            get(list_product_price_history),
+        )
         .route("/api/v1/tags/popular", get(list_popular_tags))
 }
 
@@ -123,6 +131,7 @@ pub struct ProductListQuery {
     pub max_price: Option<i64>,
     pub in_stock: Option<bool>,
     pub featured: Option<bool>,
+    pub preorder: Option<bool>,
     pub tag: Option<String>,
     pub sort: Option<String>,
 }
@@ -346,6 +355,7 @@ pub async fn list_products(
 
     let in_stock_only = query.in_stock.unwrap_or(false);
     let featured_only = query.featured.unwrap_or(false);
+    let preorder_only = query.preorder.unwrap_or(false);
     let clean_tag = query
         .tag
         .as_deref()
@@ -362,6 +372,7 @@ pub async fn list_products(
         && query.max_price.is_none()
         && !in_stock_only
         && !featured_only
+        && !preorder_only
         && clean_tag.is_none()
         && sort == "newest";
 
@@ -482,8 +493,9 @@ pub async fn list_products(
           AND ($8::bool IS NOT TRUE OR stock > 0)
           AND ($9::bool IS NOT TRUE OR is_featured = TRUE)
           AND ($10::text IS NULL OR EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = products.id AND pt.tag = $10))
+          AND ($11::bool IS NOT TRUE OR is_preorder = TRUE)
         ORDER BY {order_clause}
-        LIMIT $11 OFFSET $12
+        LIMIT $12 OFFSET $13
         "#
     );
 
@@ -499,6 +511,7 @@ pub async fn list_products(
         .bind(in_stock_only)
         .bind(featured_only)
         .bind(&clean_tag)
+        .bind(preorder_only)
         .bind(page_size + 1)
         .bind(effective_offset)
         .fetch_all(pool)
@@ -528,6 +541,7 @@ pub async fn list_products(
           AND ($7::bool IS NOT TRUE OR stock > 0)
           AND ($8::bool IS NOT TRUE OR is_featured = TRUE)
           AND ($9::text IS NULL OR EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = products.id AND pt.tag = $9))
+          AND ($10::bool IS NOT TRUE OR is_preorder = TRUE)
         "#,
     )
     .bind(&raw_q)
@@ -539,6 +553,7 @@ pub async fn list_products(
     .bind(in_stock_only)
     .bind(featured_only)
     .bind(&clean_tag)
+    .bind(preorder_only)
     .fetch_one(pool)
     .await?;
 
@@ -760,14 +775,14 @@ pub async fn update_product(
         .as_ref()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
-    let row: Option<(Uuid, i32)> = sqlx::query_as(
-        "SELECT s.owner_id, p.stock FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    let row: Option<(Uuid, i32, i64)> = sqlx::query_as(
+        "SELECT s.owner_id, p.stock, p.price_cents FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
     .await?;
 
-    let (owner, old_stock) =
+    let (owner, old_stock, old_price_cents) =
         row.ok_or_else(|| AppError::NotFound(format!("product {id} not found")))?;
     if owner != auth.user_id && auth.role != "admin" {
         return Err(AppError::Forbidden(
@@ -863,6 +878,19 @@ pub async fn update_product(
                 .await?;
             }
         }
+    }
+
+    // Batch 22: Record product price history whenever price changes
+    if updated.price_cents != old_price_cents {
+        let _ = sqlx::query(
+            "INSERT INTO product_price_history (id, product_id, old_price_cents, new_price_cents) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(id)
+        .bind(old_price_cents)
+        .bind(updated.price_cents)
+        .execute(&mut *tx)
+        .await;
     }
 
     // Batch 13: Trigger Price-Drop Watchlist Auto-Alerts if price dropped to or below target
@@ -3027,4 +3055,84 @@ pub async fn adjust_product_stock(
         delta: payload.delta,
         reason,
     }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SetPreorderRequest {
+    pub is_preorder: bool,
+    pub preorder_release_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PreorderResponse {
+    pub product_id: Uuid,
+    pub is_preorder: bool,
+    pub preorder_release_at: Option<DateTime<Utc>>,
+}
+
+pub async fn set_product_preorder(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<SetPreorderRequest>,
+) -> Result<Json<PreorderResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE products SET is_preorder = $1, preorder_release_at = $2, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(payload.is_preorder)
+    .bind(payload.preorder_release_at)
+    .bind(product_id)
+    .execute(pool)
+    .await?;
+
+    Ok(Json(PreorderResponse {
+        product_id,
+        is_preorder: payload.is_preorder,
+        preorder_release_at: payload.preorder_release_at,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct PriceHistoryPointDto {
+    pub id: Uuid,
+    pub old_price_cents: i64,
+    pub new_price_cents: i64,
+    pub changed_at: DateTime<Utc>,
+}
+
+pub async fn list_product_price_history(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<PriceHistoryPointDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, PriceHistoryPointDto>(
+        "SELECT id, old_price_cents, new_price_cents, changed_at FROM product_price_history WHERE product_id = $1 ORDER BY changed_at DESC LIMIT 20",
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

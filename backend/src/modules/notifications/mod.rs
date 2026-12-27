@@ -30,6 +30,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/notifications/preferences",
             get(get_notification_prefs).put(update_notification_prefs),
         )
+        .route(
+            "/api/v1/admin/notifications/broadcast",
+            post(admin_broadcast_notification),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -246,4 +250,94 @@ pub async fn update_notification_prefs(
     .await?;
 
     Ok(Json(row))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BroadcastNotificationRequest {
+    #[serde(default = "default_broadcast_role")]
+    pub target_role: String,
+    pub title: String,
+    pub body: String,
+}
+
+fn default_broadcast_role() -> String {
+    "all".to_string()
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BroadcastNotificationResponse {
+    pub recipients_count: u64,
+}
+
+pub async fn admin_broadcast_notification(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<BroadcastNotificationRequest>,
+) -> Result<Json<BroadcastNotificationResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let title = payload.title.trim().to_string();
+    let body = payload.body.trim().to_string();
+    if title.len() < 2 || body.len() < 2 {
+        return Err(AppError::BadRequest(
+            "title and body are required".to_string(),
+        ));
+    }
+    let role_filter = payload.target_role.trim().to_lowercase();
+    if !matches!(role_filter.as_str(), "all" | "buyer" | "seller") {
+        return Err(AppError::BadRequest(
+            "target_role must be all, buyer, or seller".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let user_ids: Vec<Uuid> = if role_filter == "all" {
+        sqlx::query_scalar("SELECT id FROM users WHERE is_suspended = FALSE LIMIT 1000")
+            .fetch_all(pool)
+            .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM users WHERE role = $1 AND is_suspended = FALSE LIMIT 1000",
+        )
+        .bind(&role_filter)
+        .fetch_all(pool)
+        .await?
+    };
+
+    let mut inserted = 0u64;
+    for uid in &user_ids {
+        if sqlx::query(
+            "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'broadcast')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(uid)
+        .bind(&title)
+        .bind(&body)
+        .execute(pool)
+        .await
+        .is_ok()
+        {
+            inserted += 1;
+        }
+    }
+
+    crate::modules::commerce::record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "notifications.broadcast",
+        "notification",
+        None,
+        serde_json::json!({ "target_role": role_filter, "recipients": inserted }),
+        None,
+    )
+    .await;
+
+    Ok(Json(BroadcastNotificationResponse {
+        recipients_count: inserted,
+    }))
 }

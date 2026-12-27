@@ -165,6 +165,19 @@ pub fn router() -> Router<AppState> {
             get(list_my_affiliate_links).post(create_affiliate_link),
         )
         .route("/api/v1/affiliates/r/{code}", get(resolve_affiliate_link))
+        // Batch 22: B2B RFQ, Points Redemption & Seller Canned Replies
+        .route("/api/v1/rfq", post(create_rfq_quote))
+        .route("/api/v1/seller/rfq", get(list_seller_rfq_quotes))
+        .route("/api/v1/seller/rfq/{id}", patch(resolve_rfq_quote))
+        .route("/api/v1/wallet/redeem-points", post(redeem_loyalty_points))
+        .route(
+            "/api/v1/seller/canned-replies",
+            get(list_canned_replies).post(create_canned_reply),
+        )
+        .route(
+            "/api/v1/seller/canned-replies/{id}",
+            delete(delete_canned_reply),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -4121,4 +4134,296 @@ pub async fn resolve_affiliate_link(
     .ok_or_else(|| AppError::NotFound("affiliate link not found".to_string()))?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct RfqQuoteDto {
+    pub id: Uuid,
+    pub buyer_id: Uuid,
+    pub shop_id: Uuid,
+    pub product_id: Uuid,
+    pub requested_qty: i32,
+    pub target_unit_price_cents: i64,
+    pub quoted_unit_price_cents: Option<i64>,
+    pub status: String,
+    pub note: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateRfqRequest {
+    pub product_id: Uuid,
+    pub requested_qty: i32,
+    pub target_unit_price_cents: i64,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ResolveRfqRequest {
+    pub status: String,
+    pub quoted_unit_price_cents: Option<i64>,
+}
+
+pub async fn create_rfq_quote(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateRfqRequest>,
+) -> Result<(StatusCode, Json<RfqQuoteDto>), AppError> {
+    if payload.requested_qty <= 0 || payload.target_unit_price_cents <= 0 {
+        return Err(AppError::BadRequest(
+            "requested_qty and target_unit_price_cents must be positive".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let shop_id: Option<Uuid> = sqlx::query_scalar("SELECT shop_id FROM products WHERE id = $1")
+        .bind(payload.product_id)
+        .fetch_optional(pool)
+        .await?;
+    let shop_id = shop_id.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    let dto = sqlx::query_as::<_, RfqQuoteDto>(
+        r#"
+        INSERT INTO rfq_quotes (id, buyer_id, shop_id, product_id, requested_qty, target_unit_price_cents, status, note)
+        VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)
+        RETURNING id, buyer_id, shop_id, product_id, requested_qty, target_unit_price_cents, quoted_unit_price_cents, status, note, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(shop_id)
+    .bind(payload.product_id)
+    .bind(payload.requested_qty)
+    .bind(payload.target_unit_price_cents)
+    .bind(payload.note.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn list_seller_rfq_quotes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<RfqQuoteDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, RfqQuoteDto>(
+        r#"
+        SELECT r.id, r.buyer_id, r.shop_id, r.product_id, r.requested_qty, r.target_unit_price_cents,
+               r.quoted_unit_price_cents, r.status, r.note, r.created_at
+        FROM rfq_quotes r
+        JOIN shops s ON s.id = r.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY r.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn resolve_rfq_quote(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(rfq_id): Path<Uuid>,
+    Json(payload): Json<ResolveRfqRequest>,
+) -> Result<Json<RfqQuoteDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let st = payload.status.trim().to_lowercase();
+    if st != "quoted" && st != "rejected" {
+        return Err(AppError::BadRequest(
+            "status must be 'quoted' or 'rejected'".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM rfq_quotes r JOIN shops s ON s.id = r.shop_id WHERE r.id = $1",
+    )
+    .bind(rfq_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("RFQ not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this RFQ".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, RfqQuoteDto>(
+        r#"
+        UPDATE rfq_quotes
+        SET status = $1, quoted_unit_price_cents = $2, updated_at = NOW()
+        WHERE id = $3
+        RETURNING id, buyer_id, shop_id, product_id, requested_qty, target_unit_price_cents, quoted_unit_price_cents, status, note, created_at
+        "#,
+    )
+    .bind(&st)
+    .bind(payload.quoted_unit_price_cents)
+    .bind(rfq_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RedeemPointsRequest {
+    pub points: i64,
+}
+
+/// Converts loyalty points into wallet credit atomically (100 points = 1,000 cents / 10 THB).
+pub async fn redeem_loyalty_points(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<RedeemPointsRequest>,
+) -> Result<Json<WalletResponse>, AppError> {
+    if payload.points < 100 || payload.points % 100 != 0 {
+        return Err(AppError::BadRequest(
+            "points must be a multiple of 100 (minimum 100 pts)".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let credit_cents = (payload.points / 100) * 1000;
+    let pts_i32 = i32::try_from(payload.points)
+        .map_err(|_| AppError::BadRequest("points value out of range".to_string()))?;
+    let mut tx = pool.begin().await?;
+    let current_pts: Option<i64> =
+        sqlx::query_scalar("SELECT points::BIGINT FROM wallet_accounts WHERE user_id = $1 FOR UPDATE")
+            .bind(auth.user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let available = current_pts.unwrap_or(0);
+    if available < payload.points {
+        return Err(AppError::Conflict(format!(
+            "insufficient loyalty points (have {available}, need {})",
+            payload.points
+        )));
+    }
+
+    sqlx::query(
+        "UPDATE wallet_accounts SET points = points - $1, balance_cents = balance_cents + $2, updated_at = NOW() WHERE user_id = $3",
+    )
+    .bind(pts_i32)
+    .bind(credit_cents)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, $4, 'points_redeemed')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(credit_cents)
+    .bind(-pts_i32)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    get_my_wallet(State(state), auth).await
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CannedReplyDto {
+    pub id: Uuid,
+    pub title: String,
+    pub body: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCannedReplyRequest {
+    pub title: String,
+    pub body: String,
+}
+
+pub async fn list_canned_replies(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<CannedReplyDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, CannedReplyDto>(
+        "SELECT id, title, body, created_at FROM seller_canned_replies WHERE seller_id = $1 ORDER BY created_at DESC LIMIT 30",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_canned_reply(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateCannedReplyRequest>,
+) -> Result<(StatusCode, Json<CannedReplyDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let title = payload.title.trim().to_string();
+    let body = payload.body.trim().to_string();
+    if title.len() < 2 || body.len() < 2 {
+        return Err(AppError::BadRequest(
+            "title and body are required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, CannedReplyDto>(
+        "INSERT INTO seller_canned_replies (id, seller_id, title, body) VALUES ($1, $2, $3, $4) RETURNING id, title, body, created_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&title)
+    .bind(&body)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_canned_reply(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(reply_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM seller_canned_replies WHERE id = $1 AND seller_id = $2")
+        .bind(reply_id)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }

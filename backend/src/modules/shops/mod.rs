@@ -50,6 +50,10 @@ pub fn router() -> Router<AppState> {
             get(get_abandoned_cart_analytics),
         )
         .route(
+            "/api/v1/seller/analytics/tax-summary",
+            get(get_seller_tax_summary),
+        )
+        .route(
             "/api/v1/seller/warehouses",
             get(list_seller_warehouses).post(create_seller_warehouse),
         )
@@ -1221,4 +1225,50 @@ pub async fn get_abandoned_cart_analytics(
         potential_revenue_cents,
         top_abandoned_products,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct MonthlyTaxSummaryDto {
+    pub month: String,
+    pub order_count: i64,
+    pub gross_cents: i64,
+    pub vat_7pct_cents: i64,
+    pub platform_fee_5pct_cents: i64,
+    pub net_payout_cents: i64,
+}
+
+/// Monthly Gross Sales, 7% VAT, 5% Platform Fee, and Net Payout summary (last 6 months).
+pub async fn get_seller_tax_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<MonthlyTaxSummaryDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, MonthlyTaxSummaryDto>(
+        r#"
+        SELECT
+            TO_CHAR(DATE_TRUNC('month', o.created_at), 'YYYY-MM') AS month,
+            COUNT(o.id)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS gross_cents,
+            COALESCE(SUM(o.subtotal_cents * 7 / 107), 0)::BIGINT AS vat_7pct_cents,
+            COALESCE(SUM(o.subtotal_cents * 5 / 100), 0)::BIGINT AS platform_fee_5pct_cents,
+            COALESCE(SUM(o.subtotal_cents - (o.subtotal_cents * 5 / 100)), 0)::BIGINT AS net_payout_cents
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+          AND o.created_at >= NOW() - INTERVAL '6 months'
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY DATE_TRUNC('month', o.created_at)
+        ORDER BY DATE_TRUNC('month', o.created_at) DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
