@@ -185,6 +185,14 @@ export function ProductDetailModal({
       ),
   })
 
+  const sizeGuide = useQuery({
+    queryKey: ['product-size-guide', product.id],
+    queryFn: () =>
+      apiRequest<{ unit: string; rows_json: Record<string, string>[]; notes: string } | null>(
+        `/api/v1/products/${product.id}/size-guide`,
+      ),
+  })
+
   const variants = useQuery({
     queryKey: ['variants', product.id],
     queryFn: () =>
@@ -326,6 +334,17 @@ export function ProductDetailModal({
                 </div>
               ))}
             </dl>
+          </div>
+        )}
+
+        {sizeGuide.data && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-1 font-semibold text-sky-300">
+              Size &amp; Dimension Guide ({sizeGuide.data.unit})
+            </p>
+            {sizeGuide.data.notes && (
+              <p className="text-[11px] text-slate-400">{sizeGuide.data.notes}</p>
+            )}
           </div>
         )}
 

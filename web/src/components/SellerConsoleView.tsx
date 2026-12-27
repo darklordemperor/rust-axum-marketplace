@@ -424,6 +424,32 @@ export function SellerConsoleView({ token }: Props) {
       }>('/api/v1/seller/analytics/rating-distribution', { token }),
   })
 
+  const todoSummary = useQuery({
+    queryKey: ['seller-todo-summary', token],
+    queryFn: () =>
+      apiRequest<{
+        to_ship_orders: number
+        open_returns: number
+        unanswered_questions: number
+        low_stock_products: number
+        pending_rfq_quotes: number
+      }>('/api/v1/seller/todo-summary', { token }),
+  })
+
+  const categoryPerf = useQuery({
+    queryKey: ['admin-category-performance', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          category_name: string
+          active_products: number
+          units_sold: number
+          gmv_cents: number
+          avg_rating: number
+        }[]
+      >('/api/v1/admin/analytics/category-performance', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2056,6 +2082,24 @@ export function SellerConsoleView({ token }: Props) {
               {ratingDist.data.buckets.map((b) => (
                 <span key={b.stars} className="rounded bg-amber-950/40 px-2 py-0.5">
                   {b.stars}★: {b.count}
+                </span>
+              ))}
+            </div>
+          )}
+          {todoSummary.data && (
+            <div className="mt-2 flex flex-wrap gap-2 border-t border-slate-800 pt-2 font-mono text-[11px] text-amber-200">
+              <span>To-Ship: {todoSummary.data.to_ship_orders}</span>
+              <span>Returns: {todoSummary.data.open_returns}</span>
+              <span>Q&amp;A: {todoSummary.data.unanswered_questions}</span>
+              <span>Low Stock: {todoSummary.data.low_stock_products}</span>
+              <span>RFQ: {todoSummary.data.pending_rfq_quotes}</span>
+            </div>
+          )}
+          {categoryPerf.data && categoryPerf.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-emerald-300">
+              {categoryPerf.data.slice(0, 5).map((c) => (
+                <span key={c.category_name} className="rounded bg-emerald-950/30 px-2 py-0.5">
+                  {c.category_name}: {(c.gmv_cents / 100).toLocaleString()} THB ({c.units_sold} sold)
                 </span>
               ))}
             </div>

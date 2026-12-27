@@ -262,6 +262,16 @@ export function CommerceHubView({ token, role }: Props) {
     enabled: Boolean(token),
   })
 
+  const shopFeed = useQuery({
+    queryKey: ['following-shop-feed', token],
+    queryFn: () =>
+      apiRequest<{ id: string; shop_name: string; title: string; body: string; created_at: string }[]>(
+        '/api/v1/feed',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
   const doDailyCheckin = useMutation({
     mutationFn: () =>
       apiRequest<{ streak_days: number; points_awarded_today: number }>('/api/v1/wallet/checkin', {
@@ -628,6 +638,21 @@ export function CommerceHubView({ token, role }: Props) {
                       Claim
                     </button>
                   )}
+                </div>
+              ))}
+            </div>
+          )}
+          {shopFeed.data && shopFeed.data.length > 0 && (
+            <div className="mt-4 border-t border-slate-800 pt-3 space-y-1.5 text-xs">
+              <p className="font-semibold text-sky-300">
+                Following Shops Feed ({shopFeed.data.length})
+              </p>
+              {shopFeed.data.slice(0, 3).map((post) => (
+                <div key={post.id} className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                  <p className="font-semibold text-slate-200">
+                    {post.shop_name}: {post.title}
+                  </p>
+                  <p className="text-[11px] text-slate-400">{post.body}</p>
                 </div>
               ))}
             </div>
