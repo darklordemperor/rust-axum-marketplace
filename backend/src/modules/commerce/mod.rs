@@ -137,6 +137,21 @@ pub fn router() -> Router<AppState> {
             patch(admin_update_ticket_status),
         )
         .route("/api/v1/seller/webhooks/health", get(get_webhook_health))
+        // Batch 20: Storefront Banners, My Vouchers, Content Reports & Executive Summary
+        .route("/api/v1/banners", get(list_active_banners))
+        .route("/api/v1/admin/banners", post(create_banner))
+        .route("/api/v1/admin/banners/{id}", delete(delete_banner))
+        .route("/api/v1/coupons/mine", get(list_my_vouchers))
+        .route("/api/v1/reports", post(create_content_report))
+        .route("/api/v1/admin/reports", get(admin_list_content_reports))
+        .route(
+            "/api/v1/admin/reports/{id}",
+            patch(admin_resolve_content_report),
+        )
+        .route(
+            "/api/v1/admin/analytics/executive-summary",
+            get(get_executive_summary),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -3319,5 +3334,354 @@ pub async fn get_webhook_health(
             "order.cancelled",
             "webhook.test",
         ],
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct StorefrontBannerDto {
+    pub id: Uuid,
+    pub title: String,
+    pub subtitle: String,
+    pub cta_label: String,
+    pub cta_url: String,
+    pub position: i32,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateBannerRequest {
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default = "default_cta_label")]
+    pub cta_label: String,
+    #[serde(default = "default_cta_url")]
+    pub cta_url: String,
+    #[serde(default)]
+    pub position: i32,
+}
+
+fn default_cta_label() -> String {
+    "Shop Now".to_string()
+}
+
+fn default_cta_url() -> String {
+    "/".to_string()
+}
+
+pub async fn list_active_banners(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<StorefrontBannerDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, StorefrontBannerDto>(
+        "SELECT id, title, subtitle, cta_label, cta_url, position, is_active FROM storefront_banners WHERE is_active = TRUE ORDER BY position ASC, created_at DESC LIMIT 10",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_banner(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateBannerRequest>,
+) -> Result<(StatusCode, Json<StorefrontBannerDto>), AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let title = payload.title.trim().to_string();
+    if title.len() < 3 {
+        return Err(AppError::BadRequest(
+            "banner title must be at least 3 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, StorefrontBannerDto>(
+        r#"
+        INSERT INTO storefront_banners (id, title, subtitle, cta_label, cta_url, position, is_active)
+        VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+        RETURNING id, title, subtitle, cta_label, cta_url, position, is_active
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(&title)
+    .bind(payload.subtitle.trim())
+    .bind(payload.cta_label.trim())
+    .bind(payload.cta_url.trim())
+    .bind(payload.position)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_banner(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(banner_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM storefront_banners WHERE id = $1")
+        .bind(banner_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct MyVoucherDto {
+    pub id: Uuid,
+    pub code: String,
+    pub discount_type: String,
+    pub discount_percent: i16,
+    pub fixed_discount_cents: i64,
+    pub is_private: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+pub async fn list_my_vouchers(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<MyVoucherDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, MyVoucherDto>(
+        r#"
+        SELECT
+            id,
+            code,
+            discount_type,
+            discount_percent,
+            fixed_discount_cents,
+            (assigned_user_id IS NOT NULL) AS is_private,
+            expires_at
+        FROM coupons
+        WHERE is_active = TRUE
+          AND (expires_at IS NULL OR expires_at > NOW())
+          AND (assigned_user_id IS NULL OR assigned_user_id = $1)
+        ORDER BY is_private DESC, created_at DESC
+        LIMIT 25
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ContentReportDto {
+    pub id: Uuid,
+    pub reporter_id: Uuid,
+    pub target_type: String,
+    pub target_id: Uuid,
+    pub reason: String,
+    pub status: String,
+    pub resolution_note: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateContentReportRequest {
+    pub target_type: String,
+    pub target_id: Uuid,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ResolveContentReportRequest {
+    pub status: String,
+    #[serde(default)]
+    pub resolution_note: String,
+}
+
+pub async fn create_content_report(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateContentReportRequest>,
+) -> Result<(StatusCode, Json<ContentReportDto>), AppError> {
+    let target_type = payload.target_type.trim().to_lowercase();
+    if target_type != "product" && target_type != "review" {
+        return Err(AppError::BadRequest(
+            "target_type must be 'product' or 'review'".to_string(),
+        ));
+    }
+    let reason = payload.reason.trim().to_string();
+    if reason.len() < 4 {
+        return Err(AppError::BadRequest(
+            "reason must be at least 4 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, ContentReportDto>(
+        r#"
+        INSERT INTO content_reports (id, reporter_id, target_type, target_id, reason, status)
+        VALUES ($1, $2, $3, $4, $5, 'open')
+        RETURNING id, reporter_id, target_type, target_id, reason, status, resolution_note, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&target_type)
+    .bind(payload.target_id)
+    .bind(&reason)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn admin_list_content_reports(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ContentReportDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ContentReportDto>(
+        "SELECT id, reporter_id, target_type, target_id, reason, status, resolution_note, created_at FROM content_reports ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn admin_resolve_content_report(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(report_id): Path<Uuid>,
+    Json(payload): Json<ResolveContentReportRequest>,
+) -> Result<Json<ContentReportDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let status = payload.status.trim().to_lowercase();
+    if status != "dismissed" && status != "action_taken" {
+        return Err(AppError::BadRequest(
+            "status must be 'dismissed' or 'action_taken'".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, ContentReportDto>(
+        r#"
+        UPDATE content_reports
+        SET status = $1, resolution_note = $2, resolved_by = $3, resolved_at = NOW()
+        WHERE id = $4
+        RETURNING id, reporter_id, target_type, target_id, reason, status, resolution_note, created_at
+        "#,
+    )
+    .bind(&status)
+    .bind(payload.resolution_note.trim())
+    .bind(auth.user_id)
+    .bind(report_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("content report not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "moderation.report_resolved",
+        "content_report",
+        Some(report_id),
+        serde_json::json!({ "status": status }),
+        None,
+    )
+    .await;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExecutiveSummaryDto {
+    pub total_users: i64,
+    pub active_shops: i64,
+    pub active_products: i64,
+    pub gmv_30d_cents: i64,
+    pub open_disputes: i64,
+    pub open_tickets: i64,
+    pub open_reports: i64,
+}
+
+pub async fn get_executive_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ExecutiveSummaryDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let total_users: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM users")
+        .fetch_one(&pool)
+        .await?;
+    let active_shops: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM shops WHERE status = 'active'")
+            .fetch_one(&pool)
+            .await?;
+    let active_products: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM products WHERE is_active = TRUE")
+            .fetch_one(&pool)
+            .await?;
+    let gmv_30d_cents: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(subtotal_cents), 0)::BIGINT FROM orders WHERE status IN ('paid', 'processing', 'shipped', 'delivered') AND created_at >= NOW() - INTERVAL '30 days'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let open_disputes: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM order_disputes WHERE status = 'open'")
+            .fetch_one(&pool)
+            .await?;
+    let open_tickets: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM support_tickets WHERE status IN ('open', 'in_progress')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let open_reports: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM content_reports WHERE status = 'open'")
+            .fetch_one(&pool)
+            .await?;
+
+    Ok(Json(ExecutiveSummaryDto {
+        total_users,
+        active_shops,
+        active_products,
+        gmv_30d_cents,
+        open_disputes,
+        open_tickets,
+        open_reports,
     }))
 }

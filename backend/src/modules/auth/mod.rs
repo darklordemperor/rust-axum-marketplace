@@ -41,6 +41,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/change-password", post(change_password))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/me/export", get(export_my_data))
+        .route("/api/v1/auth/me/delete-account", post(delete_my_account))
         .route(
             "/api/v1/auth/me/tax-profile",
             get(get_tax_profile).put(upsert_tax_profile),
@@ -1490,4 +1491,64 @@ pub async fn list_login_history(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DeleteAccountRequest {
+    pub password: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeleteAccountResponse {
+    pub anonymized_email: String,
+    pub status: &'static str,
+}
+
+/// PDPA Right-to-Erasure: verifies password, anonymizes PII, suspends account, and revokes all tokens & API keys.
+pub async fn delete_my_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<DeleteAccountRequest>,
+) -> Result<Json<DeleteAccountResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let current_hash: String =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
+
+    if !verify_password(&payload.password, &current_hash)? {
+        return Err(AppError::Unauthorized(
+            "password confirmation failed".to_string(),
+        ));
+    }
+
+    let anon_email = format!("deleted-{}@anonymized.local", &auth.user_id.simple().to_string()[20..]);
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE users SET email = $1, display_name = 'Deleted User', is_suspended = TRUE, updated_at = NOW() WHERE id = $2",
+    )
+    .bind(&anon_email)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE api_keys SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    Ok(Json(DeleteAccountResponse {
+        anonymized_email: anon_email,
+        status: "anonymized_and_deactivated",
+    }))
 }

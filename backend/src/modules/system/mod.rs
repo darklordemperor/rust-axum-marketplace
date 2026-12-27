@@ -35,6 +35,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/admin/cache/stats", get(admin_cache_stats))
         .route("/api/v1/admin/cache/invalidate", post(admin_cache_invalidate))
+        .route("/api/v1/admin/system/dependencies", get(admin_dependencies_health))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
 
@@ -908,5 +909,46 @@ pub async fn admin_cache_invalidate(
     Ok(Json(InvalidateCacheResponse {
         prefix,
         invalidated,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DependenciesHealthDto {
+    pub uptime_seconds: u64,
+    pub postgres_up: bool,
+    pub postgres_latency_ms: i64,
+    pub redis_configured: bool,
+    pub kafka_circuit: &'static str,
+    pub storage_circuit: &'static str,
+    pub mailer_circuit: &'static str,
+    pub maintenance_mode: bool,
+}
+
+pub async fn admin_dependencies_health(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<DependenciesHealthDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let started = std::time::Instant::now();
+    let postgres_up = match &state.db {
+        Some(pool) => sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(pool)
+            .await
+            .is_ok(),
+        None => false,
+    };
+    let postgres_latency_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+
+    Ok(Json(DependenciesHealthDto {
+        uptime_seconds: state.metrics.started_at.elapsed().as_secs(),
+        postgres_up,
+        postgres_latency_ms,
+        redis_configured: state.redis.is_some(),
+        kafka_circuit: state.metrics.kafka_cb.state_label(),
+        storage_circuit: state.metrics.storage_cb.state_label(),
+        mailer_circuit: state.metrics.mailer_cb.state_label(),
+        maintenance_mode: state.metrics.is_maintenance_mode(),
     }))
 }

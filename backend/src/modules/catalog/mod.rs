@@ -97,6 +97,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/products/{id}/tags",
             axum::routing::put(set_product_tags),
         )
+        .route(
+            "/api/v1/seller/products/{id}/adjust-stock",
+            post(adjust_product_stock),
+        )
         .route("/api/v1/tags/popular", get(list_popular_tags))
 }
 
@@ -2931,4 +2935,96 @@ pub async fn list_popular_tags(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AdjustStockRequest {
+    pub delta: i32,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdjustStockResponse {
+    pub product_id: Uuid,
+    pub previous_stock: i32,
+    pub new_stock: i32,
+    pub delta: i32,
+    pub reason: String,
+}
+
+/// Atomic inventory adjustment with reason audit trail (`restock`, `damaged`, `inventory_count`).
+pub async fn adjust_product_stock(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<AdjustStockRequest>,
+) -> Result<Json<AdjustStockResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.delta == 0 {
+        return Err(AppError::BadRequest("delta must be non-zero".to_string()));
+    }
+    let reason = payload.reason.trim().to_lowercase();
+    if !matches!(reason.as_str(), "restock" | "damaged" | "inventory_count" | "adjustment") {
+        return Err(AppError::BadRequest(
+            "reason must be restock, damaged, inventory_count, or adjustment".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT s.owner_id, p.stock FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1 FOR UPDATE OF p",
+    )
+    .bind(product_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (owner_id, prev_stock) =
+        row.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let new_stock = prev_stock + payload.delta;
+    if new_stock < 0 {
+        return Err(AppError::Conflict(format!(
+            "cannot adjust stock below 0 (current {prev_stock}, delta {})",
+            payload.delta
+        )));
+    }
+
+    sqlx::query("UPDATE products SET stock = $1, updated_at = NOW() WHERE id = $2")
+        .bind(new_stock)
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "INSERT INTO stock_movements (id, product_id, delta, reason) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(product_id)
+    .bind(payload.delta)
+    .bind(&reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix("catalog:products:default").await;
+    }
+
+    Ok(Json(AdjustStockResponse {
+        product_id,
+        previous_stock: prev_stock,
+        new_stock,
+        delta: payload.delta,
+        reason,
+    }))
 }
