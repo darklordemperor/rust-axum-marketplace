@@ -39,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/sessions/{id}", delete(revoke_session))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/me/export", get(export_my_data))
+        .route("/api/v1/referrals/me", get(get_my_referrals))
         .route(
             "/api/v1/addresses",
             get(list_addresses).post(create_address),
@@ -53,6 +54,7 @@ pub struct RegisterRequest {
     pub display_name: String,
     #[serde(default = "default_role")]
     pub role: String,
+    pub referral_code: Option<String>,
 }
 
 fn default_role() -> String {
@@ -247,20 +249,79 @@ pub async fn register(
     }
 
     let password_hash = hash_password(&payload.password)?;
+    let new_user_id = Uuid::now_v7();
+    let simple_id = new_user_id.simple().to_string();
+    let own_ref_code = simple_id[simple_id.len() - 10..].to_uppercase();
     let user = sqlx::query_as::<_, UserDto>(
         r#"
-        INSERT INTO users (id, email, password_hash, display_name, role)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO users (id, email, password_hash, display_name, role, referral_code)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING id, email, display_name, role, created_at
         "#,
     )
-    .bind(Uuid::now_v7())
+    .bind(new_user_id)
     .bind(&email)
     .bind(&password_hash)
     .bind(&display_name)
     .bind(&role)
+    .bind(&own_ref_code)
     .fetch_one(pool)
     .await?;
+
+    // Batch 13: Optional referral code redemption (+100 THB to referrer and referee)
+    if let Some(raw_code) = payload
+        .referral_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let code_upper = raw_code.to_uppercase();
+        if let Ok(Some(referrer_id)) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM users WHERE UPPER(referral_code) = $1 AND id <> $2",
+        )
+        .bind(&code_upper)
+        .bind(user.id)
+        .fetch_optional(pool)
+        .await
+        {
+            const REWARD_CENTS: i64 = 10_000;
+            if sqlx::query(
+                "INSERT INTO referral_redemptions (id, referrer_id, referee_id, reward_cents) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            )
+            .bind(Uuid::now_v7())
+            .bind(referrer_id)
+            .bind(user.id)
+            .bind(REWARD_CENTS)
+            .execute(pool)
+            .await
+            .is_ok()
+            {
+                for target_uid in [referrer_id, user.id] {
+                    let _ = sqlx::query(
+                        r#"
+                        INSERT INTO wallet_accounts (user_id, balance_cents, points)
+                        VALUES ($1, $2, 100)
+                        ON CONFLICT (user_id)
+                        DO UPDATE SET balance_cents = wallet_accounts.balance_cents + EXCLUDED.balance_cents, points = wallet_accounts.points + 100, updated_at = NOW()
+                        "#,
+                    )
+                    .bind(target_uid)
+                    .bind(REWARD_CENTS)
+                    .execute(pool)
+                    .await;
+                    let _ = sqlx::query(
+                        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason, reference_id) VALUES ($1, $2, $3, 100, 'referral_bonus', $4)",
+                    )
+                    .bind(Uuid::now_v7())
+                    .bind(target_uid)
+                    .bind(REWARD_CENTS)
+                    .bind(user.id)
+                    .execute(pool)
+                    .await;
+                }
+            }
+        }
+    }
 
     let access_token = create_access_token(
         user.id,
@@ -869,6 +930,44 @@ pub async fn export_my_data(
         ],
         serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
     ))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReferralSummaryDto {
+    pub referral_code: String,
+    pub total_referrals: i64,
+    pub total_earned_cents: i64,
+}
+
+pub async fn get_my_referrals(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ReferralSummaryDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let code: Option<String> =
+        sqlx::query_scalar("SELECT referral_code FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_optional(&pool)
+            .await?
+            .flatten();
+    let referral_code =
+        code.unwrap_or_else(|| auth.user_id.simple().to_string()[..8].to_uppercase());
+
+    let (total_referrals, total_earned_cents): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT, COALESCE(SUM(reward_cents), 0)::BIGINT FROM referral_redemptions WHERE referrer_id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(ReferralSummaryDto {
+        referral_code,
+        total_referrals,
+        total_earned_cents,
+    }))
 }
 
 #[utoipa::path(

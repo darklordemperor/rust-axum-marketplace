@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, header::CONTENT_TYPE},
     response::IntoResponse,
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -57,8 +57,17 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/settlements/{id}/status",
             patch(admin_update_settlement_status),
         )
-        // Batch 4: Immutable Admin & Seller Audit Logs
+        // Batch 4: Immutable Admin & Seller Audit Logs + Batch 13 Export & Outbound Webhooks
         .route("/api/v1/admin/audit-logs", get(admin_list_audit_logs))
+        .route(
+            "/api/v1/admin/audit-logs/export.csv",
+            get(export_audit_logs_csv),
+        )
+        .route(
+            "/api/v1/seller/webhooks",
+            get(list_shop_webhooks).post(create_shop_webhook),
+        )
+        .route("/api/v1/seller/webhooks/{id}", delete(delete_shop_webhook))
         // Batch 7: Admin User Directory (500 Users)
         .route("/api/v1/admin/users", get(admin_list_users))
         .route(
@@ -1051,6 +1060,12 @@ pub async fn admin_update_settlement_status(
     Ok(Json(dto))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AuditLogsQuery {
+    pub action: Option<String>,
+    pub actor_role: Option<String>,
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/admin/audit-logs",
@@ -1060,13 +1075,55 @@ pub async fn admin_update_settlement_status(
 pub async fn admin_list_audit_logs(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(query): Query<AuditLogsQuery>,
 ) -> Result<Json<Vec<AuditLogDto>>, AppError> {
     if auth.role != "admin" {
         return Err(AppError::Forbidden("admin role required".to_string()));
     }
     let pool = state
-        .db
-        .as_ref()
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let action_like = query
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let role_filter = query
+        .actor_role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
+    let rows = sqlx::query_as::<_, AuditLogDto>(
+        r#"
+        SELECT id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id, created_at
+        FROM audit_logs
+        WHERE ($1::text IS NULL OR action ILIKE $1)
+          AND ($2::text IS NULL OR actor_role = $2)
+        ORDER BY created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .bind(&action_like)
+    .bind(&role_filter)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn export_audit_logs_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let rows = sqlx::query_as::<_, AuditLogDto>(
@@ -1074,13 +1131,170 @@ pub async fn admin_list_audit_logs(
         SELECT id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id, created_at
         FROM audit_logs
         ORDER BY created_at DESC
-        LIMIT 100
+        LIMIT 1000
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(&pool)
+    .await?;
+
+    let mut csv = String::from("id,actor_id,actor_role,action,resource_type,resource_id,created_at\n");
+    for r in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            r.id,
+            r.actor_id,
+            crate::modules::catalog::escape_csv_cell(&r.actor_role),
+            crate::modules::catalog::escape_csv_cell(&r.action),
+            crate::modules::catalog::escape_csv_cell(&r.resource_type),
+            r.resource_id.map(|u| u.to_string()).unwrap_or_default(),
+            r.created_at.to_rfc3339()
+        ));
+    }
+
+    Ok((
+        [
+            (CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"audit-logs.csv\"",
+            ),
+        ],
+        csv,
+    ))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopWebhookDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub target_url: String,
+    pub events: Vec<String>,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateShopWebhookRequest {
+    pub shop_id: Uuid,
+    pub target_url: String,
+    pub signing_secret: String,
+    pub events: Option<Vec<String>>,
+}
+
+pub fn sign_outbound_webhook(secret: &str, body: &[u8]) -> String {
+    format!(
+        "sha256={}",
+        crate::modules::orders::compute_hmac_sha256_hex(secret.as_bytes(), body)
+    )
+}
+
+pub async fn list_shop_webhooks(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopWebhookDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopWebhookDto>(
+        r#"
+        SELECT w.id, w.shop_id, w.target_url, w.events, w.is_active, w.created_at
+        FROM shop_webhooks w
+        JOIN shops s ON s.id = w.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY w.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
     .await?;
 
     Ok(Json(rows))
+}
+
+pub async fn create_shop_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateShopWebhookRequest>,
+) -> Result<(StatusCode, Json<ShopWebhookDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let target_url = payload.target_url.trim().to_string();
+    if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
+        return Err(AppError::BadRequest(
+            "target_url must start with http:// or https://".to_string(),
+        ));
+    }
+    if payload.signing_secret.trim().len() < 12 {
+        return Err(AppError::BadRequest(
+            "signing_secret must be at least 12 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let events = payload
+        .events
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| vec!["order.created".to_string(), "order.shipped".to_string()]);
+
+    let dto = sqlx::query_as::<_, ShopWebhookDto>(
+        r#"
+        INSERT INTO shop_webhooks (id, shop_id, target_url, signing_secret, events)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, shop_id, target_url, events, is_active, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(payload.shop_id)
+    .bind(&target_url)
+    .bind(payload.signing_secret.trim())
+    .bind(&events)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_shop_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(webhook_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        r#"
+        DELETE FROM shop_webhooks w
+        USING shops s
+        WHERE w.shop_id = s.id
+          AND w.id = $1
+          AND (s.owner_id = $2 OR $3 = 'admin')
+        "#,
+    )
+    .bind(webhook_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(

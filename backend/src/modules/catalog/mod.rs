@@ -67,6 +67,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/notify-stock",
             post(subscribe_back_in_stock),
         )
+        .route(
+            "/api/v1/products/{id}/price-alert",
+            post(subscribe_price_alert),
+        )
         .route("/api/v1/seller/stock-movements", get(list_stock_movements))
         .route("/api/v1/wishlist", get(list_wishlist))
         .route(
@@ -775,10 +779,48 @@ pub async fn update_product(
         }
     }
 
+    // Batch 13: Trigger Price-Drop Watchlist Auto-Alerts if price dropped to or below target
+    if payload.price_cents.is_some() {
+        let watchers: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT user_id, target_price_cents FROM price_alerts WHERE product_id = $1 AND notified_at IS NULL AND target_price_cents >= $2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(updated.price_cents)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        for (buyer_id, _target) in watchers {
+            let title = format!("Price Drop: {}", updated.title);
+            let body = format!(
+                "{} is now {:.2} {} — below your target price!",
+                updated.title,
+                updated.price_cents as f64 / 100.0,
+                updated.currency
+            );
+            sqlx::query(
+                "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'price_drop')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(buyer_id)
+            .bind(&title)
+            .bind(&body)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE price_alerts SET notified_at = NOW() WHERE user_id = $1 AND product_id = $2",
+            )
+            .bind(buyer_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
     tx.commit().await?;
 
     if let Some(redis) = &state.redis {
         redis.invalidate_prefix(CATALOG_CACHE_KEY).await;
+        redis.invalidate_prefix("catalog:facets:v1").await;
     }
 
     Ok(Json(updated))
@@ -1689,14 +1731,14 @@ pub async fn list_seller_inventory_alerts(
     Ok(Json(rows))
 }
 
-#[derive(Debug, Serialize, FromRow, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct CategoryFacetDto {
     pub id: Uuid,
     pub name: String,
     pub count: i64,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ProductFacetsDto {
     pub total_active: i64,
     pub in_stock_count: i64,
@@ -1710,6 +1752,14 @@ pub struct ProductFacetsDto {
 pub async fn get_product_facets(
     State(state): State<AppState>,
 ) -> Result<Json<ProductFacetsDto>, AppError> {
+    const FACETS_CACHE_KEY: &str = "catalog:facets:v1";
+    if let Some(redis) = &state.redis
+        && let Some(cached) = redis.get_json::<ProductFacetsDto>(FACETS_CACHE_KEY).await
+    {
+        state.metrics.inc_cache_hit();
+        return Ok(Json(cached));
+    }
+
     let pool = state
         .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
@@ -1750,7 +1800,7 @@ pub async fn get_product_facets(
     .fetch_all(&pool)
     .await?;
 
-    Ok(Json(ProductFacetsDto {
+    let dto = ProductFacetsDto {
         total_active,
         in_stock_count,
         verified_shop_count,
@@ -1758,7 +1808,13 @@ pub async fn get_product_facets(
         mid_500_2000_count,
         over_2000_count,
         categories,
-    }))
+    };
+
+    if let Some(redis) = &state.redis {
+        redis.set_json_ex(FACETS_CACHE_KEY, &dto, 30).await;
+    }
+
+    Ok(Json(dto))
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -1977,6 +2033,52 @@ pub async fn bulk_update_products(
     .await;
 
     Ok(Json(BulkUpdateProductsResponse { updated, skipped }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PriceAlertRequest {
+    pub target_price_cents: i64,
+}
+
+pub async fn subscribe_price_alert(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<PriceAlertRequest>,
+) -> Result<StatusCode, AppError> {
+    if payload.target_price_cents <= 0 {
+        return Err(AppError::BadRequest(
+            "target_price_cents must be > 0".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM products WHERE id = $1")
+        .bind(product_id)
+        .fetch_optional(pool)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound("product not found".to_string()));
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO price_alerts (user_id, product_id, target_price_cents, notified_at)
+        VALUES ($1, $2, $3, NULL)
+        ON CONFLICT (user_id, product_id)
+        DO UPDATE SET target_price_cents = EXCLUDED.target_price_cents, notified_at = NULL
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .bind(payload.target_price_cents)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(

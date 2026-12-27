@@ -29,7 +29,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-#[derive(Debug, Serialize, FromRow, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct ShopDto {
     pub id: Uuid,
     pub owner_id: Uuid,
@@ -42,7 +42,7 @@ pub struct ShopDto {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize, FromRow, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct ShippingProfileDto {
     pub shop_id: Uuid,
     pub standard_fee_cents: i64,
@@ -57,7 +57,7 @@ pub struct UpdateShippingProfileRequest {
     pub free_shipping_threshold_cents: i64,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ShopStorefrontDto {
     pub shop: ShopDto,
     pub follower_count: i64,
@@ -176,9 +176,17 @@ pub async fn get_shop_storefront(
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> Result<Json<ShopStorefrontDto>, AppError> {
+    let clean_slug = slug.trim().to_lowercase();
+    let cache_key = format!("shop:storefront:{clean_slug}");
+    if let Some(redis) = &state.redis
+        && let Some(cached) = redis.get_json::<ShopStorefrontDto>(&cache_key).await
+    {
+        state.metrics.inc_cache_hit();
+        return Ok(Json(cached));
+    }
+
     let pool = state
-        .db
-        .as_ref()
+        .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let shop = sqlx::query_as::<_, ShopDto>(
@@ -188,21 +196,21 @@ pub async fn get_shop_storefront(
         WHERE slug = $1 AND status = 'active'
         "#,
     )
-    .bind(slug.trim().to_lowercase())
-    .fetch_optional(pool)
+    .bind(&clean_slug)
+    .fetch_optional(&pool)
     .await?
     .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
 
     let follower_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM shop_followers WHERE shop_id = $1")
             .bind(shop.id)
-            .fetch_one(pool)
+            .fetch_one(&pool)
             .await?;
 
     let product_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM products WHERE shop_id = $1 AND is_active = TRUE")
             .bind(shop.id)
-            .fetch_one(pool)
+            .fetch_one(&pool)
             .await?;
 
     let average_rating: f64 = sqlx::query_scalar(
@@ -214,14 +222,14 @@ pub async fn get_shop_storefront(
         "#,
     )
     .bind(shop.id)
-    .fetch_one(pool)
+    .fetch_one(&pool)
     .await?;
 
     let shipping_profile = sqlx::query_as::<_, ShippingProfileDto>(
         "SELECT shop_id, standard_fee_cents, express_fee_cents, free_shipping_threshold_cents FROM shipping_profiles WHERE shop_id = $1",
     )
     .bind(shop.id)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await?
     .unwrap_or(ShippingProfileDto {
         shop_id: shop.id,
@@ -230,13 +238,19 @@ pub async fn get_shop_storefront(
         free_shipping_threshold_cents: 100_000,
     });
 
-    Ok(Json(ShopStorefrontDto {
+    let dto = ShopStorefrontDto {
         shop,
         follower_count,
         product_count,
         average_rating: (average_rating * 100.0).round() / 100.0,
         shipping_profile,
-    }))
+    };
+
+    if let Some(redis) = &state.redis {
+        redis.set_json_ex(&cache_key, &dto, 30).await;
+    }
+
+    Ok(Json(dto))
 }
 
 #[utoipa::path(
