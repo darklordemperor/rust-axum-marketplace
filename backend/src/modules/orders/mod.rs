@@ -25,6 +25,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/cart", get(get_cart).delete(clear_cart))
         .route("/api/v1/cart/items", put(upsert_cart_items))
         .route("/api/v1/cart/items/{product_id}", delete(remove_cart_item))
+        .route("/api/v1/cart/share", post(create_shared_cart))
+        .route("/api/v1/cart/shared/{code}", get(get_shared_cart))
         .route("/api/v1/checkouts", post(create_checkout))
         .route("/api/v1/webhooks/payments", post(handle_payment_webhook))
         .route(
@@ -571,6 +573,15 @@ pub async fn create_checkout(
                 .execute(&mut *tx)
                 .await?;
             unit_price_override.insert(prod.id, fs_price);
+        } else if let Some(tier_price) = sqlx::query_scalar::<_, i64>(
+            "SELECT unit_price_cents FROM product_price_tiers WHERE product_id = $1 AND min_qty <= $2 ORDER BY min_qty DESC LIMIT 1",
+        )
+        .bind(prod.id)
+        .bind(qty)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            unit_price_override.insert(prod.id, tier_price);
         }
     }
 
@@ -2642,4 +2653,90 @@ pub async fn get_seller_packing_slip(
     );
 
     Ok(([(CONTENT_TYPE, "text/html; charset=utf-8")], html))
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ShareCartItemInput {
+    pub product_id: Uuid,
+    pub variant_id: Option<Uuid>,
+    pub quantity: i32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateSharedCartRequest {
+    pub items: Vec<ShareCartItemInput>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SharedCartResponse {
+    pub code: String,
+    pub expires_at: DateTime<Utc>,
+    pub items: Vec<ShareCartItemInput>,
+}
+
+pub async fn create_shared_cart(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateSharedCartRequest>,
+) -> Result<(StatusCode, Json<SharedCartResponse>), AppError> {
+    if payload.items.is_empty() || payload.items.len() > 50 {
+        return Err(AppError::BadRequest(
+            "items must contain between 1 and 50 entries".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let code = Uuid::now_v7().simple().to_string()[..10].to_uppercase();
+    let expires_at = Utc::now() + chrono::Duration::days(7);
+    let items_json = serde_json::to_value(&payload.items)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO shared_carts (code, creator_id, items, expires_at) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&code)
+    .bind(auth.user_id)
+    .bind(&items_json)
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(SharedCartResponse {
+            code,
+            expires_at,
+            items: payload.items,
+        }),
+    ))
+}
+
+pub async fn get_shared_cart(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+) -> Result<Json<SharedCartResponse>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(serde_json::Value, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT items, expires_at FROM shared_carts WHERE UPPER(code) = UPPER($1) AND expires_at > NOW()",
+    )
+    .bind(code.trim())
+    .fetch_optional(&pool)
+    .await?;
+
+    let (items_val, expires_at) =
+        row.ok_or_else(|| AppError::NotFound("shared cart not found or expired".to_string()))?;
+    let items: Vec<ShareCartItemInput> =
+        serde_json::from_value(items_val).map_err(|e| AppError::Internal(e.to_string()))?;
+
+    Ok(Json(SharedCartResponse {
+        code: code.trim().to_uppercase(),
+        expires_at,
+        items,
+    }))
 }

@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/categories", get(list_categories))
         .route("/api/v1/products", get(list_products).post(create_product))
         .route("/api/v1/products/suggest", get(suggest_products))
+        .route("/api/v1/products/facets", get(get_product_facets))
+        .route(
+            "/api/v1/products/{id}/price-tiers",
+            get(list_price_tiers).post(upsert_price_tier),
+        )
+        .route("/api/v1/seller/products/bulk", patch(bulk_update_products))
         .route(
             "/api/v1/seller/inventory/alerts",
             get(list_seller_inventory_alerts),
@@ -1681,6 +1687,296 @@ pub async fn list_seller_inventory_alerts(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CategoryFacetDto {
+    pub id: Uuid,
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProductFacetsDto {
+    pub total_active: i64,
+    pub in_stock_count: i64,
+    pub verified_shop_count: i64,
+    pub under_500_count: i64,
+    pub mid_500_2000_count: i64,
+    pub over_2000_count: i64,
+    pub categories: Vec<CategoryFacetDto>,
+}
+
+pub async fn get_product_facets(
+    State(state): State<AppState>,
+) -> Result<Json<ProductFacetsDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (
+        total_active,
+        in_stock_count,
+        verified_shop_count,
+        under_500_count,
+        mid_500_2000_count,
+        over_2000_count,
+    ): (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*)::BIGINT,
+            COUNT(*) FILTER (WHERE p.stock > 0)::BIGINT,
+            COUNT(*) FILTER (WHERE s.is_verified = TRUE)::BIGINT,
+            COUNT(*) FILTER (WHERE p.price_cents < 50000)::BIGINT,
+            COUNT(*) FILTER (WHERE p.price_cents >= 50000 AND p.price_cents <= 200000)::BIGINT,
+            COUNT(*) FILTER (WHERE p.price_cents > 200000)::BIGINT
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.is_active = TRUE
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let categories = sqlx::query_as::<_, CategoryFacetDto>(
+        r#"
+        SELECT c.id, c.name, COUNT(p.id)::BIGINT AS count
+        FROM categories c
+        LEFT JOIN products p ON p.category_id = c.id AND p.is_active = TRUE
+        GROUP BY c.id, c.name
+        ORDER BY count DESC, c.name ASC
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(ProductFacetsDto {
+        total_active,
+        in_stock_count,
+        verified_shop_count,
+        under_500_count,
+        mid_500_2000_count,
+        over_2000_count,
+        categories,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductPriceTierDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub min_qty: i32,
+    pub unit_price_cents: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertPriceTierRequest {
+    pub min_qty: i32,
+    pub unit_price_cents: i64,
+}
+
+pub async fn list_price_tiers(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductPriceTierDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductPriceTierDto>(
+        "SELECT id, product_id, min_qty, unit_price_cents, created_at FROM product_price_tiers WHERE product_id = $1 ORDER BY min_qty ASC",
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_price_tier(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertPriceTierRequest>,
+) -> Result<(StatusCode, Json<ProductPriceTierDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.min_qty < 2 || payload.unit_price_cents < 0 {
+        return Err(AppError::BadRequest(
+            "min_qty must be >= 2 and unit_price_cents >= 0".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductPriceTierDto>(
+        r#"
+        INSERT INTO product_price_tiers (id, product_id, min_qty, unit_price_cents)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (product_id, min_qty)
+        DO UPDATE SET unit_price_cents = EXCLUDED.unit_price_cents
+        RETURNING id, product_id, min_qty, unit_price_cents, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(product_id)
+    .bind(payload.min_qty)
+    .bind(payload.unit_price_cents)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BulkProductPatchItem {
+    pub product_id: Uuid,
+    pub price_cents: Option<i64>,
+    pub stock: Option<i32>,
+    pub is_active: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BulkUpdateProductsRequest {
+    pub items: Vec<BulkProductPatchItem>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BulkUpdateProductsResponse {
+    pub updated: usize,
+    pub skipped: usize,
+}
+
+pub async fn bulk_update_products(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<BulkUpdateProductsRequest>,
+) -> Result<Json<BulkUpdateProductsResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.items.is_empty() || payload.items.len() > 100 {
+        return Err(AppError::BadRequest(
+            "items must contain between 1 and 100 products".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
+
+    for item in &payload.items {
+        let row: Option<(Uuid, i32, String)> = sqlx::query_as(
+            "SELECT s.owner_id, p.stock, p.title FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1 FOR UPDATE OF p",
+        )
+        .bind(item.product_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some((owner_id, old_stock, title)) = row else {
+            skipped += 1;
+            continue;
+        };
+        if owner_id != auth.user_id && auth.role != "admin" {
+            skipped += 1;
+            continue;
+        }
+
+        sqlx::query(
+            r#"
+            UPDATE products
+            SET price_cents = COALESCE($2, price_cents),
+                stock = COALESCE($3, stock),
+                is_active = COALESCE($4, is_active),
+                updated_at = NOW()
+            WHERE id = $1
+            "#,
+        )
+        .bind(item.product_id)
+        .bind(item.price_cents)
+        .bind(item.stock)
+        .bind(item.is_active)
+        .execute(&mut *tx)
+        .await?;
+
+        if let Some(new_stock) = item.stock
+            && new_stock != old_stock
+        {
+            sqlx::query(
+                "INSERT INTO stock_movements (id, product_id, delta, reason) VALUES ($1, $2, $3, 'bulk_update')",
+            )
+            .bind(Uuid::now_v7())
+            .bind(item.product_id)
+            .bind(new_stock - old_stock)
+            .execute(&mut *tx)
+            .await?;
+
+            if old_stock <= 0 && new_stock > 0 {
+                let waiting: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT user_id FROM stock_subscriptions WHERE product_id = $1 AND notified_at IS NULL FOR UPDATE",
+                )
+                .bind(item.product_id)
+                .fetch_all(&mut *tx)
+                .await?;
+                for buyer_id in waiting {
+                    sqlx::query(
+                        "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'stock_alert')",
+                    )
+                    .bind(Uuid::now_v7())
+                    .bind(buyer_id)
+                    .bind(format!("Back in Stock: {title}"))
+                    .bind(format!("{title} is back in stock ({new_stock} units)."))
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE stock_subscriptions SET notified_at = NOW() WHERE user_id = $1 AND product_id = $2",
+                    )
+                    .bind(buyer_id)
+                    .bind(item.product_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+        updated += 1;
+    }
+
+    tx.commit().await?;
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix(CATALOG_CACHE_KEY).await;
+    }
+
+    crate::modules::commerce::record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "products.bulk_updated",
+        "product",
+        None,
+        serde_json::json!({ "updated": updated, "skipped": skipped }),
+        None,
+    )
+    .await;
+
+    Ok(Json(BulkUpdateProductsResponse { updated, skipped }))
 }
 
 #[utoipa::path(

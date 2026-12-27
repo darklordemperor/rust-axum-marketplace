@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/sessions", get(list_active_sessions))
         .route("/api/v1/auth/sessions/{id}", delete(revoke_session))
         .route("/api/v1/auth/me", get(me))
+        .route("/api/v1/auth/me/export", get(export_my_data))
         .route(
             "/api/v1/addresses",
             get(list_addresses).post(create_address),
@@ -784,6 +785,90 @@ pub async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Us
     .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
 
     Ok(Json(user))
+}
+
+/// PDPA / GDPR self-service personal data export (profile, addresses, orders, reviews, wallet).
+pub async fn export_my_data(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let user = sqlx::query_as::<_, UserDto>(
+        "SELECT id, email, display_name, role, created_at FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
+
+    let addresses = sqlx::query_as::<_, AddressDto>(
+        "SELECT id, label, recipient_name, phone, line1, city, postal_code, is_default, created_at FROM addresses WHERE user_id = $1 ORDER BY created_at DESC",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    let order_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM orders WHERE buyer_id = $1")
+            .bind(auth.user_id)
+            .fetch_one(&pool)
+            .await?;
+
+    let review_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM reviews WHERE buyer_id = $1")
+            .bind(auth.user_id)
+            .fetch_one(&pool)
+            .await?;
+
+    let wallet_balance_cents: i64 = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT balance_cents FROM wallet_accounts WHERE user_id = $1), 0)",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&pool)
+    .await?;
+
+    if let Some(write_pool) = &state.db {
+        crate::modules::commerce::record_audit_log(
+            write_pool,
+            auth.user_id,
+            &auth.role,
+            "auth.pdpa_data_exported",
+            "user",
+            Some(auth.user_id),
+            serde_json::json!({ "order_count": order_count, "review_count": review_count }),
+            None,
+        )
+        .await;
+    }
+
+    let payload = serde_json::json!({
+        "exported_at": Utc::now().to_rfc3339(),
+        "compliance": "PDPA / GDPR Self-Service Export",
+        "user": user,
+        "addresses": addresses,
+        "summary": {
+            "order_count": order_count,
+            "review_count": review_count,
+            "wallet_balance_cents": wallet_balance_cents
+        }
+    });
+
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"my-marketplace-data.json\"",
+            ),
+        ],
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+    ))
 }
 
 #[utoipa::path(
