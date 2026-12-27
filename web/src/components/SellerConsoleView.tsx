@@ -298,6 +298,30 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/admin/analytics/cohorts', { token }),
   })
 
+  const refundRates = useQuery({
+    queryKey: ['admin-analytics-refund-rates', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          shop_id: string
+          shop_name: string
+          total_orders: number
+          refunded_or_cancelled: number
+          refund_rate_pct: number
+          refunded_cents: number
+        }[]
+      >('/api/v1/admin/analytics/refund-rates', { token }),
+  })
+
+  const topSearches = useQuery({
+    queryKey: ['admin-analytics-top-searches', token],
+    queryFn: () =>
+      apiRequest<{
+        top_queries: { query: string; search_count: number; avg_results: number }[]
+        zero_result_gaps: { query: string; search_count: number; avg_results: number }[]
+      }>('/api/v1/admin/analytics/top-searches', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1742,6 +1766,88 @@ export function SellerConsoleView({ token }: Props) {
           </ul>
         </section>
       )}
+
+      {/* Batch 18: Refund-Rate Diagnostics & Search Demand Gaps */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Shop Refund &amp; Cancellation Rate Diagnostics
+          </h3>
+          {!refundRates.data || refundRates.data.length === 0 ? (
+            <p className="text-xs text-slate-400">No order history yet.</p>
+          ) : (
+            <ul className="space-y-1.5 text-xs">
+              {refundRates.data.slice(0, 6).map((r) => (
+                <li
+                  key={r.shop_id}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                >
+                  <div>
+                    <p className="font-medium text-slate-200">{r.shop_name}</p>
+                    <p className="font-mono text-[11px] text-slate-400">
+                      {r.refunded_or_cancelled}/{r.total_orders} orders ·{' '}
+                      {(r.refunded_cents / 100).toLocaleString()} THB
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                      r.refund_rate_pct > 15
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-emerald-500/15 text-emerald-300'
+                    }`}
+                  >
+                    {r.refund_rate_pct}%
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Search Intelligence: Top Queries &amp; Zero-Result Gaps
+          </h3>
+          <div className="grid gap-3 sm:grid-cols-2 text-xs">
+            <div>
+              <p className="mb-1 text-[11px] font-semibold text-sky-300">Top Queries</p>
+              {topSearches.data?.top_queries.length ? (
+                <ul className="space-y-1">
+                  {topSearches.data.top_queries.slice(0, 5).map((q) => (
+                    <li
+                      key={q.query}
+                      className="flex justify-between rounded bg-slate-950/60 px-2 py-1 font-mono"
+                    >
+                      <span className="truncate text-slate-200">{q.query}</span>
+                      <span className="text-slate-400">{q.search_count}x</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[11px] text-slate-500">No searches logged yet.</p>
+              )}
+            </div>
+            <div>
+              <p className="mb-1 text-[11px] font-semibold text-amber-300">Zero-Result Gaps</p>
+              {topSearches.data?.zero_result_gaps.length ? (
+                <ul className="space-y-1">
+                  {topSearches.data.zero_result_gaps.slice(0, 5).map((q) => (
+                    <li
+                      key={q.query}
+                      className="flex justify-between rounded bg-amber-950/20 px-2 py-1 font-mono"
+                    >
+                      <span className="truncate text-amber-200">{q.query}</span>
+                      <span className="text-amber-400">{q.search_count}x</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[11px] text-slate-500">No demand gaps detected.</p>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   )
 }

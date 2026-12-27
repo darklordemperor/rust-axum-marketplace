@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CheckCheck, Cpu, Mail, Radio } from 'lucide-react'
 
@@ -106,6 +107,82 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     },
     onError: (e: Error) =>
       notifyToast({ title: 'Maintenance Toggle Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const notifPrefs = useQuery({
+    queryKey: ['notification-prefs', token],
+    queryFn: () =>
+      apiRequest<{
+        order_updates: boolean
+        price_drops: boolean
+        back_in_stock: boolean
+        promotions: boolean
+      }>('/api/v1/notifications/preferences', { token }),
+    enabled: Boolean(token),
+  })
+
+  const updateNotifPrefs = useMutation({
+    mutationFn: (prefs: {
+      order_updates: boolean
+      price_drops: boolean
+      back_in_stock: boolean
+      promotions: boolean
+    }) =>
+      apiRequest('/api/v1/notifications/preferences', {
+        method: 'PUT',
+        token,
+        body: JSON.stringify(prefs),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Notification Preferences Saved' })
+      void queryClient.invalidateQueries({ queryKey: ['notification-prefs'] })
+    },
+  })
+
+  const featureFlags = useQuery({
+    queryKey: ['admin-feature-flags'],
+    queryFn: () =>
+      apiRequest<{ key: string; enabled: boolean; description: string }[]>(
+        '/api/v1/admin/feature-flags',
+      ),
+  })
+
+  const toggleFeatureFlag = useMutation({
+    mutationFn: ({ key, enabled }: { key: string; enabled: boolean }) =>
+      apiRequest(`/api/v1/admin/feature-flags/${key}`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ enabled }),
+      }),
+    onSuccess: (_d, vars) => {
+      notifyToast({
+        title: `Flag ${vars.key}`,
+        subtitle: vars.enabled ? 'Enabled' : 'Disabled',
+        tone: 'info',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['admin-feature-flags'] })
+    },
+  })
+
+  const [curPw, setCurPw] = useState('')
+  const [newPw, setNewPw] = useState('')
+  const changePassword = useMutation({
+    mutationFn: () =>
+      apiRequest<{ revoked_sessions: number }>('/api/v1/auth/change-password', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ current_password: curPw, new_password: newPw }),
+      }),
+    onSuccess: (res) => {
+      setCurPw('')
+      setNewPw('')
+      notifyToast({
+        title: 'Password Updated',
+        subtitle: `Revoked ${res.revoked_sessions} old refresh sessions`,
+      })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Password Change Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const revokeSession = useMutation({
@@ -472,6 +549,101 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
               ))}
             </ul>
           )}
+        </section>
+      </div>
+
+      {/* Batch 18: Notification Preferences, Change Password & Runtime Feature Flags */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Notification Preferences &amp; Password Security
+          </h3>
+          {token && notifPrefs.data && (
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              {(
+                [
+                  ['order_updates', 'Order Updates'],
+                  ['price_drops', 'Price Drops'],
+                  ['back_in_stock', 'Back in Stock'],
+                  ['promotions', 'Promotions'],
+                ] as const
+              ).map(([field, label]) => (
+                <label
+                  key={field}
+                  className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-2 text-slate-200"
+                >
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.data[field]}
+                    onChange={(e) =>
+                      updateNotifPrefs.mutate({
+                        ...notifPrefs.data,
+                        [field]: e.target.checked,
+                      })
+                    }
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          )}
+          {token && (
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+              <input
+                type="password"
+                value={curPw}
+                onChange={(e) => setCurPw(e.target.value)}
+                placeholder="Current password"
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="password"
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                placeholder="New password (8+ chars)"
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                disabled={!curPw || newPw.length < 8 || changePassword.isPending}
+                onClick={() => changePassword.mutate()}
+                className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Update Password
+              </button>
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Runtime Feature Flags ({featureFlags.data?.length ?? 0})
+          </h3>
+          <ul className="space-y-1.5 text-xs">
+            {featureFlags.data?.map((f) => (
+              <li
+                key={f.key}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="font-mono font-semibold text-slate-200">{f.key}</p>
+                  <p className="truncate text-[11px] text-slate-400">{f.description}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={!isSellerOrAdmin || toggleFeatureFlag.isPending}
+                  onClick={() => toggleFeatureFlag.mutate({ key: f.key, enabled: !f.enabled })}
+                  className={`shrink-0 rounded px-2.5 py-1 text-[11px] font-semibold ${
+                    f.enabled
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {f.enabled ? 'ON' : 'OFF'}
+                </button>
+              </li>
+            ))}
+          </ul>
         </section>
       </div>
     </div>
