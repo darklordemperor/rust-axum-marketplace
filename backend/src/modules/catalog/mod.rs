@@ -20,6 +20,11 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/categories", get(list_categories))
         .route("/api/v1/products", get(list_products).post(create_product))
+        .route("/api/v1/products/suggest", get(suggest_products))
+        .route(
+            "/api/v1/seller/inventory/alerts",
+            get(list_seller_inventory_alerts),
+        )
         .route(
             "/api/v1/products/{id}",
             get(get_product)
@@ -1577,6 +1582,105 @@ pub async fn export_seller_products_csv(
         ],
         csv,
     ))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct SuggestQuery {
+    pub q: String,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductSuggestionDto {
+    pub id: Uuid,
+    pub title: String,
+    pub slug: String,
+    pub price_cents: i64,
+    pub currency: String,
+    pub stock: i32,
+    pub similarity: f32,
+}
+
+/// Fuzzy typo-tolerant product autocomplete powered by PostgreSQL `pg_trgm`.
+pub async fn suggest_products(
+    State(state): State<AppState>,
+    Query(query): Query<SuggestQuery>,
+) -> Result<Json<Vec<ProductSuggestionDto>>, AppError> {
+    let term = query.q.trim();
+    if term.len() < 2 {
+        return Ok(Json(Vec::new()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let limit = query.limit.unwrap_or(8).clamp(1, 20);
+    let ilike = format!("%{term}%");
+    let rows = sqlx::query_as::<_, ProductSuggestionDto>(
+        r#"
+        SELECT id, title, slug, price_cents, TRIM(currency) AS currency, stock,
+               GREATEST(similarity(title, $1), word_similarity($1, title))::REAL AS similarity
+        FROM products
+        WHERE is_active = TRUE
+          AND (
+              title ILIKE $2
+              OR similarity(title, $1) > 0.18
+              OR word_similarity($1, title) > 0.35
+          )
+        ORDER BY similarity DESC, stock DESC, id DESC
+        LIMIT $3
+        "#,
+    )
+    .bind(term)
+    .bind(&ilike)
+    .bind(limit)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct InventoryAlertDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub shop_name: String,
+    pub title: String,
+    pub stock: i32,
+    pub low_stock_threshold: i32,
+    pub price_cents: i64,
+    pub currency: String,
+}
+
+/// Lists out-of-stock and low-stock products for seller shops (lowest stock first).
+pub async fn list_seller_inventory_alerts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<InventoryAlertDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, InventoryAlertDto>(
+        r#"
+        SELECT p.id, p.shop_id, s.name AS shop_name, p.title, p.stock,
+               p.low_stock_threshold, p.price_cents, TRIM(p.currency) AS currency
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.is_active = TRUE
+          AND p.stock <= p.low_stock_threshold
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        ORDER BY p.stock ASC, p.updated_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
 
 #[utoipa::path(

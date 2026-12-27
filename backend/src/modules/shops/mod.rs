@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post, put},
 };
@@ -483,21 +483,29 @@ pub async fn seller_analytics(
     }))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct BreakdownQuery {
+    pub days: Option<i64>,
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/seller/analytics/breakdown",
     tag = "Shops",
-    responses((status = 200, description = "7-day revenue trend and top 5 selling products", body = SellerAnalyticsBreakdownDto))
+    responses((status = 200, description = "Configurable N-day revenue trend (7/30/90) and top 5 selling products", body = SellerAnalyticsBreakdownDto))
 )]
 pub async fn seller_analytics_breakdown(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(query): Query<BreakdownQuery>,
 ) -> Result<Json<SellerAnalyticsBreakdownDto>, AppError> {
     auth.require_seller_or_admin()?;
     let pool = state
-        .db
-        .as_ref()
+        .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let days = query.days.unwrap_or(7).clamp(1, 90);
+    let lookback = days - 1;
 
     let daily_revenue = sqlx::query_as::<_, DailyRevenuePoint>(
         r#"
@@ -505,7 +513,7 @@ pub async fn seller_analytics_breakdown(
             TO_CHAR(d.day, 'MM-DD') AS day,
             COALESCE(COUNT(o.id), 0)::BIGINT AS orders,
             COALESCE(SUM(CASE WHEN o.status NOT IN ('cancelled', 'refunded') THEN o.subtotal_cents ELSE 0 END), 0)::BIGINT AS revenue_cents
-        FROM generate_series(CURRENT_DATE - INTERVAL '6 days', CURRENT_DATE, INTERVAL '1 day') AS d(day)
+        FROM generate_series(CURRENT_DATE - ($3 || ' days')::interval, CURRENT_DATE, INTERVAL '1 day') AS d(day)
         LEFT JOIN orders o ON DATE(o.created_at) = DATE(d.day)
             AND EXISTS (SELECT 1 FROM shops s WHERE s.id = o.shop_id AND (s.owner_id = $1 OR $2 = 'admin'))
         GROUP BY d.day
@@ -514,7 +522,8 @@ pub async fn seller_analytics_breakdown(
     )
     .bind(auth.user_id)
     .bind(&auth.role)
-    .fetch_all(pool)
+    .bind(lookback)
+    .fetch_all(&pool)
     .await?;
 
     let top_products = sqlx::query_as::<_, TopProductStat>(
@@ -528,6 +537,7 @@ pub async fn seller_analytics_breakdown(
         JOIN orders o ON o.id = oi.order_id
         JOIN shops s ON s.id = o.shop_id
         WHERE o.status NOT IN ('cancelled', 'refunded')
+          AND o.created_at >= NOW() - ($3 || ' days')::interval
           AND (s.owner_id = $1 OR $2 = 'admin')
         GROUP BY oi.product_id
         ORDER BY revenue_cents DESC
@@ -536,7 +546,8 @@ pub async fn seller_analytics_breakdown(
     )
     .bind(auth.user_id)
     .bind(&auth.role)
-    .fetch_all(pool)
+    .bind(days)
+    .fetch_all(&pool)
     .await?;
 
     Ok(Json(SellerAnalyticsBreakdownDto {

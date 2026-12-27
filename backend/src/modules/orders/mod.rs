@@ -542,14 +542,29 @@ pub async fn create_checkout(
                 .await?;
             unit_price_override.insert(prod.id, vprice);
             variant_labels.insert(prod.id, label);
-        } else if let Some((fs_id, fs_price, fs_max, fs_sold)) = sqlx::query_as::<_, (Uuid, i64, i32, i32)>(
-            "SELECT id, sale_price_cents, max_qty, sold_qty FROM flash_sales WHERE product_id = $1 AND is_active = TRUE AND starts_at <= NOW() AND ends_at > NOW() AND sold_qty < max_qty FOR UPDATE LIMIT 1",
+        } else if let Some((fs_id, fs_price, fs_max, fs_sold, fs_max_per_user)) = sqlx::query_as::<
+            _,
+            (Uuid, i64, i32, i32, i32),
+        >(
+            "SELECT id, sale_price_cents, max_qty, sold_qty, max_per_user FROM flash_sales WHERE product_id = $1 AND is_active = TRUE AND starts_at <= NOW() AND ends_at > NOW() AND sold_qty < max_qty FOR UPDATE LIMIT 1",
         )
         .bind(prod.id)
         .fetch_optional(&mut *tx)
         .await?
-            && fs_sold + qty <= fs_max
         {
+            if qty > fs_max_per_user {
+                return Err(AppError::Conflict(format!(
+                    "flash sale limit for '{}' is max {fs_max_per_user} per user (requested {qty})",
+                    prod.title
+                )));
+            }
+            if fs_sold + qty > fs_max {
+                return Err(AppError::Conflict(format!(
+                    "flash sale quota exceeded for '{}' (remaining {})",
+                    prod.title,
+                    (fs_max - fs_sold).max(0)
+                )));
+            }
             sqlx::query("UPDATE flash_sales SET sold_qty = sold_qty + $1 WHERE id = $2")
                 .bind(qty)
                 .bind(fs_id)
@@ -1007,6 +1022,36 @@ pub async fn handle_payment_webhook(
         return Err(AppError::Unauthorized(
             "invalid X-Payment-Signature".to_string(),
         ));
+    }
+
+    // Batch 11: Replay Attack Protection (optional X-Payment-Timestamp ±5 min + nonce dedup)
+    if let Some(ts_hdr) = headers
+        .get("x-payment-timestamp")
+        .and_then(|v| v.to_str().ok())
+    {
+        let ts = ts_hdr
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| AppError::BadRequest("invalid X-Payment-Timestamp".to_string()))?;
+        let skew = (Utc::now().timestamp() - ts).abs();
+        if skew > 300 {
+            state.metrics.inc_webhook_replay_blocked();
+            return Err(AppError::Unauthorized(
+                "webhook timestamp outside 5-minute replay window".to_string(),
+            ));
+        }
+        let nonce_key = format!("webhook:nonce:{ts}:{expected_sig}");
+        let claimed = if let Some(redis) = &state.redis {
+            redis.set_nx_ex(&nonce_key, "1", 600).await
+        } else {
+            state.metrics.claim_webhook_nonce_local(&nonce_key)
+        };
+        if !claimed {
+            state.metrics.inc_webhook_replay_blocked();
+            return Err(AppError::Conflict(
+                "duplicate payment webhook replay detected".to_string(),
+            ));
+        }
     }
 
     let event: PaymentWebhookEvent = serde_json::from_slice(&body)

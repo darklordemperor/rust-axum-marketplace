@@ -265,6 +265,9 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
     let load_shed = state.metrics.load_shed_total.load(ord);
     let timeouts = state.metrics.timeouts_total.load(ord);
     let slow_queries = state.metrics.slow_queries_total.load(ord);
+    let auth_lockouts = state.metrics.auth_lockouts_total.load(ord);
+    let refresh_reuse = state.metrics.refresh_reuse_detected_total.load(ord);
+    let webhook_replays = state.metrics.webhook_replays_blocked_total.load(ord);
     let (pool_size, pool_idle) = match &state.db {
         Some(pool) => (pool.size(), pool.num_idle()),
         None => (0, 0),
@@ -326,7 +329,16 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
          # TYPE marketplace_db_pool_connections gauge\n\
          marketplace_db_pool_connections{{state=\"size\"}} {pool_size}\n\
          marketplace_db_pool_connections{{state=\"idle\"}} {pool_idle}\n\
-         marketplace_db_pool_connections{{state=\"active\"}} {pool_active}\n",
+         marketplace_db_pool_connections{{state=\"active\"}} {pool_active}\n\
+         # HELP marketplace_auth_lockouts_total Accounts temporarily locked due to brute-force login attempts\n\
+         # TYPE marketplace_auth_lockouts_total counter\n\
+         marketplace_auth_lockouts_total {auth_lockouts}\n\
+         # HELP marketplace_refresh_reuse_detected_total Refresh token reuse detections triggering family revocation\n\
+         # TYPE marketplace_refresh_reuse_detected_total counter\n\
+         marketplace_refresh_reuse_detected_total {refresh_reuse}\n\
+         # HELP marketplace_webhook_replays_blocked_total Payment webhook replay attempts blocked\n\
+         # TYPE marketplace_webhook_replays_blocked_total counter\n\
+         marketplace_webhook_replays_blocked_total {webhook_replays}\n",
         b0 = buckets[0],
         b1 = buckets[1],
         b2 = buckets[2],

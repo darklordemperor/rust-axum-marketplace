@@ -298,6 +298,26 @@ pub async fn login(
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let email = payload.email.trim().to_lowercase();
+    const MAX_LOGIN_FAILURES: i64 = 5;
+    let lockout_key = format!("auth:fail:{email}");
+
+    let is_locked = if let Some(redis) = &state.redis {
+        redis
+            .get_i64(&lockout_key)
+            .await
+            .is_some_and(|n| n >= MAX_LOGIN_FAILURES)
+    } else {
+        state
+            .metrics
+            .is_login_locked_local(&email, MAX_LOGIN_FAILURES as u32)
+    };
+    if is_locked {
+        state.metrics.inc_auth_lockout();
+        return Err(AppError::TooManyRequests(
+            "too many failed login attempts; account temporarily locked for 15 minutes".to_string(),
+        ));
+    }
+
     let record = sqlx::query_as::<_, UserWithPassword>(
         r#"
         SELECT id, email, password_hash, display_name, role, is_suspended, created_at
@@ -307,16 +327,55 @@ pub async fn login(
     )
     .bind(&email)
     .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| AppError::Unauthorized("invalid email or password".to_string()))?;
+    .await?;
+
+    let Some(record) = record else {
+        if let Some(redis) = &state.redis {
+            let _ = redis.incr_with_ttl(&lockout_key, 900).await;
+        } else {
+            state.metrics.record_login_failure_local(&email);
+        }
+        return Err(AppError::Unauthorized(
+            "invalid email or password".to_string(),
+        ));
+    };
 
     if !verify_password(&payload.password, &record.password_hash)? {
+        let count = if let Some(redis) = &state.redis {
+            redis.incr_with_ttl(&lockout_key, 900).await.unwrap_or(1)
+        } else {
+            i64::from(state.metrics.record_login_failure_local(&email))
+        };
+        if count >= MAX_LOGIN_FAILURES {
+            state.metrics.inc_auth_lockout();
+            crate::modules::commerce::record_audit_log(
+                pool,
+                record.id,
+                &record.role,
+                "auth.account_locked",
+                "user",
+                Some(record.id),
+                serde_json::json!({ "email": email, "failures": count }),
+                None,
+            )
+            .await;
+            return Err(AppError::TooManyRequests(
+                "too many failed login attempts; account temporarily locked for 15 minutes"
+                    .to_string(),
+            ));
+        }
         return Err(AppError::Unauthorized(
             "invalid email or password".to_string(),
         ));
     }
     if record.is_suspended {
         return Err(AppError::Forbidden("account is suspended".to_string()));
+    }
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix(&lockout_key).await;
+    } else {
+        state.metrics.clear_login_failures_local(&email);
     }
 
     let access_token = create_access_token(
@@ -392,7 +451,32 @@ pub async fn refresh_session(
         revoked_at,
     } = token_row;
 
-    if revoked_at.is_some() || expires_at < Utc::now() {
+    if revoked_at.is_some() {
+        // OWASP Refresh Token Reuse Detection: revoke entire session family for this user!
+        sqlx::query(
+            "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        state.metrics.inc_refresh_reuse();
+        crate::modules::commerce::record_audit_log(
+            pool,
+            user_id,
+            "system",
+            "auth.refresh_token_reuse_detected",
+            "user",
+            Some(user_id),
+            serde_json::json!({ "reused_token_id": token_id }),
+            None,
+        )
+        .await;
+        return Err(AppError::Unauthorized(
+            "refresh token reuse detected; all active sessions have been revoked".to_string(),
+        ));
+    }
+    if expires_at < Utc::now() {
         return Err(AppError::Unauthorized(
             "refresh token expired or revoked".to_string(),
         ));

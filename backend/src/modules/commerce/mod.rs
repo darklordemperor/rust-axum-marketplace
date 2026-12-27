@@ -1408,39 +1408,52 @@ pub async fn record_analytics_event(
     Ok(StatusCode::CREATED)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct FunnelQuery {
+    pub days: Option<i64>,
+}
+
 pub async fn get_analytics_funnel(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(query): Query<FunnelQuery>,
 ) -> Result<Json<FunnelAnalyticsDto>, AppError> {
     auth.require_seller_or_admin()?;
     let pool = state
         .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
+    let days = query.days.unwrap_or(30).clamp(1, 365);
+
     let views: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'view_product'",
+        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'view_product' AND created_at >= NOW() - ($1 || ' days')::interval",
     )
+    .bind(days)
     .fetch_one(&pool)
     .await?;
     let add_to_carts: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'add_to_cart'",
+        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'add_to_cart' AND created_at >= NOW() - ($1 || ' days')::interval",
     )
+    .bind(days)
     .fetch_one(&pool)
     .await?;
     let checkouts_started: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'checkout_started'",
+        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'checkout_started' AND created_at >= NOW() - ($1 || ' days')::interval",
     )
+    .bind(days)
     .fetch_one(&pool)
     .await?;
     let orders_paid: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM orders WHERE status IN ('paid', 'processing', 'shipped', 'delivered')",
+        "SELECT COUNT(*) FROM orders WHERE status IN ('paid', 'processing', 'shipped', 'delivered') AND created_at >= NOW() - ($1 || ' days')::interval",
     )
+    .bind(days)
     .fetch_one(&pool)
     .await?;
 
     let average_order_value_cents: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(AVG(subtotal_cents)::BIGINT, 0) FROM orders WHERE status IN ('paid', 'processing', 'shipped', 'delivered')",
+        "SELECT COALESCE(AVG(subtotal_cents)::BIGINT, 0) FROM orders WHERE status IN ('paid', 'processing', 'shipped', 'delivered') AND created_at >= NOW() - ($1 || ' days')::interval",
     )
+    .bind(days)
     .fetch_one(&pool)
     .await?;
 

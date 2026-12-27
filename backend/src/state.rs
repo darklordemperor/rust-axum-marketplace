@@ -88,6 +88,9 @@ pub struct RuntimeMetrics {
     pub load_shed_total: AtomicU64,
     pub timeouts_total: AtomicU64,
     pub slow_queries_total: AtomicU64,
+    pub auth_lockouts_total: AtomicU64,
+    pub refresh_reuse_detected_total: AtomicU64,
+    pub webhook_replays_blocked_total: AtomicU64,
     pub status_2xx: AtomicU64,
     pub status_4xx: AtomicU64,
     pub status_5xx: AtomicU64,
@@ -102,6 +105,8 @@ pub struct RuntimeMetrics {
     pub loki: RwLock<Option<LokiShipper>>,
     pub otlp: RwLock<Option<OtlpExporter>>,
     pub read_db: RwLock<Option<PgPool>>,
+    pub login_failures: RwLock<HashMap<String, (u32, Instant)>>,
+    pub webhook_nonces: RwLock<HashMap<String, Instant>>,
 }
 
 impl RuntimeMetrics {
@@ -119,6 +124,9 @@ impl RuntimeMetrics {
             load_shed_total: AtomicU64::new(0),
             timeouts_total: AtomicU64::new(0),
             slow_queries_total: AtomicU64::new(0),
+            auth_lockouts_total: AtomicU64::new(0),
+            refresh_reuse_detected_total: AtomicU64::new(0),
+            webhook_replays_blocked_total: AtomicU64::new(0),
             status_2xx: AtomicU64::new(0),
             status_4xx: AtomicU64::new(0),
             status_5xx: AtomicU64::new(0),
@@ -140,7 +148,69 @@ impl RuntimeMetrics {
             loki: RwLock::new(None),
             otlp: RwLock::new(None),
             read_db: RwLock::new(None),
+            login_failures: RwLock::new(HashMap::new()),
+            webhook_nonces: RwLock::new(HashMap::new()),
         }
+    }
+
+    pub fn inc_auth_lockout(&self) {
+        self.auth_lockouts_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_refresh_reuse(&self) {
+        self.refresh_reuse_detected_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_webhook_replay_blocked(&self) {
+        self.webhook_replays_blocked_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// In-memory fallback login failure tracker (15-min sliding window).
+    pub fn record_login_failure_local(&self, email: &str) -> u32 {
+        let mut map = self
+            .login_failures
+            .write()
+            .expect("login_failures lock poisoned");
+        let now = Instant::now();
+        let entry = map.entry(email.to_string()).or_insert((0, now));
+        if entry.1.elapsed() > Duration::from_secs(900) {
+            *entry = (1, now);
+        } else {
+            entry.0 += 1;
+        }
+        entry.0
+    }
+
+    pub fn is_login_locked_local(&self, email: &str, max_attempts: u32) -> bool {
+        if let Ok(map) = self.login_failures.read()
+            && let Some((count, ts)) = map.get(email)
+        {
+            return ts.elapsed() <= Duration::from_secs(900) && *count >= max_attempts;
+        }
+        false
+    }
+
+    pub fn clear_login_failures_local(&self, email: &str) {
+        if let Ok(mut map) = self.login_failures.write() {
+            map.remove(email);
+        }
+    }
+
+    /// In-memory fallback webhook nonce deduplicator (10-min window). Returns `true` if fresh, `false` if replay.
+    pub fn claim_webhook_nonce_local(&self, nonce: &str) -> bool {
+        let mut map = self
+            .webhook_nonces
+            .write()
+            .expect("webhook_nonces lock poisoned");
+        let now = Instant::now();
+        map.retain(|_, ts| ts.elapsed() <= Duration::from_secs(600));
+        if map.contains_key(nonce) {
+            return false;
+        }
+        map.insert(nonce.to_string(), now);
+        true
     }
 
     pub fn set_loki(&self, shipper: LokiShipper) {
