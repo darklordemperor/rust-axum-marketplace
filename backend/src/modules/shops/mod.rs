@@ -34,6 +34,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/shops/{id}/trust-score", get(get_shop_trust_score))
         .route("/api/v1/shops/{id}/posts", get(list_shop_posts).post(create_shop_post))
         .route("/api/v1/shops/{id}/reviews", get(list_shop_reviews).post(upsert_shop_review))
+        .route("/api/v1/shops/{id}/policies", get(get_shop_policies))
+        .route("/api/v1/seller/shop/policies", patch(update_shop_policies))
+        .route(
+            "/api/v1/seller/analytics/conversion-opportunities",
+            get(get_conversion_opportunities),
+        )
         .route("/api/v1/feed", get(list_following_feed))
         .route("/api/v1/seller/todo-summary", get(get_seller_todo_summary))
         .route("/api/v1/seller/shop/auto-reply", patch(update_shop_auto_reply))
@@ -2112,4 +2118,114 @@ pub async fn get_seller_todo_summary(
         low_stock_products,
         pending_rfq_quotes,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopPoliciesDto {
+    pub shop_id: Uuid,
+    pub return_policy_text: Option<String>,
+    pub warranty_policy_text: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateShopPoliciesRequest {
+    pub shop_id: Uuid,
+    pub return_policy_text: Option<String>,
+    pub warranty_policy_text: Option<String>,
+}
+
+pub async fn get_shop_policies(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<ShopPoliciesDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, ShopPoliciesDto>(
+        "SELECT id AS shop_id, return_policy_text, warranty_policy_text FROM shops WHERE id = $1",
+    )
+    .bind(shop_id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    Ok(Json(dto))
+}
+
+pub async fn update_shop_policies(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpdateShopPoliciesRequest>,
+) -> Result<Json<ShopPoliciesDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopPoliciesDto>(
+        "UPDATE shops SET return_policy_text = $1, warranty_policy_text = $2 WHERE id = $3 RETURNING id AS shop_id, return_policy_text, warranty_policy_text",
+    )
+    .bind(payload.return_policy_text.as_deref().map(str::trim))
+    .bind(payload.warranty_policy_text.as_deref().map(str::trim))
+    .bind(payload.shop_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ConversionOpportunityDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub unique_views: i64,
+    pub units_sold: i64,
+}
+
+pub async fn get_conversion_opportunities(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ConversionOpportunityDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ConversionOpportunityDto>(
+        r#"
+        SELECT
+            p.id AS product_id,
+            p.title,
+            COUNT(DISTINCT v.user_id)::BIGINT AS unique_views,
+            COALESCE(SUM(CASE WHEN o.status IN ('paid', 'processing', 'shipped', 'delivered') THEN oi.quantity ELSE 0 END), 0)::BIGINT AS units_sold
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        LEFT JOIN user_recent_views v ON v.product_id = p.id
+        LEFT JOIN order_items oi ON oi.product_id = p.id
+        LEFT JOIN orders o ON o.id = oi.order_id
+        WHERE p.is_active = TRUE
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY p.id, p.title
+        HAVING COUNT(DISTINCT v.user_id) > 0
+        ORDER BY unique_views DESC, units_sold ASC
+        LIMIT 10
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

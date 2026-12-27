@@ -240,6 +240,23 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/security/export-logs",
             get(list_data_export_logs).post(record_data_export_event),
         )
+        // Batch 28: Gift Registries & Payment Methods Mix Analytics
+        .route(
+            "/api/v1/registries",
+            get(list_my_registries).post(create_gift_registry),
+        )
+        .route(
+            "/api/v1/registries/{id}/items",
+            post(add_gift_registry_item),
+        )
+        .route(
+            "/api/v1/registries/share/{code}",
+            get(get_shared_gift_registry),
+        )
+        .route(
+            "/api/v1/admin/analytics/payment-methods",
+            get(get_payment_methods_analytics),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -5908,4 +5925,237 @@ pub async fn record_data_export_event(
     .await?;
 
     Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct GiftRegistryDto {
+    pub id: Uuid,
+    pub title: String,
+    pub occasion: String,
+    pub share_code: String,
+    pub item_count: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateGiftRegistryRequest {
+    pub title: String,
+    #[serde(default = "default_occasion")]
+    pub occasion: String,
+}
+
+fn default_occasion() -> String {
+    "birthday".to_string()
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddRegistryItemRequest {
+    pub product_id: Uuid,
+    #[serde(default = "default_reg_qty")]
+    pub desired_qty: i32,
+}
+
+fn default_reg_qty() -> i32 {
+    1
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SharedRegistryItemDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub price_cents: i64,
+    pub desired_qty: i32,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SharedGiftRegistryResponse {
+    pub title: String,
+    pub occasion: String,
+    pub share_code: String,
+    pub items: Vec<SharedRegistryItemDto>,
+}
+
+pub async fn list_my_registries(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<GiftRegistryDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, GiftRegistryDto>(
+        r#"
+        SELECT r.id, r.title, r.occasion, r.share_code, COUNT(i.product_id)::BIGINT AS item_count, r.created_at
+        FROM gift_registries r
+        LEFT JOIN gift_registry_items i ON i.registry_id = r.id
+        WHERE r.user_id = $1
+        GROUP BY r.id
+        ORDER BY r.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_gift_registry(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateGiftRegistryRequest>,
+) -> Result<(StatusCode, Json<GiftRegistryDto>), AppError> {
+    let title = payload.title.trim().to_string();
+    if title.len() < 2 {
+        return Err(AppError::BadRequest(
+            "registry title must be at least 2 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let id = Uuid::now_v7();
+    let raw = id.simple().to_string().to_uppercase();
+    let share_code = format!("REG-{}", &raw[raw.len() - 8..]);
+    let created_at: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO gift_registries (id, user_id, title, occasion, share_code) VALUES ($1, $2, $3, $4, $5) RETURNING created_at",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(&title)
+    .bind(payload.occasion.trim())
+    .bind(&share_code)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(GiftRegistryDto {
+            id,
+            title,
+            occasion: payload.occasion,
+            share_code,
+            item_count: 0,
+            created_at,
+        }),
+    ))
+}
+
+pub async fn add_gift_registry_item(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(registry_id): Path<Uuid>,
+    Json(payload): Json<AddRegistryItemRequest>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owns: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM gift_registries WHERE id = $1 AND user_id = $2)",
+    )
+    .bind(registry_id)
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await?;
+    if !owns {
+        return Err(AppError::Forbidden("you do not own this registry".to_string()));
+    }
+
+    sqlx::query(
+        "INSERT INTO gift_registry_items (registry_id, product_id, desired_qty) VALUES ($1, $2, $3) ON CONFLICT (registry_id, product_id) DO UPDATE SET desired_qty = EXCLUDED.desired_qty",
+    )
+    .bind(registry_id)
+    .bind(payload.product_id)
+    .bind(payload.desired_qty.max(1))
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_shared_gift_registry(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+) -> Result<Json<SharedGiftRegistryResponse>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let reg: Option<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, title, occasion, share_code FROM gift_registries WHERE UPPER(share_code) = UPPER($1)",
+    )
+    .bind(code.trim())
+    .fetch_optional(&pool)
+    .await?;
+    let (reg_id, title, occasion, share_code) =
+        reg.ok_or_else(|| AppError::NotFound("gift registry not found".to_string()))?;
+
+    let items = sqlx::query_as::<_, SharedRegistryItemDto>(
+        "SELECT i.product_id, p.title, p.price_cents, i.desired_qty FROM gift_registry_items i JOIN products p ON p.id = i.product_id WHERE i.registry_id = $1",
+    )
+    .bind(reg_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(SharedGiftRegistryResponse {
+        title,
+        occasion,
+        share_code,
+        items,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PaymentMethodsAnalyticsDto {
+    pub total_checkouts: i64,
+    pub paid_checkouts: i64,
+    pub wallet_assisted_checkouts: i64,
+    pub coupon_assisted_checkouts: i64,
+    pub total_wallet_used_cents: i64,
+    pub total_coupon_discount_cents: i64,
+}
+
+pub async fn get_payment_methods_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<PaymentMethodsAnalyticsDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (
+        total_checkouts,
+        paid_checkouts,
+        wallet_assisted_checkouts,
+        coupon_assisted_checkouts,
+        total_wallet_used_cents,
+        total_coupon_discount_cents,
+    ): (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*)::BIGINT,
+            COUNT(*) FILTER (WHERE payment_status = 'paid')::BIGINT,
+            COUNT(*) FILTER (WHERE wallet_used_cents > 0)::BIGINT,
+            COUNT(*) FILTER (WHERE coupon_code IS NOT NULL)::BIGINT,
+            COALESCE(SUM(wallet_used_cents), 0)::BIGINT,
+            COALESCE(SUM(discount_cents), 0)::BIGINT
+        FROM checkouts
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(PaymentMethodsAnalyticsDto {
+        total_checkouts,
+        paid_checkouts,
+        wallet_assisted_checkouts,
+        coupon_assisted_checkouts,
+        total_wallet_used_cents,
+        total_coupon_discount_cents,
+    }))
 }

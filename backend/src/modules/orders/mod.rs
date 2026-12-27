@@ -41,6 +41,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/orders/buy-again", get(list_buy_again_products))
         .route("/api/v1/orders/{id}/invoice", get(get_order_invoice))
         .route("/api/v1/orders/{id}/timeline", get(get_order_timeline))
+        .route(
+            "/api/v1/orders/{id}/tracking-events",
+            get(list_tracking_checkpoints).post(add_tracking_checkpoint),
+        )
+        .route("/api/v1/orders/{id}/confirm-receipt", post(confirm_order_receipt))
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -3143,5 +3148,181 @@ pub async fn deliver_seller_order(
         status: "delivered".to_string(),
         delivery_photo_url: photo,
         delivered_at,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShipmentCheckpointDto {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub location: String,
+    pub status_note: String,
+    pub occurred_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddCheckpointRequest {
+    pub location: String,
+    pub status_note: String,
+}
+
+pub async fn list_tracking_checkpoints(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<Vec<ShipmentCheckpointDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1 AND (o.buyer_id = $2 OR s.owner_id = $2 OR $3 = 'admin'))",
+    )
+    .bind(order_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+    if !allowed {
+        return Err(AppError::Forbidden(
+            "cannot view tracking for this order".to_string(),
+        ));
+    }
+
+    let rows = sqlx::query_as::<_, ShipmentCheckpointDto>(
+        "SELECT id, order_id, location, status_note, occurred_at FROM shipment_checkpoints WHERE order_id = $1 ORDER BY occurred_at ASC",
+    )
+    .bind(order_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn add_tracking_checkpoint(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<AddCheckpointRequest>,
+) -> Result<(StatusCode, Json<ShipmentCheckpointDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let loc = payload.location.trim().to_string();
+    let note = payload.status_note.trim().to_string();
+    if loc.len() < 2 || note.len() < 2 {
+        return Err(AppError::BadRequest(
+            "location and status_note are required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this order".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ShipmentCheckpointDto>(
+        "INSERT INTO shipment_checkpoints (id, order_id, location, status_note) VALUES ($1, $2, $3, $4) RETURNING id, order_id, location, status_note, occurred_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(order_id)
+    .bind(&loc)
+    .bind(&note)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConfirmReceiptResponse {
+    pub order_id: Uuid,
+    pub status: String,
+    pub bonus_points_awarded: i32,
+    pub buyer_confirmed_at: DateTime<Utc>,
+}
+
+/// Buyer confirms parcel receipt (idempotent): marks order delivered and awards +20 loyalty points once.
+pub async fn confirm_order_receipt(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<ConfirmReceiptResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT buyer_id, status, buyer_confirmed_at FROM orders WHERE id = $1 FOR UPDATE",
+    )
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (buyer_id, status, confirmed_at) =
+        row.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id {
+        return Err(AppError::Forbidden(
+            "you can only confirm your own orders".to_string(),
+        ));
+    }
+    if !matches!(status.as_str(), "shipped" | "delivered" | "paid" | "processing") {
+        return Err(AppError::BadRequest(format!(
+            "cannot confirm receipt for order in status '{status}'"
+        )));
+    }
+    if let Some(prev_at) = confirmed_at {
+        tx.commit().await?;
+        return Ok(Json(ConfirmReceiptResponse {
+            order_id,
+            status: "delivered".to_string(),
+            bonus_points_awarded: 0,
+            buyer_confirmed_at: prev_at,
+        }));
+    }
+
+    let now_ts: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE orders SET status = 'delivered', buyer_confirmed_at = NOW(), delivered_at = COALESCE(delivered_at, NOW()), updated_at = NOW() WHERE id = $1 RETURNING buyer_confirmed_at",
+    )
+    .bind(order_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO wallet_accounts (user_id, balance_cents, points)
+        VALUES ($1, 0, 20)
+        ON CONFLICT (user_id)
+        DO UPDATE SET points = wallet_accounts.points + 20, updated_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, 0, 20, 'order_receipt_confirmed')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(ConfirmReceiptResponse {
+        order_id,
+        status: "delivered".to_string(),
+        bonus_points_awarded: 20,
+        buyer_confirmed_at: now_ts,
     }))
 }

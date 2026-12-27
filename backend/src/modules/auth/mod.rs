@@ -51,6 +51,7 @@ pub fn router() -> Router<AppState> {
             get(get_tax_profile).put(upsert_tax_profile),
         )
         .route("/api/v1/auth/login-history", get(list_login_history))
+        .route("/api/v1/auth/security-checkup", get(get_security_checkup))
         .route("/api/v1/referrals/me", get(get_my_referrals))
         .route(
             "/api/v1/addresses",
@@ -1625,4 +1626,62 @@ pub async fn record_my_consent(
     .await?;
 
     Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SecurityCheckupDto {
+    pub score: i32,
+    pub totp_enabled: bool,
+    pub email_verified: bool,
+    pub active_sessions: i64,
+    pub recommendations: Vec<&'static str>,
+}
+
+pub async fn get_security_checkup(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SecurityCheckupDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (totp_enabled, email_verified): (bool, bool) = sqlx::query_as(
+        "SELECT COALESCE(totp_enabled, FALSE), COALESCE(email_verified, FALSE) FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let active_sessions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM refresh_tokens WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let mut score = 40;
+    let mut recommendations = Vec::new();
+    if totp_enabled {
+        score += 35;
+    } else {
+        recommendations.push("Enable 2FA (TOTP) authenticator for stronger login protection");
+    }
+    if email_verified {
+        score += 15;
+    } else {
+        recommendations.push("Verify your email address");
+    }
+    if active_sessions <= 3 {
+        score += 10;
+    } else {
+        recommendations.push("Review and revoke unused active login sessions");
+    }
+
+    Ok(Json(SecurityCheckupDto {
+        score,
+        totp_enabled,
+        email_verified,
+        active_sessions,
+        recommendations,
+    }))
 }
