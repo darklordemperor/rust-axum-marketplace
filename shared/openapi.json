@@ -4918,6 +4918,12 @@
           "password": {
             "type": "string"
           },
+          "referral_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "role": {
             "type": "string"
           }

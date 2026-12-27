@@ -519,3 +519,15 @@ export function subscribePriceAlert(
     body: JSON.stringify({ target_price_cents: targetPriceCents }),
   });
 }
+
+export function fetchTrendingProducts(): Promise<ProductSummary[]> {
+  return apiFetch<ProductSummary[]>('/api/v1/products/trending');
+}
+
+export function redeemGiftCard(token: string, code: string): Promise<WalletResponse> {
+  return apiFetch<WalletResponse>('/api/v1/gift-cards/redeem', {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ code }),
+  });
+}

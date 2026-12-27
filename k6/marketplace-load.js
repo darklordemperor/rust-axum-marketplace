@@ -8,8 +8,8 @@ export const options = {
     { duration: '10s', target: 0 },
   ],
   thresholds: {
-    http_req_failed: ['rate<0.02'],
-    http_req_duration: ['p(95)<250'],
+    http_req_failed: ['rate<0.01'],
+    http_req_duration: ['p(95)<200'],
   },
 };
 
@@ -45,6 +45,23 @@ export default function (data) {
 
   const searchRes = http.get(`${BASE_URL}/api/v1/products?q=keyboard&sort=price_asc`);
   check(searchRes, { 'fts search 200': (r) => r.status === 200 });
+
+  const fuzzyRes = http.get(`${BASE_URL}/api/v1/products/suggest?q=keybord`);
+  check(fuzzyRes, { 'pg_trgm suggest 200': (r) => r.status === 200 });
+
+  const facetsRes = http.get(`${BASE_URL}/api/v1/products/facets`);
+  check(facetsRes, { 'facets 200': (r) => r.status === 200 });
+
+  const trendingRes = http.get(`${BASE_URL}/api/v1/products/trending`);
+  check(trendingRes, { 'trending 200': (r) => r.status === 200 });
+
+  const cat1 = http.get(`${BASE_URL}/api/v1/categories`);
+  if (cat1.headers['ETag']) {
+    const cat304 = http.get(`${BASE_URL}/api/v1/categories`, {
+      headers: { 'If-None-Match': cat1.headers['ETag'] },
+    });
+    check(cat304, { 'categories ETag 304': (r) => r.status === 304 });
+  }
 
   const flashRes = http.get(`${BASE_URL}/api/v1/flash-sales`);
   check(flashRes, { 'flash sales 200': (r) => r.status === 200 });

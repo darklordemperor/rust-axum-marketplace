@@ -1936,6 +1936,7 @@ export interface components {
             display_name: string;
             email: string;
             password: string;
+            referral_code?: string | null;
             role?: string;
         };
         ReplyReviewRequest: {
