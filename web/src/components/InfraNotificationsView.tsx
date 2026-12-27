@@ -154,6 +154,17 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const activeDbQueries = useQuery({
+    queryKey: ['admin-db-active-queries', token],
+    queryFn: () =>
+      apiRequest<{ active_queries: number; waiting_locks: number; longest_running_secs: number }>(
+        '/api/v1/admin/db/active-queries',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const recordConsent = useMutation({
     mutationFn: (granted: boolean) =>
       apiRequest('/api/v1/auth/me/consents', {
@@ -549,6 +560,12 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-emerald-300">
                   API Keys: {apiKeysAudit.data.active_keys} active · {apiKeysAudit.data.stale_30d_keys}{' '}
                   stale
+                </span>
+              )}
+              {activeDbQueries.data && (
+                <span className="font-mono text-sky-300">
+                  DB Active: {activeDbQueries.data.active_queries} · Locks:{' '}
+                  {activeDbQueries.data.waiting_locks}
                 </span>
               )}
               {token && (

@@ -414,6 +414,16 @@ export function SellerConsoleView({ token }: Props) {
       ),
   })
 
+  const ratingDist = useQuery({
+    queryKey: ['seller-rating-dist', token],
+    queryFn: () =>
+      apiRequest<{
+        total_reviews: number
+        average_rating: number
+        buckets: { stars: number; count: number }[]
+      }>('/api/v1/seller/analytics/rating-distribution', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2034,6 +2044,18 @@ export function SellerConsoleView({ token }: Props) {
               {userGrowth.data.slice(0, 4).map((g) => (
                 <span key={g.month} className="rounded bg-violet-950/40 px-2 py-0.5">
                   {g.month}: +{g.total_new} users ({g.new_buyers}B/{g.new_sellers}S)
+                </span>
+              ))}
+            </div>
+          )}
+          {ratingDist.data && ratingDist.data.total_reviews > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-amber-300">
+              <span>
+                Reviews: {ratingDist.data.average_rating}★ ({ratingDist.data.total_reviews})
+              </span>
+              {ratingDist.data.buckets.map((b) => (
+                <span key={b.stars} className="rounded bg-amber-950/40 px-2 py-0.5">
+                  {b.stars}★: {b.count}
                 </span>
               ))}
             </div>

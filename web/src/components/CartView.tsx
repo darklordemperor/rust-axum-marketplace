@@ -38,6 +38,7 @@ export function CartView({
   const [paymentMode, setPaymentMode] = useState<'instant' | 'intent'>('instant')
   const [shippingMethod, setShippingMethod] = useState<'standard' | 'express'>('standard')
   const [buyerNote, setBuyerNote] = useState('')
+  const [giftWrap, setGiftWrap] = useState(false)
   const [simulateFailure, setSimulateFailure] = useState(false)
   const [lastCheckout, setLastCheckout] = useState<CheckoutResponse | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -68,6 +69,7 @@ export function CartView({
           payment_mode: paymentMode,
           shipping_method: shippingMethod,
           buyer_note: buyerNote.trim() || undefined,
+          gift_wrap: giftWrap,
           simulate_payment_failure: simulateFailure,
         }),
       })
@@ -373,6 +375,15 @@ export function CartView({
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs"
           />
         </div>
+
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={giftWrap}
+            onChange={(e) => setGiftWrap(e.target.checked)}
+          />
+          Add Gift Wrapping (+35 THB per shop order)
+        </label>
 
         <label className="flex items-center gap-2 text-xs text-slate-300">
           <input

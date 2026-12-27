@@ -177,6 +177,14 @@ export function ProductDetailModal({
       >(`/api/v1/products/${product.id}/price-history`),
   })
 
+  const productSpecs = useQuery({
+    queryKey: ['product-specs', product.id],
+    queryFn: () =>
+      apiRequest<{ spec_key: string; spec_value: string }[]>(
+        `/api/v1/products/${product.id}/specs`,
+      ),
+  })
+
   const variants = useQuery({
     queryKey: ['variants', product.id],
     queryFn: () =>
@@ -306,6 +314,20 @@ export function ProductDetailModal({
         <p className="mb-4 text-sm text-slate-300">
           {product.description || 'No description provided.'}
         </p>
+
+        {productSpecs.data && productSpecs.data.length > 0 && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-2 font-semibold text-slate-200">Technical Specifications</p>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+              {productSpecs.data.map((sp) => (
+                <div key={sp.spec_key} className="flex justify-between gap-2 border-b border-slate-800/60 pb-1">
+                  <dt className="text-slate-400">{sp.spec_key}</dt>
+                  <dd className="font-mono text-slate-200">{sp.spec_value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
 
         {token && (
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">

@@ -252,6 +252,34 @@ export function CommerceHubView({ token, role }: Props) {
       notifyToast({ title: 'Withdrawal Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const checkinStatus = useQuery({
+    queryKey: ['wallet-checkin', token],
+    queryFn: () =>
+      apiRequest<{ checked_in_today: boolean; streak_days: number; points_awarded_today: number }>(
+        '/api/v1/wallet/checkin',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
+  const doDailyCheckin = useMutation({
+    mutationFn: () =>
+      apiRequest<{ streak_days: number; points_awarded_today: number }>('/api/v1/wallet/checkin', {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: `Day ${res.streak_days} Check-In!`,
+        subtitle: `Earned +${res.points_awarded_today} loyalty points`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['wallet-checkin'] })
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Check-In Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -613,13 +641,25 @@ export function CommerceHubView({ token, role }: Props) {
               Loyalty Points &amp; Wallet
             </h3>
             {token && (
-              <button
-                type="button"
-                onClick={() => topupMutation.mutate()}
-                className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-semibold text-slate-950"
-              >
-                +500 THB Dev Top-Up
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checkinStatus.data?.checked_in_today || doDailyCheckin.isPending}
+                  onClick={() => doDailyCheckin.mutate()}
+                  className="rounded-lg bg-amber-500/20 px-3 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/30 disabled:opacity-50"
+                >
+                  {checkinStatus.data?.checked_in_today
+                    ? `Checked In (${checkinStatus.data.streak_days}d)`
+                    : `Daily Check-In (${checkinStatus.data?.streak_days ?? 0}d)`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => topupMutation.mutate()}
+                  className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-semibold text-slate-950"
+                >
+                  +500 THB Dev Top-Up
+                </button>
+              </div>
             )}
           </div>
           {!token ? (
