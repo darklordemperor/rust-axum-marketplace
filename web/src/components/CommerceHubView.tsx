@@ -103,6 +103,51 @@ export function CommerceHubView({ token, role }: Props) {
     enabled: Boolean(token),
   })
 
+  const liveAuctions = useQuery({
+    queryKey: ['live-auctions'],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          product_title: string
+          current_price_cents: number
+          min_increment_cents: number
+          ends_at: string
+        }[]
+      >('/api/v1/auctions'),
+  })
+
+  const placeBid = useMutation({
+    mutationFn: ({ id, amount_cents }: { id: string; amount_cents: number }) =>
+      apiRequest(`/api/v1/auctions/${id}/bid`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ amount_cents }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Bid Placed!' })
+      void queryClient.invalidateQueries({ queryKey: ['live-auctions'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Bid Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const mySubs = useQuery({
+    queryKey: ['my-subscriptions', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          product_title: string
+          quantity: number
+          interval_days: number
+          status: string
+          next_run_at: string
+        }[]
+      >('/api/v1/subscriptions', { token }),
+    enabled: Boolean(token),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -340,6 +385,53 @@ export function CommerceHubView({ token, role }: Props) {
                 </li>
               ))}
             </ul>
+          )}
+          {liveAuctions.data && liveAuctions.data.length > 0 && (
+            <div className="mt-4 border-t border-slate-800 pt-3 space-y-2 text-xs">
+              <p className="font-semibold text-violet-300">
+                Live Product Auctions ({liveAuctions.data.length})
+              </p>
+              {liveAuctions.data.slice(0, 3).map((a) => (
+                <div
+                  key={a.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-violet-500/30 bg-violet-950/20 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-100">{a.product_title}</p>
+                    <p className="font-mono text-[11px] text-violet-300">
+                      Current: {(a.current_price_cents / 100).toLocaleString()} THB
+                    </p>
+                  </div>
+                  {token && (
+                    <button
+                      type="button"
+                      disabled={placeBid.isPending}
+                      onClick={() =>
+                        placeBid.mutate({
+                          id: a.id,
+                          amount_cents: a.current_price_cents + a.min_increment_cents,
+                        })
+                      }
+                      className="shrink-0 rounded bg-violet-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950"
+                    >
+                      Bid +{a.min_increment_cents / 100} THB
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {mySubs.data && mySubs.data.length > 0 && (
+            <div className="mt-4 border-t border-slate-800 pt-3 space-y-1.5 text-xs">
+              <p className="font-semibold text-sky-300">
+                Auto-Reorder Subscriptions ({mySubs.data.length})
+              </p>
+              {mySubs.data.slice(0, 3).map((s) => (
+                <p key={s.id} className="font-mono text-[11px] text-slate-300">
+                  {s.product_title} · every {s.interval_days}d ({s.status})
+                </p>
+              ))}
+            </div>
           )}
         </section>
 

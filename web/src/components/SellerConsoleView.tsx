@@ -359,6 +359,15 @@ export function SellerConsoleView({ token }: Props) {
       }>('/api/v1/admin/analytics/executive-summary', { token }),
   })
 
+  const abandonedCarts = useQuery({
+    queryKey: ['seller-abandoned-carts', token],
+    queryFn: () =>
+      apiRequest<{
+        abandoned_carts_count: number
+        potential_revenue_cents: number
+      }>('/api/v1/seller/analytics/abandoned-carts', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1937,6 +1946,13 @@ export function SellerConsoleView({ token }: Props) {
               Open Ops: {execSummary.data.open_disputes} disputes · {execSummary.data.open_tickets}{' '}
               tickets · {execSummary.data.open_reports} reports
             </span>
+            {abandonedCarts.data && (
+              <span className="text-sky-300">
+                Abandoned Carts: {abandonedCarts.data.abandoned_carts_count} (
+                {(abandonedCarts.data.potential_revenue_cents / 100).toLocaleString()} THB
+                recoverable)
+              </span>
+            )}
           </div>
         </section>
       )}

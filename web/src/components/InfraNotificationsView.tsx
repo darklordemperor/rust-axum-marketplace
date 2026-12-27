@@ -98,6 +98,18 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const securitySummary = useQuery({
+    queryKey: ['admin-security-summary', token],
+    queryFn: () =>
+      apiRequest<{
+        auth_lockouts_total: number
+        blocked_ips_count: number
+        failed_logins_24h: number
+      }>('/api/v1/admin/security/summary', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const maintenance = useQuery({
     queryKey: ['system-maintenance'],
     queryFn: () => apiRequest<{ enabled: boolean }>('/api/v1/admin/system/maintenance'),
@@ -443,6 +455,12 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
               {depsHealth.data && (
                 <span className="font-mono text-violet-300">
                   PG Ping: {depsHealth.data.postgres_latency_ms}ms
+                </span>
+              )}
+              {securitySummary.data && (
+                <span className="font-mono text-rose-300">
+                  Sec: {securitySummary.data.blocked_ips_count} IP bans ·{' '}
+                  {securitySummary.data.failed_logins_24h} failed logins (24h)
                 </span>
               )}
               {isSellerOrAdmin && maintenance.data && (
