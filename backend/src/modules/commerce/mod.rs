@@ -69,6 +69,9 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/users/{id}/suspend",
             patch(admin_update_user_suspension),
         )
+        // Batch 10: Funnel & Category GMV Analytics
+        .route("/api/v1/analytics/events", post(record_analytics_event))
+        .route("/api/v1/admin/analytics/funnel", get(get_analytics_funnel))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -1330,4 +1333,165 @@ pub async fn admin_verify_shop(
     .await;
 
     Ok(Json(row))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RecordAnalyticsEventRequest {
+    pub session_id: String,
+    /// `"view_product" | "add_to_cart" | "checkout_started" | "order_paid"`
+    pub event_type: String,
+    pub product_id: Option<Uuid>,
+    pub order_id: Option<Uuid>,
+    #[serde(default)]
+    pub value_cents: i64,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CategoryGmvDto {
+    pub category_name: String,
+    pub orders_count: i64,
+    pub gmv_cents: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FunnelAnalyticsDto {
+    pub views: i64,
+    pub add_to_carts: i64,
+    pub checkouts_started: i64,
+    pub orders_paid: i64,
+    pub conversion_rate_pct: f64,
+    pub average_order_value_cents: i64,
+    pub repeat_buyer_rate_pct: f64,
+    pub top_categories: Vec<CategoryGmvDto>,
+}
+
+pub async fn record_analytics_event(
+    State(state): State<AppState>,
+    Json(payload): Json<RecordAnalyticsEventRequest>,
+) -> Result<StatusCode, AppError> {
+    let ev = payload.event_type.trim().to_lowercase();
+    if !matches!(
+        ev.as_str(),
+        "view_product" | "add_to_cart" | "checkout_started" | "order_paid"
+    ) {
+        return Err(AppError::BadRequest(
+            "event_type must be view_product, add_to_cart, checkout_started, or order_paid"
+                .to_string(),
+        ));
+    }
+    let session = payload.session_id.trim();
+    if session.is_empty() || session.len() > 128 {
+        return Err(AppError::BadRequest(
+            "session_id is required (1..128 chars)".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO analytics_events (id, session_id, event_type, product_id, order_id, value_cents)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(session)
+    .bind(&ev)
+    .bind(payload.product_id)
+    .bind(payload.order_id)
+    .bind(payload.value_cents.max(0))
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn get_analytics_funnel(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<FunnelAnalyticsDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let views: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'view_product'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let add_to_carts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'add_to_cart'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let checkouts_started: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM analytics_events WHERE event_type = 'checkout_started'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let orders_paid: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orders WHERE status IN ('paid', 'processing', 'shipped', 'delivered')",
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let average_order_value_cents: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(AVG(subtotal_cents)::BIGINT, 0) FROM orders WHERE status IN ('paid', 'processing', 'shipped', 'delivered')",
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let total_buyers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT buyer_id) FROM orders WHERE status NOT IN ('cancelled', 'refunded')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let repeat_buyers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM (SELECT buyer_id FROM orders WHERE status NOT IN ('cancelled', 'refunded') GROUP BY buyer_id HAVING COUNT(*) >= 2) sub",
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let top_categories = sqlx::query_as::<_, CategoryGmvDto>(
+        r#"
+        SELECT COALESCE(c.name, 'Uncategorized') AS category_name,
+               COUNT(DISTINCT oi.order_id) AS orders_count,
+               COALESCE(SUM(oi.unit_price_cents * oi.quantity), 0)::BIGINT AS gmv_cents
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        JOIN products p ON p.id = oi.product_id
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+        GROUP BY COALESCE(c.name, 'Uncategorized')
+        ORDER BY gmv_cents DESC
+        LIMIT 6
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let conversion_rate_pct = if views > 0 {
+        ((orders_paid as f64 / views as f64) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let repeat_buyer_rate_pct = if total_buyers > 0 {
+        ((repeat_buyers as f64 / total_buyers as f64) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(FunnelAnalyticsDto {
+        views,
+        add_to_carts,
+        checkouts_started,
+        orders_paid,
+        conversion_rate_pct,
+        average_order_value_cents,
+        repeat_buyer_rate_pct,
+        top_categories,
+    }))
 }

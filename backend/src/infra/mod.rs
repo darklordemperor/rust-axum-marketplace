@@ -2,6 +2,7 @@ pub mod kafka;
 pub mod kafka_consumer;
 pub mod loki;
 pub mod mailer;
+pub mod otlp;
 pub mod outbox;
 pub mod ratelimit;
 pub mod redis;

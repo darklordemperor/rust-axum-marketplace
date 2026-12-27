@@ -1,12 +1,13 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderValue, StatusCode, header},
-    response::IntoResponse,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -213,26 +214,64 @@ pub struct StockMovementDto {
     pub created_at: DateTime<Utc>,
 }
 
+fn compute_weak_etag(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("W/\"{hex}\"")
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/categories",
     tag = "Catalog",
-    responses((status = 200, description = "Product categories", body = [CategoryDto]))
+    responses((status = 200, description = "Product categories (supports ETag / 304)", body = [CategoryDto]))
 )]
 pub async fn list_categories(
     State(state): State<AppState>,
-) -> Result<Json<Vec<CategoryDto>>, AppError> {
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     let pool = state
-        .db
-        .as_ref()
+        .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let cats =
         sqlx::query_as::<_, CategoryDto>("SELECT id, name, slug FROM categories ORDER BY name ASC")
-            .fetch_all(pool)
+            .fetch_all(&pool)
             .await?;
 
-    Ok(Json(cats))
+    let body_bytes =
+        serde_json::to_vec(&cats).map_err(|e| AppError::Internal(e.to_string()))?;
+    let etag = compute_weak_etag(&body_bytes);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag)
+    {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [(
+                header::ETAG,
+                HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("")),
+            )],
+        )
+            .into_response());
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::ETAG,
+                HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("")),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=30"),
+            ),
+        ],
+        Json(cats),
+    )
+        .into_response())
 }
 
 #[utoipa::path(
@@ -246,10 +285,10 @@ pub async fn list_products(
     State(state): State<AppState>,
     Query(query): Query<ProductListQuery>,
 ) -> Result<Json<ProductListResponse>, AppError> {
-    let pool = state
-        .db
-        .as_ref()
+    let read_pool = state
+        .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+    let pool = &read_pool;
 
     let page = query.page.unwrap_or(1).max(1);
     let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
@@ -447,15 +486,15 @@ pub async fn list_products(
     path = "/api/v1/products/{id}",
     tag = "Catalog",
     params(("id" = Uuid, Path, description = "Product ID")),
-    responses((status = 200, description = "Product detail", body = ProductSummaryDto))
+    responses((status = 200, description = "Product detail (supports ETag / 304)", body = ProductSummaryDto))
 )]
 pub async fn get_product(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> Result<Json<ProductSummaryDto>, AppError> {
+) -> Result<Response, AppError> {
     let pool = state
-        .db
-        .as_ref()
+        .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let product = sqlx::query_as::<_, ProductSummaryDto>(
@@ -467,11 +506,43 @@ pub async fn get_product(
         "#,
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&pool)
     .await?
     .ok_or_else(|| AppError::NotFound(format!("product {id} not found")))?;
 
-    Ok(Json(product))
+    let body_bytes =
+        serde_json::to_vec(&product).map_err(|e| AppError::Internal(e.to_string()))?;
+    let etag = compute_weak_etag(&body_bytes);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == etag)
+    {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [(
+                header::ETAG,
+                HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("")),
+            )],
+        )
+            .into_response());
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::ETAG,
+                HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("")),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=15"),
+            ),
+        ],
+        Json(product),
+    )
+        .into_response())
 }
 
 #[utoipa::path(

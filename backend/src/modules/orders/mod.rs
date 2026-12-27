@@ -164,6 +164,8 @@ pub struct CreateCheckoutRequest {
     pub payment_mode: Option<String>,
     /// `"standard"` (default) or `"express"` dynamic per-shop shipping.
     pub shipping_method: Option<String>,
+    /// Optional price-lock guard: if provided and differs from server-computed total, checkout returns 409 Conflict.
+    pub expected_total_cents: Option<i64>,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -719,6 +721,14 @@ pub async fn create_checkout(
     }
 
     let mut final_total = (grand_subtotal - discount_cents + total_shipping_cents).max(0);
+    if let Some(expected) = payload.expected_total_cents
+        && expected != final_total
+    {
+        tx.rollback().await?;
+        return Err(AppError::Conflict(format!(
+            "price changed since cart was loaded (expected {expected} cents, current {final_total} cents); please refresh cart"
+        )));
+    }
     let checkout_id = Uuid::now_v7();
     let mut wallet_used_cents: i64 = 0;
 
@@ -1345,6 +1355,104 @@ pub fn spawn_payment_reaper(
                 Ok(_) => {}
                 Err(err) => {
                     tracing::warn!(error = ?err, "payment reaper tick failed");
+                }
+            }
+        }
+    })
+}
+
+/// Finds cart items idle for at least `idle_minutes` that haven't been reminded yet,
+/// emits an `AbandonedCartReminder` notification + outbox event per user, and stamps `reminded_at`.
+pub async fn remind_abandoned_carts_once(
+    pool: &sqlx::PgPool,
+    kafka_topic: &str,
+    idle_minutes: i64,
+) -> Result<usize, AppError> {
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+        r#"
+        SELECT user_id, COUNT(*)::bigint AS item_count
+        FROM cart_items
+        WHERE reminded_at IS NULL
+          AND updated_at <= NOW() - ($1 || ' minutes')::interval
+        GROUP BY user_id
+        LIMIT 50
+        "#,
+    )
+    .bind(idle_minutes.max(0))
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let count = rows.len();
+    for (user_id, item_count) in rows {
+        let title = "You left items in your cart!";
+        let body = format!(
+            "You still have {item_count} item(s) waiting in your cart. Complete checkout before stock runs out!"
+        );
+        sqlx::query(
+            "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'abandoned_cart')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(user_id)
+        .bind(title)
+        .bind(&body)
+        .execute(&mut *tx)
+        .await?;
+
+        let ev = serde_json::json!({
+            "buyer_id": user_id,
+            "item_count": item_count,
+            "notification_title": title,
+            "notification_body": body
+        });
+        let _ = enqueue_event(
+            &mut tx,
+            "cart",
+            user_id,
+            kafka_topic,
+            "AbandonedCartReminder",
+            &ev,
+        )
+        .await;
+
+        sqlx::query(
+            "UPDATE cart_items SET reminded_at = NOW() WHERE user_id = $1 AND reminded_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(count)
+}
+
+pub fn spawn_abandoned_cart_worker(
+    state: AppState,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        tracing::info!("abandoned cart worker stopping cleanly");
+                        break;
+                    }
+                }
+                _ = interval.tick() => {}
+            }
+            let Some(pool) = &state.db else {
+                continue;
+            };
+            match remind_abandoned_carts_once(pool, &state.config.kafka_topic_orders, 60).await {
+                Ok(n) if n > 0 => {
+                    tracing::info!(reminded_users = n, "sent abandoned cart reminders");
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error = ?err, "abandoned cart worker tick failed");
                 }
             }
         }

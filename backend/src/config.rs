@@ -6,6 +6,7 @@ pub struct AppConfig {
     pub host: String,
     pub port: u16,
     pub database_url: String,
+    pub database_read_url: Option<String>,
     pub db_max_connections: u32,
     pub db_min_connections: u32,
     pub db_acquire_timeout_secs: u64,
@@ -26,6 +27,7 @@ pub struct AppConfig {
     pub payment_webhook_secret: String,
     pub log_format: String,
     pub loki_url: String,
+    pub otlp_endpoint: String,
 }
 
 const DEFAULT_DEV_JWT_SECRET: &str = "dev-only-change-me-at-least-32-chars-secret";
@@ -42,6 +44,10 @@ impl AppConfig {
         let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
             "postgres://marketplace:marketplace_dev_password@localhost:5450/marketplace".to_string()
         });
+        let database_read_url = env::var("DATABASE_READ_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let db_max_connections = env::var("DB_MAX_CONNECTIONS")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
@@ -107,12 +113,15 @@ impl AppConfig {
             .unwrap_or_else(|_| DEFAULT_DEV_WEBHOOK_SECRET.to_string());
         let log_format = env::var("LOG_FORMAT").unwrap_or_else(|_| "text".to_string());
         let loki_url = env::var("LOKI_URL").unwrap_or_else(|_| "http://localhost:3100".to_string());
+        let otlp_endpoint =
+            env::var("OTLP_ENDPOINT").unwrap_or_else(|_| "http://localhost:4318".to_string());
 
         Self {
             app_env,
             host,
             port,
             database_url,
+            database_read_url,
             db_max_connections,
             db_min_connections,
             db_acquire_timeout_secs,
@@ -133,6 +142,7 @@ impl AppConfig {
             payment_webhook_secret,
             log_format,
             loki_url,
+            otlp_endpoint,
         }
     }
 

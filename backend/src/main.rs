@@ -5,7 +5,8 @@ use marketplace_api::{
     config::AppConfig,
     infra::{
         kafka::KafkaPublisher, kafka_consumer::spawn_kafka_consumer, loki::LokiShipper,
-        mailer::Mailer, outbox::spawn_outbox_worker, redis::RedisCache, storage::ObjectStorage,
+        mailer::Mailer, otlp::OtlpExporter, outbox::spawn_outbox_worker, redis::RedisCache,
+        storage::ObjectStorage,
     },
     state::{AppState, ChatHub, NotificationHub, RuntimeMetrics},
 };
@@ -106,6 +107,24 @@ async fn main() {
     let metrics = Arc::new(RuntimeMetrics::new());
     let metrics_for_shutdown = metrics.clone();
 
+    if let Some(read_url) = &config.database_read_url {
+        match PgPoolOptions::new()
+            .max_connections(config.db_max_connections)
+            .min_connections(config.db_min_connections)
+            .acquire_timeout(Duration::from_secs(config.db_acquire_timeout_secs))
+            .connect(read_url)
+            .await
+        {
+            Ok(read_pool) => {
+                tracing::info!("connected to PostgreSQL read-replica pool");
+                metrics.set_read_db(read_pool);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "read-replica unavailable; falling back to primary DB");
+            }
+        }
+    }
+
     let state = AppState {
         db,
         redis,
@@ -125,6 +144,12 @@ async fn main() {
         shutdown_rx.clone(),
     );
     state.metrics.set_loki(loki_shipper);
+    let (otlp_exporter, otlp_handle) = OtlpExporter::spawn(
+        state.config.otlp_endpoint.clone(),
+        state.config.app_env.clone(),
+        shutdown_rx.clone(),
+    );
+    state.metrics.set_otlp(otlp_exporter);
     state.metrics.log_to_loki(
         "info",
         serde_json::json!({
@@ -141,7 +166,9 @@ async fn main() {
     let outbox_handle = spawn_outbox_worker(state.clone(), shutdown_rx.clone());
     let kafka_handle = spawn_kafka_consumer(state.clone(), shutdown_rx.clone());
     let reaper_handle =
-        marketplace_api::modules::orders::spawn_payment_reaper(state.clone(), shutdown_rx);
+        marketplace_api::modules::orders::spawn_payment_reaper(state.clone(), shutdown_rx.clone());
+    let abandoned_handle =
+        marketplace_api::modules::orders::spawn_abandoned_cart_worker(state.clone(), shutdown_rx);
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -159,7 +186,9 @@ async fn main() {
         let _ = outbox_handle.await;
         let _ = kafka_handle.await;
         let _ = reaper_handle.await;
+        let _ = abandoned_handle.await;
         let _ = loki_handle.await;
+        let _ = otlp_handle.await;
     })
     .await;
 

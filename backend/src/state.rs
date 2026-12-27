@@ -12,8 +12,10 @@ use uuid::Uuid;
 use crate::{
     config::AppConfig,
     infra::{
-        kafka::KafkaPublisher, loki::LokiShipper, mailer::Mailer, redis::RedisCache,
-        resilience::CircuitBreaker, singleflight::Singleflight, storage::ObjectStorage,
+        kafka::KafkaPublisher, loki::LokiShipper, mailer::Mailer,
+        otlp::{OtlpExporter, TraceSpanRecord},
+        redis::RedisCache, resilience::CircuitBreaker, singleflight::Singleflight,
+        storage::ObjectStorage,
     },
 };
 
@@ -98,6 +100,8 @@ pub struct RuntimeMetrics {
     pub mailer_cb: CircuitBreaker,
     pub catalog_sf: Singleflight<String>,
     pub loki: RwLock<Option<LokiShipper>>,
+    pub otlp: RwLock<Option<OtlpExporter>>,
+    pub read_db: RwLock<Option<PgPool>>,
 }
 
 impl RuntimeMetrics {
@@ -134,12 +138,34 @@ impl RuntimeMetrics {
             mailer_cb: CircuitBreaker::new("mailer", 3, Duration::from_secs(30)),
             catalog_sf: Singleflight::new(),
             loki: RwLock::new(None),
+            otlp: RwLock::new(None),
+            read_db: RwLock::new(None),
         }
     }
 
     pub fn set_loki(&self, shipper: LokiShipper) {
         if let Ok(mut g) = self.loki.write() {
             *g = Some(shipper);
+        }
+    }
+
+    pub fn set_otlp(&self, exporter: OtlpExporter) {
+        if let Ok(mut g) = self.otlp.write() {
+            *g = Some(exporter);
+        }
+    }
+
+    pub fn set_read_db(&self, pool: PgPool) {
+        if let Ok(mut g) = self.read_db.write() {
+            *g = Some(pool);
+        }
+    }
+
+    pub fn record_span(&self, span: TraceSpanRecord) {
+        if let Ok(g) = self.otlp.read()
+            && let Some(exporter) = g.as_ref()
+        {
+            exporter.record(span);
         }
     }
 
@@ -277,4 +303,17 @@ pub struct AppState {
     pub notification_hub: NotificationHub,
     pub config: AppConfig,
     pub metrics: Arc<RuntimeMetrics>,
+}
+
+impl AppState {
+    /// Returns the dedicated PostgreSQL read-replica pool when `DATABASE_READ_URL` is configured,
+    /// otherwise seamlessly falls back to the primary pool.
+    pub fn read_db(&self) -> Option<PgPool> {
+        if let Ok(g) = self.metrics.read_db.read()
+            && let Some(pool) = g.as_ref()
+        {
+            return Some(pool.clone());
+        }
+        self.db.clone()
+    }
 }

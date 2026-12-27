@@ -28,13 +28,21 @@ use tower_http::{
 };
 use utoipa::OpenApi;
 
-use crate::{infra::ratelimit::rate_limit_middleware, openapi::ApiDoc, state::AppState};
+use crate::{
+    infra::{
+        otlp::{TraceSpanRecord, now_unix_nanos},
+        ratelimit::rate_limit_middleware,
+    },
+    openapi::ApiDoc,
+    state::AppState,
+};
 
 const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 const TRACEPARENT_HEADER: HeaderName = HeaderName::from_static("traceparent");
 
 async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let started = Instant::now();
+    let start_ns = now_unix_nanos();
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let incoming_trace = req.headers().get(&TRACEPARENT_HEADER).cloned();
@@ -86,6 +94,21 @@ async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) 
     } else {
         "info"
     };
+    let end_ns = now_unix_nanos();
+    if trace_id_for_log.len() == 32 {
+        state.metrics.record_span(TraceSpanRecord {
+            trace_id: trace_id_for_log.clone(),
+            span_id: trace_id_for_log[..16].to_string(),
+            name: format!("HTTP {} {}", method.as_str(), path),
+            start_unix_ns: start_ns,
+            end_unix_ns: end_ns,
+            method: method.as_str().to_string(),
+            path: path.clone(),
+            status_code: status_u16,
+            request_id: req_id_for_log.clone(),
+        });
+    }
+
     state.metrics.log_to_loki(
         log_level,
         serde_json::json!({
