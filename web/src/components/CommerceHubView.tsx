@@ -212,6 +212,46 @@ export function CommerceHubView({ token, role }: Props) {
       notifyToast({ title: 'Transfer Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const shippingVouchers = useQuery({
+    queryKey: ['shipping-vouchers'],
+    queryFn: () =>
+      apiRequest<
+        { id: string; code: string; title: string; max_discount_cents: number; claimed_count: number; max_claims: number }[]
+      >('/api/v1/shipping-vouchers'),
+  })
+
+  const claimShippingVoucher = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/api/v1/shipping-vouchers/${id}/claim`, { method: 'POST', token }),
+    onSuccess: () => {
+      notifyToast({ title: 'Free Shipping Voucher Claimed!' })
+      void queryClient.invalidateQueries({ queryKey: ['shipping-vouchers'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Claim Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const [withdrawBank, setWithdrawBank] = useState('')
+  const [withdrawThb, setWithdrawThb] = useState('200')
+  const requestWithdrawal = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/wallet/withdrawals', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          bank_account: withdrawBank.trim(),
+          amount_cents: Math.round(Number(withdrawThb) * 100),
+        }),
+      }),
+    onSuccess: () => {
+      setWithdrawBank('')
+      notifyToast({ title: 'Withdrawal Requested', subtitle: `${withdrawThb} THB pending admin approval` })
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Withdrawal Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -537,6 +577,33 @@ export function CommerceHubView({ token, role }: Props) {
               ))}
             </div>
           )}
+          {shippingVouchers.data && shippingVouchers.data.length > 0 && (
+            <div className="mt-4 border-t border-slate-800 pt-3 space-y-2 text-xs">
+              <p className="font-semibold text-emerald-300">
+                Free Shipping Vouchers ({shippingVouchers.data.length})
+              </p>
+              {shippingVouchers.data.slice(0, 3).map((sv) => (
+                <div
+                  key={sv.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-emerald-700/40 bg-emerald-950/20 px-3 py-2"
+                >
+                  <span className="truncate text-slate-200">
+                    <strong className="font-mono text-emerald-300">{sv.code}</strong> · {sv.title}
+                  </span>
+                  {token && (
+                    <button
+                      type="button"
+                      disabled={claimShippingVoucher.isPending}
+                      onClick={() => claimShippingVoucher.mutate(sv.id)}
+                      className="shrink-0 rounded bg-emerald-500 px-2.5 py-0.5 text-[11px] font-semibold text-slate-950"
+                    >
+                      Claim
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
@@ -637,6 +704,29 @@ export function CommerceHubView({ token, role }: Props) {
                   className="rounded bg-sky-500 px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40"
                 >
                   Send THB
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <input
+                  value={withdrawBank}
+                  onChange={(e) => setWithdrawBank(e.target.value)}
+                  placeholder="Bank acct (e.g. KBank 123-456)"
+                  className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+                />
+                <input
+                  type="number"
+                  min="100"
+                  value={withdrawThb}
+                  onChange={(e) => setWithdrawThb(e.target.value)}
+                  className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={withdrawBank.trim().length < 6 || requestWithdrawal.isPending}
+                  onClick={() => requestWithdrawal.mutate()}
+                  className="rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Withdraw
                 </button>
               </div>
               <ul className="space-y-1.5 text-xs">

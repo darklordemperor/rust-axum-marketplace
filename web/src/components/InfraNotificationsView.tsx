@@ -143,6 +143,17 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const apiKeysAudit = useQuery({
+    queryKey: ['admin-api-keys-audit', token],
+    queryFn: () =>
+      apiRequest<{ active_keys: number; revoked_keys: number; stale_30d_keys: number }>(
+        '/api/v1/admin/security/api-keys-audit',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const recordConsent = useMutation({
     mutationFn: (granted: boolean) =>
       apiRequest('/api/v1/auth/me/consents', {
@@ -532,6 +543,12 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-sky-300">
                   Avg Latency: {trafficSummary.data.avg_latency_ms}ms · Slow:{' '}
                   {trafficSummary.data.slow_queries_total}
+                </span>
+              )}
+              {apiKeysAudit.data && (
+                <span className="font-mono text-emerald-300">
+                  API Keys: {apiKeysAudit.data.active_keys} active · {apiKeysAudit.data.stale_30d_keys}{' '}
+                  stale
                 </span>
               )}
               {token && (

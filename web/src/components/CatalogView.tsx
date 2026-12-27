@@ -67,6 +67,9 @@ export function CatalogView({
   const [minPrice, setMinPrice] = useState('')
   const [maxPrice, setMaxPrice] = useState('')
   const [inStockOnly, setInStockOnly] = useState(false)
+  const [featuredOnly, setFeaturedOnly] = useState(false)
+  const [preorderOnly, setPreorderOnly] = useState(false)
+  const [selectedTag, setSelectedTag] = useState('')
   const [sort, setSort] = useState<'newest' | 'price_asc' | 'price_desc'>('newest')
   const [selectedProduct, setSelectedProduct] = useState<ProductSummary | null>(null)
   const [storefrontSlug, setStorefrontSlug] = useState<string | null>(initialUrl.shopSlug)
@@ -204,6 +207,12 @@ export function CatalogView({
     staleTime: 60_000,
   })
 
+  const popularTags = useQuery({
+    queryKey: ['popular-tags'],
+    queryFn: () => apiRequest<{ tag: string; product_count: number }[]>('/api/v1/tags/popular'),
+    staleTime: 60_000,
+  })
+
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1)
 
   const suggestions = useQuery({
@@ -225,6 +234,9 @@ export function CatalogView({
     if (minPrice.trim()) params.set('min_price', String(Math.round(Number(minPrice) * 100)))
     if (maxPrice.trim()) params.set('max_price', String(Math.round(Number(maxPrice) * 100)))
     if (inStockOnly) params.set('in_stock', 'true')
+    if (featuredOnly) params.set('featured', 'true')
+    if (preorderOnly) params.set('preorder', 'true')
+    if (selectedTag) params.set('tag', selectedTag)
     if (sort !== 'newest') params.set('sort', sort)
     return apiRequest<ProductListResponse>(`/api/v1/products?${params.toString()}`)
   }
@@ -238,6 +250,9 @@ export function CatalogView({
       minPrice,
       maxPrice,
       inStockOnly,
+      featuredOnly,
+      preorderOnly,
+      selectedTag,
       sort,
       page,
     ],
@@ -299,6 +314,53 @@ export function CatalogView({
           </span>
         </div>
       )}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setFeaturedOnly((v) => !v)
+            setPage(1)
+          }}
+          className={`rounded-full border px-3 py-1 font-medium transition ${
+            featuredOnly
+              ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+              : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700'
+          }`}
+        >
+          ★ Featured
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPreorderOnly((v) => !v)
+            setPage(1)
+          }}
+          className={`rounded-full border px-3 py-1 font-medium transition ${
+            preorderOnly
+              ? 'border-violet-500 bg-violet-500/20 text-violet-200'
+              : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700'
+          }`}
+        >
+          Pre-Order
+        </button>
+        {popularTags.data?.slice(0, 6).map((t) => (
+          <button
+            key={t.tag}
+            type="button"
+            onClick={() => {
+              setSelectedTag((prev) => (prev === t.tag ? '' : t.tag))
+              setPage(1)
+            }}
+            className={`rounded-full border px-2.5 py-1 font-mono text-[11px] transition ${
+              selectedTag === t.tag
+                ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
+                : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            #{t.tag} ({t.product_count})
+          </button>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />

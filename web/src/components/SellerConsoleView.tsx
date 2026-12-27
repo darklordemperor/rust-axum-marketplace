@@ -405,6 +405,15 @@ export function SellerConsoleView({ token }: Props) {
       ),
   })
 
+  const userGrowth = useQuery({
+    queryKey: ['admin-user-growth', token],
+    queryFn: () =>
+      apiRequest<{ month: string; new_buyers: number; new_sellers: number; total_new: number }[]>(
+        '/api/v1/admin/analytics/user-growth',
+        { token },
+      ),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2016,6 +2025,15 @@ export function SellerConsoleView({ token }: Props) {
               {hourlyHeatmap.data.slice(0, 8).map((h) => (
                 <span key={h.hour_of_day} className="rounded bg-sky-950/40 px-2 py-0.5">
                   {String(h.hour_of_day).padStart(2, '0')}:00 ({h.order_count} ord)
+                </span>
+              ))}
+            </div>
+          )}
+          {userGrowth.data && userGrowth.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-violet-300">
+              {userGrowth.data.slice(0, 4).map((g) => (
+                <span key={g.month} className="rounded bg-violet-950/40 px-2 py-0.5">
+                  {g.month}: +{g.total_new} users ({g.new_buyers}B/{g.new_sellers}S)
                 </span>
               ))}
             </div>
