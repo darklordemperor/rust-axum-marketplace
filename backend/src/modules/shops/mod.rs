@@ -27,6 +27,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/breakdown",
             get(seller_analytics_breakdown),
         )
+        .route(
+            "/api/v1/seller/analytics/top-buyers",
+            get(list_seller_top_buyers),
+        )
 }
 
 #[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
@@ -568,4 +572,51 @@ pub async fn seller_analytics_breakdown(
         daily_revenue,
         top_products,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TopBuyerStat {
+    pub buyer_id: Uuid,
+    pub display_name: String,
+    pub email: String,
+    pub order_count: i64,
+    pub total_spent_cents: i64,
+    pub last_order_at: DateTime<Utc>,
+}
+
+/// Top VIP Buyers & Customer Lifetime Value (CLV) leaderboard for seller shops.
+pub async fn list_seller_top_buyers(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TopBuyerStat>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TopBuyerStat>(
+        r#"
+        SELECT
+            u.id AS buyer_id,
+            u.display_name,
+            u.email,
+            COUNT(o.id)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS total_spent_cents,
+            MAX(o.created_at) AS last_order_at
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        JOIN users u ON u.id = o.buyer_id
+        WHERE o.status NOT IN ('cancelled', 'refunded')
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY u.id, u.display_name, u.email
+        ORDER BY total_spent_cents DESC
+        LIMIT 10
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

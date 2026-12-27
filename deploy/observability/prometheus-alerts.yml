@@ -56,3 +56,12 @@ groups:
         annotations:
           summary: "API load shedding (503) is actively rejecting requests"
           description: "In-flight requests hit MAX_INFLIGHT_REQUESTS. Verify HPA scale-out."
+
+      - alert: MarketplaceOutboxLagHigh
+        expr: marketplace_outbox_pending_gauge > 50 or marketplace_outbox_oldest_pending_age_seconds > 120
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Transactional Outbox lag exceeded threshold (>50 pending or >120s old)"
+          description: "Kafka broker or outbox worker may be stalled. Inspect /api/v1/system/outbox."

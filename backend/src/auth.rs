@@ -126,9 +126,9 @@ impl FromRequestParts<AppState> for AuthUser {
                 AppError::ServiceUnavailable("Database is not connected".to_string())
             })?;
             let key_hash = hash_refresh_token(raw_key);
-            let row: Option<(Uuid, Uuid, String, String, bool)> = sqlx::query_as(
+            let row: Option<(Uuid, Uuid, String, String, bool, Vec<String>)> = sqlx::query_as(
                 r#"
-                SELECT k.id, u.id, u.email, u.role, u.is_suspended
+                SELECT k.id, u.id, u.email, u.role, u.is_suspended, k.scopes
                 FROM api_keys k
                 JOIN users u ON u.id = k.user_id
                 WHERE k.key_hash = $1 AND k.revoked_at IS NULL
@@ -138,10 +138,20 @@ impl FromRequestParts<AppState> for AuthUser {
             .fetch_optional(pool)
             .await?;
 
-            let (key_id, user_id, email, role, is_suspended) =
+            let (key_id, user_id, email, role, is_suspended, scopes) =
                 row.ok_or_else(|| AppError::Unauthorized("invalid or revoked API key".to_string()))?;
             if is_suspended {
                 return Err(AppError::Forbidden("account is suspended".to_string()));
+            }
+            // Enforce write scope on mutating HTTP methods
+            let is_write = !matches!(
+                parts.method,
+                axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+            );
+            if is_write && !scopes.iter().any(|s| s.starts_with("write:") || s == "*") {
+                return Err(AppError::Forbidden(
+                    "API key is read-only; write:* scope required for this method".to_string(),
+                ));
             }
             let _ = sqlx::query("UPDATE api_keys SET last_used_at = NOW() WHERE id = $1")
                 .bind(key_id)

@@ -168,7 +168,9 @@ async fn main() {
     let reaper_handle =
         marketplace_api::modules::orders::spawn_payment_reaper(state.clone(), shutdown_rx.clone());
     let abandoned_handle =
-        marketplace_api::modules::orders::spawn_abandoned_cart_worker(state.clone(), shutdown_rx);
+        marketplace_api::modules::orders::spawn_abandoned_cart_worker(state.clone(), shutdown_rx.clone());
+    let hygiene_handle =
+        marketplace_api::modules::commerce::spawn_hygiene_worker(state.clone(), shutdown_rx);
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -187,6 +189,7 @@ async fn main() {
         let _ = kafka_handle.await;
         let _ = reaper_handle.await;
         let _ = abandoned_handle.await;
+        let _ = hygiene_handle.await;
         let _ = loki_handle.await;
         let _ = otlp_handle.await;
     })

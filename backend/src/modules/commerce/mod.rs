@@ -1686,6 +1686,134 @@ pub async fn revoke_api_key(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Non-blocking HMAC-SHA256 outbound webhook dispatcher for real shop events (`order.created`, `order.shipped`).
+pub fn dispatch_shop_webhooks(
+    pool: sqlx::PgPool,
+    shop_id: Uuid,
+    event_type: &'static str,
+    payload: serde_json::Value,
+) {
+    tokio::spawn(async move {
+        let rows: Vec<(Uuid, String, String)> = match sqlx::query_as(
+            "SELECT id, target_url, signing_secret FROM shop_webhooks WHERE shop_id = $1 AND is_active = TRUE AND $2 = ANY(events)",
+        )
+        .bind(shop_id)
+        .bind(event_type)
+        .fetch_all(&pool)
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let body = serde_json::json!({
+            "event": event_type,
+            "shop_id": shop_id,
+            "timestamp": Utc::now().to_rfc3339(),
+            "data": payload
+        })
+        .to_string();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .unwrap_or_default();
+
+        for (wh_id, target_url, secret) in rows {
+            let sig = sign_outbound_webhook(&secret, body.as_bytes());
+            let started = std::time::Instant::now();
+            let (status_code, error_message) = match client
+                .post(&target_url)
+                .header("Content-Type", "application/json")
+                .header("X-Marketplace-Event", event_type)
+                .header("X-Marketplace-Signature", sig)
+                .body(body.clone())
+                .send()
+                .await
+            {
+                Ok(resp) => (Some(i32::from(resp.status().as_u16())), None),
+                Err(err) => (None, Some(err.to_string())),
+            };
+            let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            let _ = sqlx::query(
+                "INSERT INTO webhook_deliveries (id, webhook_id, event_type, status_code, latency_ms, error_message) VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(wh_id)
+            .bind(event_type)
+            .bind(status_code)
+            .bind(latency_ms)
+            .bind(error_message)
+            .execute(&pool)
+            .await;
+        }
+    });
+}
+
+/// Auto-expires ended flash sales/coupons and prunes expired shared carts & stale refresh tokens.
+pub async fn run_hygiene_cleanup_once(pool: &sqlx::PgPool) -> Result<(u64, u64, u64), AppError> {
+    let expired_promos = sqlx::query(
+        "UPDATE flash_sales SET is_active = FALSE WHERE is_active = TRUE AND ends_at < NOW()",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected()
+        + sqlx::query(
+            "UPDATE coupons SET is_active = FALSE WHERE is_active = TRUE AND expires_at IS NOT NULL AND expires_at < NOW()",
+        )
+        .execute(pool)
+        .await?
+        .rows_affected();
+
+    let pruned_carts = sqlx::query("DELETE FROM shared_carts WHERE expires_at < NOW()")
+        .execute(pool)
+        .await?
+        .rows_affected();
+
+    let pruned_tokens = sqlx::query(
+        "DELETE FROM refresh_tokens WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days') OR expires_at < NOW() - INTERVAL '7 days'",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    Ok((expired_promos, pruned_carts, pruned_tokens))
+}
+
+pub fn spawn_hygiene_worker(
+    state: AppState,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(600));
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        tracing::info!("hygiene worker stopping cleanly");
+                        break;
+                    }
+                }
+                _ = interval.tick() => {}
+            }
+            let Some(pool) = &state.db else {
+                continue;
+            };
+            if let Ok((p, c, t)) = run_hygiene_cleanup_once(pool).await
+                && (p + c + t) > 0
+            {
+                tracing::info!(
+                    expired_promos = p,
+                    pruned_carts = c,
+                    pruned_tokens = t,
+                    "hygiene cleanup completed"
+                );
+            }
+        }
+    })
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/admin/users",

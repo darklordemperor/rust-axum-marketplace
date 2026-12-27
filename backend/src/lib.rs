@@ -141,6 +141,12 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
         HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data: http: https:; connect-src 'self' ws: wss: http: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+        ),
+    );
     res
 }
 
@@ -173,6 +179,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
             .allow_methods(allow_methods)
             .allow_headers(allow_headers)
             .expose_headers(expose_headers)
+            .max_age(Duration::from_secs(600))
     } else {
         let origins: Vec<HeaderValue> = allowed_origins
             .iter()
@@ -183,6 +190,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
             .allow_methods(allow_methods)
             .allow_headers(allow_headers)
             .expose_headers(expose_headers)
+            .max_age(Duration::from_secs(600))
     }
 }
 

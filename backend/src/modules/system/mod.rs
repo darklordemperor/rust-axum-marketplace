@@ -25,6 +25,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/currency/rates", get(get_currency_rates))
         .route("/api/v1/system/outbox", get(list_outbox_events))
         .route("/api/v1/admin/outbox/{id}/retry", post(retry_outbox_event))
+        .route("/api/v1/admin/db/status", get(admin_db_status))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
 
@@ -273,6 +274,15 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
         Some(pool) => (pool.size(), pool.num_idle()),
         None => (0, 0),
     };
+    let (outbox_pending_gauge, outbox_oldest_age_secs): (i64, i64) = match &state.db {
+        Some(pool) => sqlx::query_as(
+            "SELECT COUNT(*)::BIGINT, COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::BIGINT, 0) FROM outbox_events WHERE status = 'pending'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or((0, 0)),
+        None => (0, 0),
+    };
     let pool_active = (pool_size as usize).saturating_sub(pool_idle);
     let body = format!(
         "# HELP marketplace_uptime_seconds API uptime in seconds\n\
@@ -342,7 +352,13 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoRespo
          marketplace_webhook_replays_blocked_total {webhook_replays}\n\
          # HELP marketplace_high_risk_checkouts_total High-risk checkouts flagged by anti-fraud scoring\n\
          # TYPE marketplace_high_risk_checkouts_total counter\n\
-         marketplace_high_risk_checkouts_total {high_risk}\n",
+         marketplace_high_risk_checkouts_total {high_risk}\n\
+         # HELP marketplace_outbox_pending_gauge Current pending outbox events awaiting Kafka relay\n\
+         # TYPE marketplace_outbox_pending_gauge gauge\n\
+         marketplace_outbox_pending_gauge {outbox_pending_gauge}\n\
+         # HELP marketplace_outbox_oldest_pending_age_seconds Age in seconds of oldest pending outbox event\n\
+         # TYPE marketplace_outbox_oldest_pending_age_seconds gauge\n\
+         marketplace_outbox_oldest_pending_age_seconds {outbox_oldest_age_secs}\n",
         b0 = buckets[0],
         b1 = buckets[1],
         b2 = buckets[2],
@@ -385,6 +401,50 @@ pub async fn list_outbox_events(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminDbStatusDto {
+    pub applied_migrations: i64,
+    pub latest_migration_version: i64,
+    pub database_size_mb: f64,
+    pub active_connections: i64,
+}
+
+pub async fn admin_db_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<AdminDbStatusDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (applied_migrations, latest_migration_version): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT, COALESCE(MAX(version), 0)::BIGINT FROM _sqlx_migrations WHERE success = TRUE",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let db_bytes: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())::BIGINT")
+        .fetch_one(pool)
+        .await?;
+
+    let active_connections: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM pg_stat_activity WHERE datname = current_database()",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(AdminDbStatusDto {
+        applied_migrations,
+        latest_migration_version,
+        database_size_mb: ((db_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0,
+        active_connections,
+    }))
 }
 
 #[utoipa::path(

@@ -78,6 +78,12 @@ pub fn router() -> Router<AppState> {
             "/api/v1/wishlist/{product_id}",
             post(add_to_wishlist).delete(remove_from_wishlist),
         )
+        .route(
+            "/api/v1/collections",
+            get(list_my_collections).post(create_collection),
+        )
+        .route("/api/v1/collections/{id}", delete(delete_collection))
+        .route("/api/v1/collections/{id}/items", post(add_collection_item))
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -2130,6 +2136,136 @@ pub async fn list_trending_products(
     }
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct BuyerCollectionDto {
+    pub id: Uuid,
+    pub name: String,
+    pub item_count: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCollectionRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddCollectionItemRequest {
+    pub product_id: Uuid,
+}
+
+pub async fn list_my_collections(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<BuyerCollectionDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, BuyerCollectionDto>(
+        r#"
+        SELECT c.id, c.name, COUNT(ci.product_id)::BIGINT AS item_count, c.created_at
+        FROM buyer_collections c
+        LEFT JOIN buyer_collection_items ci ON ci.collection_id = c.id
+        WHERE c.user_id = $1
+        GROUP BY c.id, c.name, c.created_at
+        ORDER BY c.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_collection(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateCollectionRequest>,
+) -> Result<(StatusCode, Json<BuyerCollectionDto>), AppError> {
+    let name = payload.name.trim().to_string();
+    if name.len() < 2 || name.len() > 80 {
+        return Err(AppError::BadRequest(
+            "collection name must be 2..80 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let id = Uuid::now_v7();
+    let created_at: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO buyer_collections (id, user_id, name) VALUES ($1, $2, $3) RETURNING created_at",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(&name)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(BuyerCollectionDto {
+            id,
+            name,
+            item_count: 0,
+            created_at,
+        }),
+    ))
+}
+
+pub async fn delete_collection(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(collection_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM buyer_collections WHERE id = $1 AND user_id = $2")
+        .bind(collection_id)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn add_collection_item(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(collection_id): Path<Uuid>,
+    Json(payload): Json<AddCollectionItemRequest>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM buyer_collections WHERE id = $1")
+            .bind(collection_id)
+            .fetch_optional(pool)
+            .await?;
+    if owner != Some(auth.user_id) {
+        return Err(AppError::NotFound("collection not found".to_string()));
+    }
+
+    sqlx::query(
+        "INSERT INTO buyer_collection_items (collection_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(collection_id)
+    .bind(payload.product_id)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(

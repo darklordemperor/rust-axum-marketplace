@@ -53,6 +53,7 @@ pub fn router() -> Router<AppState> {
             patch(update_seller_order_status),
         )
         .route("/api/v1/seller/orders/{id}/ship", patch(ship_seller_order))
+        .route("/api/v1/seller/orders/{id}/note", patch(update_seller_order_note))
         .route("/api/v1/seller/returns/{id}", patch(resolve_return_request))
 }
 
@@ -169,6 +170,8 @@ pub struct CreateCheckoutRequest {
     pub shipping_method: Option<String>,
     /// Optional price-lock guard: if provided and differs from server-computed total, checkout returns 409 Conflict.
     pub expected_total_cents: Option<i64>,
+    /// Optional gift or delivery note from the buyer.
+    pub buyer_note: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -457,6 +460,21 @@ pub async fn create_checkout(
         .fetch_all(pool)
         .await?;
         let orders = hydrate_orders(pool, rows).await?;
+
+    // Batch 15: Non-blocking live outbound webhook dispatch (`order.created`)
+    for ord in &orders {
+        crate::modules::commerce::dispatch_shop_webhooks(
+            pool.clone(),
+            ord.shop_id,
+            "order.created",
+            serde_json::json!({
+                "order_id": ord.id,
+                "subtotal_cents": ord.subtotal_cents,
+                "currency": ord.currency,
+                "status": ord.status
+            }),
+        );
+    }
         let intent_info: Option<(Uuid, String)> = sqlx::query_as(
             "SELECT id, client_secret FROM payment_intents WHERE checkout_id = $1",
         )
@@ -854,10 +872,18 @@ pub async fn create_checkout(
         created_order_ids.push(order_id);
 
         let shop_shipping = shipping_by_shop.get(shop_id).copied().unwrap_or(0);
+        let clean_buyer_note = payload
+            .buyer_note
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .chars()
+            .take(500)
+            .collect::<String>();
         sqlx::query(
             r#"
-            INSERT INTO orders (id, checkout_id, buyer_id, shop_id, subtotal_cents, shipping_cents, currency, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO orders (id, checkout_id, buyer_id, shop_id, subtotal_cents, shipping_cents, currency, status, buyer_note)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
         )
         .bind(order_id)
@@ -868,6 +894,7 @@ pub async fn create_checkout(
         .bind(shop_shipping)
         .bind(&currency)
         .bind(initial_order_status)
+        .bind(&clean_buyer_note)
         .execute(&mut *tx)
         .await?;
 
@@ -987,6 +1014,21 @@ pub async fn create_checkout(
     .await?;
 
     let orders = hydrate_orders(pool, rows).await?;
+
+    // Batch 15: Non-blocking live outbound webhook dispatch (`order.created`)
+    for ord in &orders {
+        crate::modules::commerce::dispatch_shop_webhooks(
+            pool.clone(),
+            ord.shop_id,
+            "order.created",
+            serde_json::json!({
+                "order_id": ord.id,
+                "subtotal_cents": ord.subtotal_cents,
+                "currency": ord.currency,
+                "status": ord.status
+            }),
+        );
+    }
 
     // Batch 14: Real-time Anti-Fraud Checkout Risk Scoring
     let orders_10m: i64 = sqlx::query_scalar(
@@ -1956,7 +1998,67 @@ pub async fn ship_seller_order(
     .await?;
 
     let mut hydrated = hydrate_orders(pool, vec![updated]).await?;
-    Ok(Json(hydrated.remove(0)))
+    let shipped_ord = hydrated.remove(0);
+    crate::modules::commerce::dispatch_shop_webhooks(
+        pool.clone(),
+        shipped_ord.shop_id,
+        "order.shipped",
+        serde_json::json!({
+            "order_id": shipped_ord.id,
+            "carrier": shipped_ord.carrier,
+            "tracking_number": shipped_ord.tracking_number
+        }),
+    );
+    Ok(Json(shipped_ord))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateSellerNoteRequest {
+    pub seller_internal_note: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SellerOrderNoteResponse {
+    pub order_id: Uuid,
+    pub seller_internal_note: String,
+}
+
+pub async fn update_seller_order_note(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<UpdateSellerNoteRequest>,
+) -> Result<Json<SellerOrderNoteResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this order".to_string(),
+        ));
+    }
+
+    let note: String = payload.seller_internal_note.trim().chars().take(1000).collect();
+    sqlx::query("UPDATE orders SET seller_internal_note = $1, updated_at = NOW() WHERE id = $2")
+        .bind(&note)
+        .bind(order_id)
+        .execute(pool)
+        .await?;
+
+    Ok(Json(SellerOrderNoteResponse {
+        order_id,
+        seller_internal_note: note,
+    }))
 }
 
 #[utoipa::path(
