@@ -13,10 +13,23 @@ export interface MetricsResponse {
   uptime_seconds: number
   total_requests: number
   outbox_published: number
+  outbox_retries?: number
+  outbox_dead_letter?: number
   outbox_pending: number
+  cache_hits?: number
+  cache_misses?: number
+  cache_coalesced?: number
+  load_shed_total?: number
+  timeouts_total?: number
+  slow_queries_total?: number
   db_connected: boolean
+  db_pool_size?: number
+  db_pool_idle?: number
   redis_connected: boolean
   kafka_connected: boolean
+  kafka_circuit?: string
+  storage_circuit?: string
+  mailer_circuit?: string
 }
 
 export interface OutboxEventDto {

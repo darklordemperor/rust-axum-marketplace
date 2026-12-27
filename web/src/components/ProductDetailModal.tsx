@@ -53,6 +53,14 @@ export function ProductDetailModal({
       >(`/api/v1/products/${product.id}/questions`),
   })
 
+  const priceTiers = useQuery({
+    queryKey: ['product-price-tiers', product.id],
+    queryFn: () =>
+      apiRequest<{ id: string; min_qty: number; unit_price_cents: number }[]>(
+        `/api/v1/products/${product.id}/price-tiers`,
+      ),
+  })
+
   const askQuestion = useMutation({
     mutationFn: () =>
       apiRequest(`/api/v1/products/${product.id}/questions`, {
@@ -214,6 +222,25 @@ export function ProductDetailModal({
         <p className="mb-4 text-sm text-slate-300">
           {product.description || 'No description provided.'}
         </p>
+
+        {priceTiers.data && priceTiers.data.length > 0 && (
+          <div className="mb-4 rounded-xl border border-emerald-800/50 bg-emerald-950/20 p-3">
+            <p className="mb-1.5 text-xs font-semibold text-emerald-300">
+              Wholesale / Bulk Tier Pricing
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {priceTiers.data.map((tier) => (
+                <span
+                  key={tier.id}
+                  className="rounded-lg border border-emerald-700/40 bg-slate-950 px-2.5 py-1 font-mono text-xs text-emerald-200"
+                >
+                  {tier.min_qty}+ units → {(tier.unit_price_cents / 100).toLocaleString()}{' '}
+                  {product.currency}/ea
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {variants.data && variants.data.length > 0 && (
           <div className="mb-4 space-y-2">

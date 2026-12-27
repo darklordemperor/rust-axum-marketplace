@@ -586,6 +586,31 @@ export function OrdersAddressesView({ token }: Props) {
             >
               Disable 2FA
             </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!token) return
+                const res = await fetch('/api/v1/auth/me/export', {
+                  headers: { Authorization: `Bearer ${token}` },
+                })
+                if (!res.ok) return
+                const text = await res.text()
+                const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+                const url = URL.createObjectURL(blob)
+                const a = document.createElement('a')
+                a.href = url
+                a.download = 'my-marketplace-data.json'
+                a.click()
+                URL.revokeObjectURL(url)
+                notifyToast({
+                  title: 'Personal Data Exported',
+                  subtitle: 'PDPA / GDPR JSON archive downloaded',
+                })
+              }}
+              className="rounded-lg border border-sky-700/60 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
+            >
+              Export My Data (PDPA)
+            </button>
           </div>
           {totpSetup && (
             <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-slate-950/70 p-3 text-xs">

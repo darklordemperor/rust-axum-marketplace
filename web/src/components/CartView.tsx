@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Minus, Plus, ShoppingCart, Tag } from 'lucide-react'
+import { CheckCircle2, Minus, Plus, Share2, ShoppingCart, Tag } from 'lucide-react'
 import { useState } from 'react'
 
 import {
@@ -93,6 +93,33 @@ export function CartView({
       setErrorMsg(err.message)
       notifyToast({ title: 'Checkout Failed', subtitle: err.message, tone: 'error' })
     },
+  })
+
+  const shareCartMutation = useMutation({
+    mutationFn: () => {
+      if (!token) throw new Error('Sign in first to share your cart.')
+      return apiRequest<{ code: string; expires_at: string }>('/api/v1/cart/share', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          items: items.map((e) => ({
+            product_id: e.product.id,
+            variant_id: e.variant?.id,
+            quantity: e.quantity,
+          })),
+        }),
+      })
+    },
+    onSuccess: (res) => {
+      const shareUrl = `${window.location.origin}/?tab=cart&shared_cart=${res.code}`
+      void navigator.clipboard?.writeText(shareUrl)
+      notifyToast({
+        title: `Cart Shared (${res.code})`,
+        subtitle: 'Shareable 7-day link copied to clipboard',
+      })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Share Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const simulatePayment = useMutation({
@@ -265,7 +292,20 @@ export function CartView({
       </div>
 
       <div className="h-fit space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:sticky lg:top-6">
-        <h3 className="text-base font-semibold">Order Summary</h3>
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-semibold">Order Summary</h3>
+          {items.length > 0 && token && (
+            <button
+              type="button"
+              disabled={shareCartMutation.isPending}
+              onClick={() => shareCartMutation.mutate()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-500"
+            >
+              <Share2 className="h-3 w-3" />
+              Share Cart
+            </button>
+          )}
+        </div>
         <div className="space-y-1.5 text-sm">
           <div className="flex justify-between text-slate-400">
             <span>Shops in checkout</span>

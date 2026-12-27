@@ -172,14 +172,45 @@ export function CatalogView({
     queryFn: () => apiRequest<ShopDto[]>('/api/v1/shops'),
   })
 
-  const suggestions = useQuery({
-    queryKey: ['search-suggestions', debouncedSearch],
+  const facets = useQuery({
+    queryKey: ['product-facets'],
     queryFn: () =>
-      apiRequest<ProductListResponse>(
-        `/api/v1/products?q=${encodeURIComponent(debouncedSearch)}&page_size=5`,
-      ),
+      apiRequest<{
+        total_active: number
+        in_stock_count: number
+        verified_shop_count: number
+        under_500_count: number
+        mid_500_2000_count: number
+        over_2000_count: number
+        categories: { id: string; name: string; count: number }[]
+      }>('/api/v1/products/facets'),
+    staleTime: 60_000,
+  })
+
+  const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1)
+
+  const suggestions = useQuery({
+    queryKey: ['search-suggestions-trgm', debouncedSearch],
+    queryFn: () =>
+      apiRequest<
+        { id: string; title: string; slug: string; price_cents: number; currency: string; stock: number }[]
+      >(`/api/v1/products/suggest?q=${encodeURIComponent(debouncedSearch)}&limit=6`),
     enabled: debouncedSearch.length >= 2 && searchFocused,
   })
+
+  const fetchProductsPage = (targetPage: number) => {
+    const params = new URLSearchParams()
+    params.set('page', String(targetPage))
+    params.set('page_size', String(PAGE_SIZE))
+    if (debouncedSearch) params.set('q', debouncedSearch)
+    if (categoryId) params.set('category_id', categoryId)
+    if (shopId) params.set('shop_id', shopId)
+    if (minPrice.trim()) params.set('min_price', String(Math.round(Number(minPrice) * 100)))
+    if (maxPrice.trim()) params.set('max_price', String(Math.round(Number(maxPrice) * 100)))
+    if (inStockOnly) params.set('in_stock', 'true')
+    if (sort !== 'newest') params.set('sort', sort)
+    return apiRequest<ProductListResponse>(`/api/v1/products?${params.toString()}`)
+  }
 
   const products = useQuery({
     queryKey: [
@@ -193,19 +224,7 @@ export function CatalogView({
       sort,
       page,
     ],
-    queryFn: () => {
-      const params = new URLSearchParams()
-      params.set('page', String(page))
-      params.set('page_size', String(PAGE_SIZE))
-      if (debouncedSearch) params.set('q', debouncedSearch)
-      if (categoryId) params.set('category_id', categoryId)
-      if (shopId) params.set('shop_id', shopId)
-      if (minPrice.trim()) params.set('min_price', String(Math.round(Number(minPrice) * 100)))
-      if (maxPrice.trim()) params.set('max_price', String(Math.round(Number(maxPrice) * 100)))
-      if (inStockOnly) params.set('in_stock', 'true')
-      if (sort !== 'newest') params.set('sort', sort)
-      return apiRequest<ProductListResponse>(`/api/v1/products?${params.toString()}`)
-    },
+    queryFn: () => fetchProductsPage(page),
   })
 
   const toggleWishlist = useMutation({
@@ -257,13 +276,30 @@ export function CatalogView({
             value={search}
             onFocus={() => setSearchFocused(true)}
             onBlur={() => window.setTimeout(() => setSearchFocused(false), 180)}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search 2,000+ products by title or description..."
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setActiveSuggestIdx(-1)
+            }}
+            onKeyDown={(e) => {
+              const list = suggestions.data ?? []
+              if (e.key === 'ArrowDown' && list.length > 0) {
+                e.preventDefault()
+                setActiveSuggestIdx((i) => (i + 1) % list.length)
+              } else if (e.key === 'ArrowUp' && list.length > 0) {
+                e.preventDefault()
+                setActiveSuggestIdx((i) => (i <= 0 ? list.length - 1 : i - 1))
+              } else if (e.key === 'Enter' && activeSuggestIdx >= 0 && list[activeSuggestIdx]) {
+                e.preventDefault()
+                setSearch(list[activeSuggestIdx].title)
+                setSearchFocused(false)
+              }
+            }}
+            placeholder="Search 2,000+ products (typo-tolerant fuzzy search)..."
             className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-9 pr-3 text-sm focus:border-emerald-500 focus:outline-none"
           />
 
           {searchFocused &&
-            ((suggestions.data && suggestions.data.items.length > 0) ||
+            ((suggestions.data && suggestions.data.length > 0) ||
               (search.trim().length === 0 && recentSearches.length > 0)) && (
               <div className="absolute left-0 right-0 z-40 mt-1.5 rounded-xl border border-slate-700 bg-slate-900/95 p-2 shadow-2xl backdrop-blur">
                 {search.trim().length === 0 && recentSearches.length > 0 ? (
@@ -286,12 +322,19 @@ export function CatalogView({
                   </div>
                 ) : (
                   <ul className="space-y-1">
-                    {suggestions.data?.items.map((item) => (
+                    {suggestions.data?.map((item, idx) => (
                       <li key={item.id}>
                         <button
                           type="button"
-                          onMouseDown={() => setSelectedProduct(item)}
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-slate-800"
+                          onMouseDown={() => {
+                            setSearch(item.title)
+                            setSearchFocused(false)
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                            idx === activeSuggestIdx
+                              ? 'bg-emerald-500/20 text-emerald-200'
+                              : 'hover:bg-slate-800'
+                          }`}
                         >
                           <span className="truncate font-medium text-slate-100">
                             {item.title}
@@ -459,6 +502,61 @@ export function CatalogView({
         </section>
       )}
 
+      {facets.data && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <button
+            type="button"
+            onClick={() => {
+              setInStockOnly((v) => !v)
+              setPage(1)
+            }}
+            className={`rounded-full border px-2.5 py-1 ${
+              inStockOnly
+                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            In Stock ({facets.data.in_stock_count.toLocaleString()})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMinPrice('')
+              setMaxPrice('500')
+              setPage(1)
+            }}
+            className="rounded-full border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-slate-300 hover:border-slate-600"
+          >
+            Under 500 THB ({facets.data.under_500_count.toLocaleString()})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMinPrice('500')
+              setMaxPrice('2000')
+              setPage(1)
+            }}
+            className="rounded-full border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-slate-300 hover:border-slate-600"
+          >
+            500–2,000 THB ({facets.data.mid_500_2000_count.toLocaleString()})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMinPrice('2000')
+              setMaxPrice('')
+              setPage(1)
+            }}
+            className="rounded-full border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-slate-300 hover:border-slate-600"
+          >
+            2,000+ THB ({facets.data.over_2000_count.toLocaleString()})
+          </button>
+          <span className="ml-auto font-mono text-slate-500">
+            Verified Shop Items: {facets.data.verified_shop_count.toLocaleString()}
+          </span>
+        </div>
+      )}
+
       {products.isLoading && <ProductGridSkeleton count={6} />}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -591,7 +689,28 @@ export function CatalogView({
             <button
               type="button"
               disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              onMouseEnter={() => {
+                if (page < totalPages) {
+                  void queryClient.prefetchQuery({
+                    queryKey: [
+                      'products',
+                      debouncedSearch,
+                      categoryId,
+                      shopId,
+                      minPrice,
+                      maxPrice,
+                      inStockOnly,
+                      sort,
+                      page + 1,
+                    ],
+                    queryFn: () => fetchProductsPage(page + 1),
+                  })
+                }
+              }}
+              onClick={() => {
+                setPage((p) => Math.min(totalPages, p + 1))
+                window.scrollTo({ top: 0, behavior: 'smooth' })
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 disabled:opacity-40"
             >
               Next

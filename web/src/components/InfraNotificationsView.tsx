@@ -79,15 +79,26 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
             <Cpu className="h-4 w-4 text-emerald-400" />
             Modular Monolith Infrastructure Health
           </h3>
-          <a
-            href="http://localhost:8035"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 text-xs text-sky-300 hover:bg-slate-800"
-          >
-            <Mail className="h-3.5 w-3.5" />
-            Open Mailpit Inbox (:8035)
-          </a>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href="http://localhost:3005/d/rust-axum-marketplace-red"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/60 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              Grafana RED + Logs (:3005)
+            </a>
+            <a
+              href="http://localhost:8035"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1 text-xs text-sky-300 hover:bg-slate-800"
+            >
+              <Mail className="h-3.5 w-3.5" />
+              Open Mailpit Inbox (:8035)
+            </a>
+          </div>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -111,11 +122,39 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
         </div>
 
         {metrics.data && (
-          <div className="mt-4 flex flex-wrap gap-6 text-xs text-slate-400">
-            <span>Uptime: {metrics.data.uptime_seconds}s</span>
-            <span>HTTP Requests: {metrics.data.total_requests}</span>
-            <span>Kafka Outbox Published: {metrics.data.outbox_published}</span>
-            <span>Outbox Pending: {metrics.data.outbox_pending}</span>
+          <div className="mt-4 space-y-3">
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <p className="text-[11px] text-slate-400">PostgreSQL Pool</p>
+                <p className="font-mono font-semibold text-emerald-300">
+                  Active {Math.max(0, (metrics.data.db_pool_size ?? 0) - (metrics.data.db_pool_idle ?? 0))} / Size {metrics.data.db_pool_size ?? 0} (Idle {metrics.data.db_pool_idle ?? 0})
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <p className="text-[11px] text-slate-400">Circuit Breakers</p>
+                <p className="font-mono text-[11px] text-sky-300">
+                  Kafka:{metrics.data.kafka_circuit ?? 'closed'} · S3:{metrics.data.storage_circuit ?? 'closed'} · Mail:{metrics.data.mailer_circuit ?? 'closed'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <p className="text-[11px] text-slate-400">Cache &amp; Singleflight</p>
+                <p className="font-mono font-semibold text-violet-300">
+                  Hits {metrics.data.cache_hits ?? 0} · Miss {metrics.data.cache_misses ?? 0} · Coalesced {metrics.data.cache_coalesced ?? 0}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <p className="text-[11px] text-slate-400">Resilience Guards</p>
+                <p className="font-mono font-semibold text-amber-300">
+                  LoadShed {metrics.data.load_shed_total ?? 0} · Timeouts {metrics.data.timeouts_total ?? 0} · DLQ {metrics.data.outbox_dead_letter ?? 0}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-6 text-xs text-slate-400">
+              <span>Uptime: {metrics.data.uptime_seconds}s</span>
+              <span>HTTP Requests: {metrics.data.total_requests}</span>
+              <span>Kafka Outbox Published: {metrics.data.outbox_published}</span>
+              <span>Outbox Pending: {metrics.data.outbox_pending}</span>
+            </div>
           </div>
         )}
       </section>
