@@ -167,6 +167,17 @@ services:
       - "4317:4317"
       - "4318:4318"
 
+  edge-nginx:
+    profiles: ["edge"]
+    image: nginx:1.27-alpine
+    container_name: rust-marketplace-edge
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8088:80"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
 volumes:
   postgres_data:
   seaweed_data:
