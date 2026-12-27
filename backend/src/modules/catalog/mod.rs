@@ -115,6 +115,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/price-history",
             get(list_product_price_history),
         )
+        .route("/api/v1/products/{id}/specs", get(list_product_specs))
+        .route(
+            "/api/v1/seller/products/{id}/specs",
+            axum::routing::put(upsert_product_specs),
+        )
         .route(
             "/api/v1/saved-searches",
             get(list_saved_searches).post(create_saved_search),
@@ -3330,4 +3335,93 @@ pub async fn unsubscribe_category(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ProductSpecDto {
+    pub spec_key: String,
+    pub spec_value: String,
+    #[serde(default)]
+    pub position: i32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertProductSpecsRequest {
+    pub specs: Vec<ProductSpecDto>,
+}
+
+pub async fn list_product_specs(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductSpecDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductSpecDto>(
+        "SELECT spec_key, spec_value, position FROM product_specs WHERE product_id = $1 ORDER BY position ASC, spec_key ASC",
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_product_specs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertProductSpecsRequest>,
+) -> Result<Json<Vec<ProductSpecDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM product_specs WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+
+    for (idx, sp) in payload.specs.iter().take(25).enumerate() {
+        let k = sp.spec_key.trim();
+        let v = sp.spec_value.trim();
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO product_specs (id, product_id, spec_key, spec_value, position)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (product_id, spec_key)
+            DO UPDATE SET spec_value = EXCLUDED.spec_value, position = EXCLUDED.position
+            "#,
+        )
+        .bind(Uuid::now_v7())
+        .bind(product_id)
+        .bind(k)
+        .bind(v)
+        .bind(idx as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    list_product_specs(State(state), Path(product_id)).await
 }

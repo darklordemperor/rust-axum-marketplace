@@ -219,6 +219,18 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/user-growth",
             get(get_user_growth_analytics),
         )
+        // Batch 26: Daily Check-In Streak, Seller KYC & Webhook Secret Rotation
+        .route(
+            "/api/v1/wallet/checkin",
+            get(get_checkin_status).post(daily_wallet_checkin),
+        )
+        .route("/api/v1/seller/kyc", post(submit_shop_kyc))
+        .route("/api/v1/admin/kyc", get(admin_list_kyc))
+        .route("/api/v1/admin/kyc/{id}", patch(admin_review_kyc))
+        .route(
+            "/api/v1/seller/webhooks/{id}/rotate-secret",
+            post(rotate_webhook_secret),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -5466,4 +5478,320 @@ pub async fn get_user_growth_analytics(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CheckinStatusDto {
+    pub checked_in_today: bool,
+    pub streak_days: i32,
+    pub points_awarded_today: i32,
+}
+
+pub async fn get_checkin_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<CheckinStatusDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let today = Utc::now().date_naive();
+    let row: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT streak_days, points_awarded FROM daily_checkins WHERE user_id = $1 AND checkin_date = $2",
+    )
+    .bind(auth.user_id)
+    .bind(today)
+    .fetch_optional(&pool)
+    .await?;
+
+    if let Some((streak_days, points_awarded_today)) = row {
+        return Ok(Json(CheckinStatusDto {
+            checked_in_today: true,
+            streak_days,
+            points_awarded_today,
+        }));
+    }
+
+    let yesterday = today - chrono::Duration::days(1);
+    let prev_streak: i32 = sqlx::query_scalar(
+        "SELECT streak_days FROM daily_checkins WHERE user_id = $1 AND checkin_date = $2",
+    )
+    .bind(auth.user_id)
+    .bind(yesterday)
+    .fetch_optional(&pool)
+    .await?
+    .unwrap_or(0);
+
+    Ok(Json(CheckinStatusDto {
+        checked_in_today: false,
+        streak_days: prev_streak,
+        points_awarded_today: 0,
+    }))
+}
+
+pub async fn daily_wallet_checkin(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<CheckinStatusDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let today = Utc::now().date_naive();
+    let yesterday = today - chrono::Duration::days(1);
+
+    let mut tx = pool.begin().await?;
+    let prev_streak: i32 = sqlx::query_scalar(
+        "SELECT streak_days FROM daily_checkins WHERE user_id = $1 AND checkin_date = $2",
+    )
+    .bind(auth.user_id)
+    .bind(yesterday)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(0);
+
+    let new_streak = prev_streak + 1;
+    let pts = (10 * new_streak.min(5)).max(10); // 10..50 pts
+
+    let inserted = sqlx::query(
+        "INSERT INTO daily_checkins (user_id, checkin_date, streak_days, points_awarded) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .bind(today)
+    .bind(new_streak)
+    .bind(pts)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    if inserted == 0 {
+        tx.commit().await?;
+        return get_checkin_status(State(state), auth).await;
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO wallet_accounts (user_id, balance_cents, points)
+        VALUES ($1, 0, $2)
+        ON CONFLICT (user_id)
+        DO UPDATE SET points = wallet_accounts.points + EXCLUDED.points, updated_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(pts)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, 0, $3, 'daily_checkin')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(pts)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(CheckinStatusDto {
+        checked_in_today: true,
+        streak_days: new_streak,
+        points_awarded_today: pts,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopKycDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub registration_number: String,
+    pub document_url: String,
+    pub status: String,
+    pub reviewer_note: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SubmitKycRequest {
+    pub shop_id: Uuid,
+    pub registration_number: String,
+    pub document_url: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ReviewKycRequest {
+    pub status: String,
+    #[serde(default)]
+    pub reviewer_note: String,
+}
+
+pub async fn submit_shop_kyc(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<SubmitKycRequest>,
+) -> Result<(StatusCode, Json<ShopKycDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let reg = payload.registration_number.trim().to_string();
+    let doc = payload.document_url.trim().to_string();
+    if reg.len() < 5 || !doc.starts_with("http") {
+        return Err(AppError::BadRequest(
+            "valid registration_number and http(s) document_url required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopKycDto>(
+        "INSERT INTO shop_kyc_submissions (id, shop_id, registration_number, document_url, status) VALUES ($1, $2, $3, $4, 'pending') RETURNING id, shop_id, registration_number, document_url, status, reviewer_note, created_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(payload.shop_id)
+    .bind(&reg)
+    .bind(&doc)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn admin_list_kyc(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopKycDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopKycDto>(
+        "SELECT id, shop_id, registration_number, document_url, status, reviewer_note, created_at FROM shop_kyc_submissions ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn admin_review_kyc(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(kyc_id): Path<Uuid>,
+    Json(payload): Json<ReviewKycRequest>,
+) -> Result<Json<ShopKycDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let st = payload.status.trim().to_lowercase();
+    if st != "approved" && st != "rejected" {
+        return Err(AppError::BadRequest(
+            "status must be 'approved' or 'rejected'".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let dto = sqlx::query_as::<_, ShopKycDto>(
+        "UPDATE shop_kyc_submissions SET status = $1, reviewer_note = $2, reviewed_by = $3, reviewed_at = NOW() WHERE id = $4 RETURNING id, shop_id, registration_number, document_url, status, reviewer_note, created_at",
+    )
+    .bind(&st)
+    .bind(payload.reviewer_note.trim())
+    .bind(auth.user_id)
+    .bind(kyc_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("KYC submission not found".to_string()))?;
+
+    if st == "approved" {
+        sqlx::query("UPDATE shops SET is_verified = TRUE WHERE id = $1")
+            .bind(dto.shop_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "shop.kyc_reviewed",
+        "shop",
+        Some(dto.shop_id),
+        serde_json::json!({ "kyc_id": kyc_id, "status": st }),
+        None,
+    )
+    .await;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RotateWebhookSecretResponse {
+    pub webhook_id: Uuid,
+    pub new_signing_secret: String,
+}
+
+pub async fn rotate_webhook_secret(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(webhook_id): Path<Uuid>,
+) -> Result<Json<RotateWebhookSecretResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM shop_webhooks w JOIN shops s ON s.id = w.shop_id WHERE w.id = $1",
+    )
+    .bind(webhook_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("webhook not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this webhook".to_string(),
+        ));
+    }
+
+    let new_secret = format!("whsec_{}", Uuid::now_v7().simple());
+    sqlx::query("UPDATE shop_webhooks SET signing_secret = $1 WHERE id = $2")
+        .bind(&new_secret)
+        .bind(webhook_id)
+        .execute(pool)
+        .await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "webhook.secret_rotated",
+        "shop_webhook",
+        Some(webhook_id),
+        serde_json::json!({ "rotated": true }),
+        None,
+    )
+    .await;
+
+    Ok(Json(RotateWebhookSecretResponse {
+        webhook_id,
+        new_signing_secret: new_secret,
+    }))
 }

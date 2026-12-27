@@ -45,6 +45,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/hourly-heatmap",
             get(get_seller_hourly_heatmap),
         )
+        .route(
+            "/api/v1/seller/analytics/rating-distribution",
+            get(get_seller_rating_distribution),
+        )
         .route("/api/v1/shipping/quote", get(quote_shipping_by_postal))
         .route("/api/v1/seller/shop/settings", patch(update_shop_settings))
         .route("/api/v1/seller/analytics", get(seller_analytics))
@@ -1746,5 +1750,58 @@ pub async fn get_shop_trust_score(
         refund_rate_pct,
         trust_score,
         grade,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct RatingBucketDto {
+    pub stars: i16,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RatingDistributionResponse {
+    pub total_reviews: i64,
+    pub average_rating: f64,
+    pub buckets: Vec<RatingBucketDto>,
+}
+
+pub async fn get_seller_rating_distribution(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<RatingDistributionResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let buckets = sqlx::query_as::<_, RatingBucketDto>(
+        r#"
+        SELECT r.rating AS stars, COUNT(*)::BIGINT AS count
+        FROM reviews r
+        JOIN products p ON p.id = r.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        GROUP BY r.rating
+        ORDER BY r.rating DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    let total_reviews: i64 = buckets.iter().map(|b| b.count).sum();
+    let weighted: i64 = buckets.iter().map(|b| i64::from(b.stars) * b.count).sum();
+    let average_rating = if total_reviews > 0 {
+        ((weighted as f64 / total_reviews as f64) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(RatingDistributionResponse {
+        total_reviews,
+        average_rating,
+        buckets,
     }))
 }

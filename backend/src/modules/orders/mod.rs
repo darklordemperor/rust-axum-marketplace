@@ -173,6 +173,9 @@ pub struct CreateCheckoutRequest {
     pub expected_total_cents: Option<i64>,
     /// Optional gift or delivery note from the buyer.
     pub buyer_note: Option<String>,
+    /// Optional gift wrapping (+35 THB / 3,500 cents per order).
+    #[serde(default)]
+    pub gift_wrap: bool,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -895,10 +898,11 @@ pub async fn create_checkout(
             .chars()
             .take(500)
             .collect::<String>();
+        let gift_wrap_fee: i64 = if payload.gift_wrap { 3500 } else { 0 };
         sqlx::query(
             r#"
-            INSERT INTO orders (id, checkout_id, buyer_id, shop_id, subtotal_cents, shipping_cents, currency, status, buyer_note)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO orders (id, checkout_id, buyer_id, shop_id, subtotal_cents, shipping_cents, currency, status, buyer_note, gift_wrap, gift_wrap_fee_cents)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             "#,
         )
         .bind(order_id)
@@ -910,6 +914,8 @@ pub async fn create_checkout(
         .bind(&currency)
         .bind(initial_order_status)
         .bind(&clean_buyer_note)
+        .bind(payload.gift_wrap)
+        .bind(gift_wrap_fee)
         .execute(&mut *tx)
         .await?;
 

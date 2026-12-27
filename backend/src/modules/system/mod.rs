@@ -43,6 +43,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/admin/db/vacuum-stats", get(admin_db_vacuum_stats))
         .route("/api/v1/admin/db/table-sizes", get(admin_db_table_sizes))
+        .route("/api/v1/admin/db/active-queries", get(admin_db_active_queries))
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
             "/api/v1/admin/system/traffic-summary",
@@ -1244,5 +1245,43 @@ pub async fn admin_api_keys_audit(
         active_keys,
         revoked_keys,
         stale_30d_keys,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActiveDbQueriesDto {
+    pub active_queries: i64,
+    pub waiting_locks: i64,
+    pub longest_running_secs: f64,
+}
+
+pub async fn admin_db_active_queries(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ActiveDbQueriesDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (active_queries, waiting_locks, longest_running_secs): (i64, i64, f64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*) FILTER (WHERE state = 'active')::BIGINT,
+            COUNT(*) FILTER (WHERE wait_event_type = 'Lock')::BIGINT,
+            COALESCE(MAX(EXTRACT(EPOCH FROM (NOW() - query_start))) FILTER (WHERE state = 'active'), 0.0)::FLOAT8
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(ActiveDbQueriesDto {
+        active_queries,
+        waiting_locks,
+        longest_running_secs: (longest_running_secs * 100.0).round() / 100.0,
     }))
 }
