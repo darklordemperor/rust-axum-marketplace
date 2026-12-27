@@ -122,6 +122,36 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const tableSizes = useQuery({
+    queryKey: ['admin-db-table-sizes', token],
+    queryFn: () =>
+      apiRequest<{ table_name: string; total_size_kb: number }[]>('/api/v1/admin/db/table-sizes', {
+        token,
+      }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const recordConsent = useMutation({
+    mutationFn: (granted: boolean) =>
+      apiRequest('/api/v1/auth/me/consents', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          consent_type: 'marketing_email',
+          policy_version: 'v1.0',
+          granted,
+        }),
+      }),
+    onSuccess: (_d, granted) => {
+      notifyToast({
+        title: 'PDPA Consent Recorded',
+        subtitle: granted ? 'Marketing email opted-in' : 'Marketing email opted-out',
+        tone: 'info',
+      })
+    },
+  })
+
   const maintenance = useQuery({
     queryKey: ['system-maintenance'],
     queryFn: () => apiRequest<{ enabled: boolean }>('/api/v1/admin/system/maintenance'),
@@ -480,6 +510,21 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                   v{runtimeInfo.data.crate_version} ({runtimeInfo.data.app_env}) · 5xx:{' '}
                   {runtimeInfo.data.error_rate_5xx_pct}%
                 </span>
+              )}
+              {tableSizes.data && tableSizes.data.length > 0 && (
+                <span className="font-mono text-amber-300">
+                  Top Table: {tableSizes.data[0].table_name} ({tableSizes.data[0].total_size_kb}{' '}
+                  KB)
+                </span>
+              )}
+              {token && (
+                <button
+                  type="button"
+                  onClick={() => recordConsent.mutate(true)}
+                  className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-slate-800"
+                >
+                  Record PDPA Consent
+                </button>
               )}
               {isSellerOrAdmin && maintenance.data && (
                 <button

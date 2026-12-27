@@ -163,6 +163,15 @@ export function CommerceHubView({ token, role }: Props) {
       notifyToast({ title: 'Redeem Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const myWarranties = useQuery({
+    queryKey: ['my-warranties', token],
+    queryFn: () =>
+      apiRequest<
+        { id: string; product_title: string; serial_number: string; expires_at: string }[]
+      >('/api/v1/warranties', { token }),
+    enabled: Boolean(token),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -444,6 +453,19 @@ export function CommerceHubView({ token, role }: Props) {
               {mySubs.data.slice(0, 3).map((s) => (
                 <p key={s.id} className="font-mono text-[11px] text-slate-300">
                   {s.product_title} · every {s.interval_days}d ({s.status})
+                </p>
+              ))}
+            </div>
+          )}
+          {myWarranties.data && myWarranties.data.length > 0 && (
+            <div className="mt-4 border-t border-slate-800 pt-3 space-y-1.5 text-xs">
+              <p className="font-semibold text-emerald-300">
+                Digital Product Warranties ({myWarranties.data.length})
+              </p>
+              {myWarranties.data.slice(0, 3).map((w) => (
+                <p key={w.id} className="font-mono text-[11px] text-slate-300">
+                  {w.product_title} · S/N {w.serial_number} · exp{' '}
+                  {new Date(w.expires_at).toLocaleDateString()}
                 </p>
               ))}
             </div>

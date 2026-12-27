@@ -382,6 +382,20 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/seller/analytics/tax-summary', { token }),
   })
 
+  const couponRoi = useQuery({
+    queryKey: ['seller-coupon-roi', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          coupon_code: string
+          redemptions: number
+          total_discount_cents: number
+          attributed_gmv_cents: number
+          roi_multiple: number
+        }[]
+      >('/api/v1/seller/analytics/coupon-roi', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1975,6 +1989,15 @@ export function SellerConsoleView({ token }: Props) {
                   {m.month}: Gross {(m.gross_cents / 100).toLocaleString()} · VAT{' '}
                   {(m.vat_7pct_cents / 100).toLocaleString()} · Net{' '}
                   {(m.net_payout_cents / 100).toLocaleString()} THB
+                </span>
+              ))}
+            </div>
+          )}
+          {couponRoi.data && couponRoi.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-2 font-mono text-[11px] text-emerald-300">
+              {couponRoi.data.slice(0, 4).map((c) => (
+                <span key={c.coupon_code} className="rounded bg-emerald-950/30 px-2 py-1">
+                  {c.coupon_code}: {c.redemptions}x · {c.roi_multiple}x ROI
                 </span>
               ))}
             </div>
