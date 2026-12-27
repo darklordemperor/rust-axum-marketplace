@@ -117,6 +117,27 @@ export function OrdersAddressesView({ token }: Props) {
     },
   })
 
+  const confirmReceipt = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<{ bonus_points_awarded: number }>(`/api/v1/orders/${orderId}/confirm-receipt`, {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: 'Receipt Confirmed!',
+        subtitle:
+          res.bonus_points_awarded > 0
+            ? `Earned +${res.bonus_points_awarded} loyalty points`
+            : 'Order marked delivered',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['my-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Confirm Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const orders = useQuery({
     queryKey: ['my-orders', token],
     queryFn: () => apiRequest<OrderDto[]>('/api/v1/orders', { token }),
@@ -350,6 +371,16 @@ export function OrdersAddressesView({ token }: Props) {
                         className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-1 text-xs text-amber-300 hover:bg-amber-500/25"
                       >
                         Cancel
+                      </button>
+                    )}
+                    {order.status === 'shipped' && (
+                      <button
+                        type="button"
+                        disabled={confirmReceipt.isPending}
+                        onClick={() => confirmReceipt.mutate(order.id)}
+                        className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2 py-1 text-xs font-semibold text-slate-950"
+                      >
+                        Confirm Receipt (+20 pts)
                       </button>
                     )}
                     {(order.status === 'paid' ||

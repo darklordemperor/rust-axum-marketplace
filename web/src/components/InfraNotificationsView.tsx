@@ -165,6 +165,18 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const securityCheckup = useQuery({
+    queryKey: ['auth-security-checkup', token],
+    queryFn: () =>
+      apiRequest<{
+        score: number
+        totp_enabled: boolean
+        email_verified: boolean
+        active_sessions: number
+      }>('/api/v1/auth/security-checkup', { token }),
+    enabled: Boolean(token),
+  })
+
   const recordConsent = useMutation({
     mutationFn: (granted: boolean) =>
       apiRequest('/api/v1/auth/me/consents', {
@@ -566,6 +578,11 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-sky-300">
                   DB Active: {activeDbQueries.data.active_queries} · Locks:{' '}
                   {activeDbQueries.data.waiting_locks}
+                </span>
+              )}
+              {securityCheckup.data && (
+                <span className="font-mono text-emerald-300">
+                  Account Security: {securityCheckup.data.score}/100
                 </span>
               )}
               {token && (

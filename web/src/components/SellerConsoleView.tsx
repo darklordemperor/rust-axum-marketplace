@@ -450,6 +450,17 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/admin/analytics/category-performance', { token }),
   })
 
+  const paymentMix = useQuery({
+    queryKey: ['admin-payment-methods', token],
+    queryFn: () =>
+      apiRequest<{
+        total_checkouts: number
+        paid_checkouts: number
+        wallet_assisted_checkouts: number
+        coupon_assisted_checkouts: number
+      }>('/api/v1/admin/analytics/payment-methods', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2103,6 +2114,13 @@ export function SellerConsoleView({ token }: Props) {
                 </span>
               ))}
             </div>
+          )}
+          {paymentMix.data && (
+            <p className="mt-2 font-mono text-[11px] text-sky-300">
+              Payment Mix: {paymentMix.data.paid_checkouts}/{paymentMix.data.total_checkouts} paid ·
+              Wallet-assisted: {paymentMix.data.wallet_assisted_checkouts} · Coupon-assisted:{' '}
+              {paymentMix.data.coupon_assisted_checkouts}
+            </p>
           )}
         </section>
       )}
