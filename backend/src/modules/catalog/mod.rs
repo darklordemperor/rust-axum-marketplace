@@ -120,6 +120,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/products/{id}/specs",
             axum::routing::put(upsert_product_specs),
         )
+        .route("/api/v1/products/{id}/size-guide", get(get_product_size_guide))
+        .route(
+            "/api/v1/seller/products/{id}/size-guide",
+            axum::routing::put(upsert_product_size_guide),
+        )
         .route(
             "/api/v1/saved-searches",
             get(list_saved_searches).post(create_saved_search),
@@ -3424,4 +3429,87 @@ pub async fn upsert_product_specs(
     tx.commit().await?;
 
     list_product_specs(State(state), Path(product_id)).await
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ProductSizeGuideDto {
+    pub product_id: Uuid,
+    pub unit: String,
+    pub rows_json: serde_json::Value,
+    pub notes: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertSizeGuideRequest {
+    #[serde(default = "default_size_unit")]
+    pub unit: String,
+    pub rows_json: serde_json::Value,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_size_unit() -> String {
+    "cm".to_string()
+}
+
+pub async fn get_product_size_guide(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Option<ProductSizeGuideDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, ProductSizeGuideDto>(
+        "SELECT product_id, unit, rows_json, notes FROM product_size_guides WHERE product_id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_product_size_guide(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertSizeGuideRequest>,
+) -> Result<Json<ProductSizeGuideDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductSizeGuideDto>(
+        r#"
+        INSERT INTO product_size_guides (product_id, unit, rows_json, notes, updated_at)
+        VALUES ($1, $2, $3, $4, NOW())
+        ON CONFLICT (product_id)
+        DO UPDATE SET unit = EXCLUDED.unit, rows_json = EXCLUDED.rows_json, notes = EXCLUDED.notes, updated_at = NOW()
+        RETURNING product_id, unit, rows_json, notes
+        "#,
+    )
+    .bind(product_id)
+    .bind(payload.unit.trim())
+    .bind(&payload.rows_json)
+    .bind(payload.notes.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

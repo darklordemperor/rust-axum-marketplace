@@ -231,6 +231,15 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/webhooks/{id}/rotate-secret",
             post(rotate_webhook_secret),
         )
+        // Batch 27: Category Performance Analytics & Data Export DLP Logs
+        .route(
+            "/api/v1/admin/analytics/category-performance",
+            get(get_category_performance),
+        )
+        .route(
+            "/api/v1/admin/security/export-logs",
+            get(list_data_export_logs).post(record_data_export_event),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -5794,4 +5803,109 @@ pub async fn rotate_webhook_secret(
         webhook_id,
         new_signing_secret: new_secret,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CategoryPerformanceDto {
+    pub category_name: String,
+    pub active_products: i64,
+    pub units_sold: i64,
+    pub gmv_cents: i64,
+    pub avg_rating: f64,
+}
+
+pub async fn get_category_performance(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<CategoryPerformanceDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, CategoryPerformanceDto>(
+        r#"
+        SELECT
+            c.name AS category_name,
+            COUNT(DISTINCT p.id) FILTER (WHERE p.is_active = TRUE)::BIGINT AS active_products,
+            COALESCE(SUM(CASE WHEN o.status IN ('paid', 'processing', 'shipped', 'delivered') THEN oi.quantity ELSE 0 END), 0)::BIGINT AS units_sold,
+            COALESCE(SUM(CASE WHEN o.status IN ('paid', 'processing', 'shipped', 'delivered') THEN oi.unit_price_cents * oi.quantity ELSE 0 END), 0)::BIGINT AS gmv_cents,
+            COALESCE(ROUND(AVG(r.rating)::NUMERIC, 2)::FLOAT8, 0.0) AS avg_rating
+        FROM categories c
+        LEFT JOIN products p ON p.category_id = c.id
+        LEFT JOIN order_items oi ON oi.product_id = p.id
+        LEFT JOIN orders o ON o.id = oi.order_id
+        LEFT JOIN reviews r ON r.product_id = p.id
+        GROUP BY c.id, c.name
+        ORDER BY gmv_cents DESC, active_products DESC
+        LIMIT 20
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DataExportLogDto {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub export_kind: String,
+    pub row_count: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RecordDataExportRequest {
+    pub export_kind: String,
+    #[serde(default)]
+    pub row_count: i32,
+}
+
+pub async fn list_data_export_logs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DataExportLogDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, DataExportLogDto>(
+        "SELECT id, user_id, export_kind, row_count, created_at FROM data_export_logs ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn record_data_export_event(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<RecordDataExportRequest>,
+) -> Result<(StatusCode, Json<DataExportLogDto>), AppError> {
+    let kind = payload.export_kind.trim().to_string();
+    if kind.is_empty() || kind.len() > 64 {
+        return Err(AppError::BadRequest("valid export_kind required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, DataExportLogDto>(
+        "INSERT INTO data_export_logs (id, user_id, export_kind, row_count) VALUES ($1, $2, $3, $4) RETURNING id, user_id, export_kind, row_count, created_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&kind)
+    .bind(payload.row_count.max(0))
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
 }

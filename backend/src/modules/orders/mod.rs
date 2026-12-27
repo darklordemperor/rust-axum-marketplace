@@ -54,6 +54,7 @@ pub fn router() -> Router<AppState> {
             patch(update_seller_order_status),
         )
         .route("/api/v1/seller/orders/{id}/ship", patch(ship_seller_order))
+        .route("/api/v1/seller/orders/{id}/deliver", patch(deliver_seller_order))
         .route("/api/v1/seller/orders/{id}/note", patch(update_seller_order_note))
         .route("/api/v1/seller/returns/{id}", patch(resolve_return_request))
 }
@@ -3069,4 +3070,78 @@ pub async fn get_order_timeline(
 
     events.sort_by_key(|e| e.occurred_at);
     Ok(Json(events))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DeliverOrderRequest {
+    pub delivery_photo_url: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeliverOrderResponse {
+    pub order_id: Uuid,
+    pub status: String,
+    pub delivery_photo_url: Option<String>,
+    pub delivered_at: DateTime<Utc>,
+}
+
+/// Proof-of-Delivery endpoint marking an order delivered with optional photo proof and firing `order.delivered` webhook.
+pub async fn deliver_seller_order(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<DeliverOrderRequest>,
+) -> Result<Json<DeliverOrderResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT s.owner_id, o.shop_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?;
+    let (owner_id, shop_id) =
+        row.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this order".to_string(),
+        ));
+    }
+
+    let photo = payload
+        .delivery_photo_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let delivered_at: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE orders SET status = 'delivered', delivery_photo_url = $1, delivered_at = NOW(), updated_at = NOW() WHERE id = $2 RETURNING delivered_at",
+    )
+    .bind(&photo)
+    .bind(order_id)
+    .fetch_one(pool)
+    .await?;
+
+    crate::modules::commerce::dispatch_shop_webhooks(
+        pool.clone(),
+        shop_id,
+        "order.delivered",
+        serde_json::json!({
+            "order_id": order_id,
+            "delivery_photo_url": photo,
+            "delivered_at": delivered_at
+        }),
+    );
+
+    Ok(Json(DeliverOrderResponse {
+        order_id,
+        status: "delivered".to_string(),
+        delivery_photo_url: photo,
+        delivered_at,
+    }))
 }
