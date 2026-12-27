@@ -62,3 +62,10 @@ npx expo start
 powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1
 powershell -ExecutionPolicy Bypass -File scripts/db-explain-audit.ps1
 ```
+
+## Milestone Highlights (Batches 14–20)
+
+- **Commerce & Growth**: Digital Gift Cards, Product Bundles/Combos, Wholesale Price Tiers, Private Vouchers (`/api/v1/coupons/mine`), Storefront Hero Banners, Product Tags, Side-by-Side Comparison, Buyer Collections, Loyalty Tiers (`Bronze`–`Platinum`), Recently Viewed Products, and Review Helpfulness Voting.
+- **Merchant & Operations**: Shop Vacation Mode & Announcement Banners, Shipping Zones & Postal Quotes, Atomic Stock Adjustments with Audit Trail, Order Disputes & Escrow Refunds, Paid-Order Self-Cancel with Auto Wallet Refund, Support Tickets, Content Moderation Reports, and Outbound Webhooks with HMAC Signing, Live Dispatch, Replay & Auto-Disable Circuit Guard.
+- **Security & Compliance**: Brute-Force Lockout, Refresh Token Reuse Detection, Active Sessions & Logout-All, Authenticated Change Password, Login Audit History, B2B `X-Api-Key` Scope Guards, Admin IP Blocklist, PDPA Data Export & Account Anonymization, Tax Invoice Profiles, and Runtime Feature Flags.
+- **Analytics, Scale & Observability**: Brotli + Gzip Compression, Keyset Cursor Pagination (`X-Next-Cursor`), Singleflight + Redis Prefix Invalidation, PostgreSQL Read-Replica Support, Outbox Dead-Letter Inspector & Bulk Replay, Graceful Maintenance Mode, Product Velocity / Stockout Forecast, Fulfillment SLA, Monthly Cohort Retention, Refund-Rate & Search Demand-Gap Analytics, Executive Summary, Deep Dependencies Ping, Grafana + Prometheus + Loki + Tempo, and one-command CI gate (`scripts/ci-verify.ps1`).

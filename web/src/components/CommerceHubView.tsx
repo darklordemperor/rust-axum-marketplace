@@ -87,6 +87,22 @@ export function CommerceHubView({ token, role }: Props) {
     enabled: Boolean(token),
   })
 
+  const myVouchers = useQuery({
+    queryKey: ['my-vouchers', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          code: string
+          discount_type: string
+          discount_percent: number
+          fixed_discount_cents: number
+          is_private: boolean
+        }[]
+      >('/api/v1/coupons/mine', { token }),
+    enabled: Boolean(token),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -373,6 +389,21 @@ export function CommerceHubView({ token, role }: Props) {
                       ? `${(loyaltyTier.data.cents_to_next_tier / 100).toLocaleString()} THB to ${loyaltyTier.data.next_tier}`
                       : 'Max tier unlocked!'}
                   </span>
+                </div>
+              )}
+              {myVouchers.data && myVouchers.data.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {myVouchers.data.slice(0, 4).map((v) => (
+                    <span
+                      key={v.id}
+                      className="rounded-md border border-emerald-700/50 bg-emerald-950/30 px-2 py-0.5 font-mono text-emerald-300"
+                    >
+                      {v.code}{' '}
+                      {v.discount_type === 'fixed'
+                        ? `(-${(v.fixed_discount_cents / 100).toLocaleString()} THB)`
+                        : `(-${v.discount_percent}%)`}
+                    </span>
+                  ))}
                 </div>
               )}
               <ul className="space-y-1.5 text-xs">

@@ -345,6 +345,20 @@ export function SellerConsoleView({ token }: Props) {
       }>('/api/v1/seller/webhooks/health', { token }),
   })
 
+  const execSummary = useQuery({
+    queryKey: ['admin-executive-summary', token],
+    queryFn: () =>
+      apiRequest<{
+        total_users: number
+        active_shops: number
+        active_products: number
+        gmv_30d_cents: number
+        open_disputes: number
+        open_tickets: number
+        open_reports: number
+      }>('/api/v1/admin/analytics/executive-summary', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1906,6 +1920,26 @@ export function SellerConsoleView({ token }: Props) {
           </section>
         )}
       </div>
+      {/* Batch 20: Platform Executive Summary */}
+      {execSummary.data && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-xs">
+          <h3 className="mb-2 text-sm font-semibold text-slate-100">
+            Platform Executive Summary (30d)
+          </h3>
+          <div className="flex flex-wrap gap-4 font-mono text-slate-300">
+            <span>Users: {execSummary.data.total_users}</span>
+            <span>Shops: {execSummary.data.active_shops}</span>
+            <span>Products: {execSummary.data.active_products}</span>
+            <span className="text-emerald-400">
+              30d GMV: {(execSummary.data.gmv_30d_cents / 100).toLocaleString()} THB
+            </span>
+            <span className="text-amber-300">
+              Open Ops: {execSummary.data.open_disputes} disputes · {execSummary.data.open_tickets}{' '}
+              tickets · {execSummary.data.open_reports} reports
+            </span>
+          </div>
+        </section>
+      )}
     </div>
   )
 }

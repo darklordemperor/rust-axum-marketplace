@@ -86,6 +86,18 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const depsHealth = useQuery({
+    queryKey: ['admin-dependencies-health', token],
+    queryFn: () =>
+      apiRequest<{
+        postgres_up: boolean
+        postgres_latency_ms: number
+        redis_configured: boolean
+      }>('/api/v1/admin/system/dependencies', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const maintenance = useQuery({
     queryKey: ['system-maintenance'],
     queryFn: () => apiRequest<{ enabled: boolean }>('/api/v1/admin/system/maintenance'),
@@ -426,6 +438,11 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-sky-300">
                   PG Cache Hit: {dbIndexHealth.data.cache_hit_ratio_pct}% · Unused idx:{' '}
                   {dbIndexHealth.data.unused_indexes.length}
+                </span>
+              )}
+              {depsHealth.data && (
+                <span className="font-mono text-violet-300">
+                  PG Ping: {depsHealth.data.postgres_latency_ms}ms
                 </span>
               )}
               {isSellerOrAdmin && maintenance.data && (
