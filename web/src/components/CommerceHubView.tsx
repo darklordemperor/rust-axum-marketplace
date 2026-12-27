@@ -74,6 +74,19 @@ export function CommerceHubView({ token, role }: Props) {
   const [giftCode, setGiftCode] = useState('')
   const [createdGiftCode, setCreatedGiftCode] = useState<string | null>(null)
 
+  const loyaltyTier = useQuery({
+    queryKey: ['wallet-tier', token],
+    queryFn: () =>
+      apiRequest<{
+        tier: string
+        cashback_pct: number
+        lifetime_spend_cents: number
+        next_tier: string | null
+        cents_to_next_tier: number
+      }>('/api/v1/wallet/tier', { token }),
+    enabled: Boolean(token),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -350,6 +363,18 @@ export function CommerceHubView({ token, role }: Props) {
                   </p>
                 </div>
               </div>
+              {loyaltyTier.data && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                  <span className="font-semibold text-amber-300">
+                    Tier: {loyaltyTier.data.tier} ({loyaltyTier.data.cashback_pct}% cashback)
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-300">
+                    {loyaltyTier.data.next_tier
+                      ? `${(loyaltyTier.data.cents_to_next_tier / 100).toLocaleString()} THB to ${loyaltyTier.data.next_tier}`
+                      : 'Max tier unlocked!'}
+                  </span>
+                </div>
+              )}
               <ul className="space-y-1.5 text-xs">
                 {wallet.data?.ledger.slice(0, 5).map((l) => (
                   <li

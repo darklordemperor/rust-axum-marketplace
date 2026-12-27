@@ -95,6 +95,8 @@ export interface ShopDto {
   description: string
   status: string
   is_verified?: boolean
+  is_vacation_mode?: boolean
+  announcement_text?: string | null
   created_at: string
 }
 
@@ -141,6 +143,7 @@ export interface ReviewDto {
   verified_purchase?: boolean
   image_url?: string | null
   seller_reply?: string | null
+  helpful_count?: number
   created_at: string
 }
 

@@ -155,6 +155,20 @@ export function ProductDetailModal({
       notifyToast({ title: 'Save Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const voteHelpful = useMutation({
+    mutationFn: (reviewId: string) =>
+      apiRequest<{ helpful_count: number }>(`/api/v1/reviews/${reviewId}/helpful`, {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Marked Helpful', tone: 'info' })
+      void queryClient.invalidateQueries({ queryKey: ['reviews', product.id] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Vote Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const variants = useQuery({
     queryKey: ['variants', product.id],
     queryFn: () =>
@@ -533,6 +547,16 @@ export function ProductDetailModal({
                     </span>
                   </div>
                   <p className="text-xs text-slate-300">{rev.comment}</p>
+                  <div className="mt-2 flex items-center justify-between">
+                    <button
+                      type="button"
+                      disabled={!token || voteHelpful.isPending}
+                      onClick={() => voteHelpful.mutate(rev.id)}
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 hover:border-emerald-500 hover:text-emerald-300 disabled:opacity-50"
+                    >
+                      👍 Helpful ({rev.helpful_count ?? 0})
+                    </button>
+                  </div>
                   {rev.seller_reply && (
                     <p className="mt-2 rounded-md border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-300">
                       <span className="font-semibold text-emerald-300">Seller reply:</span>{' '}

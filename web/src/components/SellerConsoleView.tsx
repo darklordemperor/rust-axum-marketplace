@@ -284,6 +284,20 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/seller/analytics/product-velocity', { token }),
   })
 
+  const monthlyCohorts = useQuery({
+    queryKey: ['admin-analytics-cohorts', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          cohort_month: string
+          new_buyers: number
+          repeat_buyers: number
+          retention_pct: number
+          monthly_gmv_cents: number
+        }[]
+      >('/api/v1/admin/analytics/cohorts', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1700,6 +1714,34 @@ export function SellerConsoleView({ token }: Props) {
           )}
         </section>
       </div>
+
+      {/* Batch 17: Monthly Buyer Cohort Retention & GMV Growth */}
+      {monthlyCohorts.data && monthlyCohorts.data.length > 0 && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-2.5">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Monthly Buyer Cohort Retention &amp; GMV ({monthlyCohorts.data.length} months)
+          </h3>
+          <ul className="grid gap-2 text-xs sm:grid-cols-3">
+            {monthlyCohorts.data.slice(0, 6).map((c) => (
+              <li
+                key={c.cohort_month}
+                className="rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-semibold text-sky-300">{c.cohort_month}</span>
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+                    {c.retention_pct}% repeat
+                  </span>
+                </div>
+                <p className="mt-1 font-mono text-[11px] text-slate-400">
+                  Buyers: {c.new_buyers} ({c.repeat_buyers} repeat) · GMV:{' '}
+                  {(c.monthly_gmv_cents / 100).toLocaleString()} THB
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   )
 }

@@ -74,6 +74,40 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const dbIndexHealth = useQuery({
+    queryKey: ['admin-db-indexes-health', token],
+    queryFn: () =>
+      apiRequest<{
+        cache_hit_ratio_pct: number
+        unused_indexes: { table_name: string; index_name: string; index_size_kb: number; idx_scan: number }[]
+      }>('/api/v1/admin/db/indexes-health', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const maintenance = useQuery({
+    queryKey: ['system-maintenance'],
+    queryFn: () => apiRequest<{ enabled: boolean }>('/api/v1/admin/system/maintenance'),
+  })
+
+  const toggleMaintenance = useMutation({
+    mutationFn: (enabled: boolean) =>
+      apiRequest<{ enabled: boolean }>('/api/v1/admin/system/maintenance', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ enabled }),
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: res.enabled ? 'Maintenance Mode ENABLED' : 'Maintenance Mode DISABLED',
+        tone: res.enabled ? 'info' : 'success',
+      })
+      void queryClient.invalidateQueries({ queryKey: ['system-maintenance'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Maintenance Toggle Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const revokeSession = useMutation({
     mutationFn: (id: string) =>
       apiRequest<void>(`/api/v1/auth/sessions/${id}`, { method: 'DELETE', token }),
@@ -235,6 +269,26 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                   DB: {dbStatus.data.applied_migrations} migrations (v{dbStatus.data.latest_migration_version}) ·{' '}
                   {dbStatus.data.database_size_mb} MB · {dbStatus.data.active_connections} conn
                 </span>
+              )}
+              {dbIndexHealth.data && (
+                <span className="font-mono text-sky-300">
+                  PG Cache Hit: {dbIndexHealth.data.cache_hit_ratio_pct}% · Unused idx:{' '}
+                  {dbIndexHealth.data.unused_indexes.length}
+                </span>
+              )}
+              {isSellerOrAdmin && maintenance.data && (
+                <button
+                  type="button"
+                  disabled={toggleMaintenance.isPending}
+                  onClick={() => toggleMaintenance.mutate(!maintenance.data.enabled)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                    maintenance.data.enabled
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  Maintenance: {maintenance.data.enabled ? 'ON' : 'OFF'}
+                </button>
               )}
             </div>
           </div>
