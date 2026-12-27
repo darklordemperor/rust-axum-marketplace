@@ -1552,6 +1552,11 @@ export interface components {
         };
         CreateCheckoutRequest: {
             coupon_code?: string | null;
+            /**
+             * Format: int64
+             * @description Optional price-lock guard: if provided and differs from server-computed total, checkout returns 409 Conflict.
+             */
+            expected_total_cents?: number | null;
             idempotency_key?: string | null;
             items: components["schemas"]["CheckoutItemInput"][];
             /** @description `"instant"` (default) or `"intent"` (async payment gateway flow with webhook confirmation). */
@@ -1698,19 +1703,37 @@ export interface components {
         };
         MetricsResponse: {
             /** Format: int64 */
+            cache_coalesced: number;
+            /** Format: int64 */
             cache_hits: number;
             /** Format: int64 */
             cache_misses: number;
             db_connected: boolean;
+            db_pool_idle: number;
+            /** Format: int32 */
+            db_pool_size: number;
+            kafka_circuit: string;
             kafka_connected: boolean;
             /** Format: int64 */
             kafka_consumed: number;
             /** Format: int64 */
+            load_shed_total: number;
+            mailer_circuit: string;
+            /** Format: int64 */
+            outbox_dead_letter: number;
+            /** Format: int64 */
             outbox_pending: number;
             /** Format: int64 */
             outbox_published: number;
+            /** Format: int64 */
+            outbox_retries: number;
             redis_connected: boolean;
             service: string;
+            /** Format: int64 */
+            slow_queries_total: number;
+            storage_circuit: string;
+            /** Format: int64 */
+            timeouts_total: number;
             /** Format: int64 */
             total_requests: number;
             /** Format: int64 */
@@ -2959,7 +2982,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Product categories */
+            /** @description Product categories (supports ETag / 304) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3447,7 +3470,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Product detail */
+            /** @description Product detail (supports ETag / 304) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3822,7 +3845,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 7-day revenue trend and top 5 selling products */
+            /** @description Configurable N-day revenue trend (7/30/90) and top 5 selling products */
             200: {
                 headers: {
                     [name: string]: unknown;

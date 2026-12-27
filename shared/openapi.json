@@ -941,7 +941,7 @@
         "operationId": "list_categories",
         "responses": {
           "200": {
-            "description": "Product categories",
+            "description": "Product categories (supports ETag / 304)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1717,7 +1717,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Product detail",
+            "description": "Product detail (supports ETag / 304)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2235,7 +2235,7 @@
         "operationId": "seller_analytics_breakdown",
         "responses": {
           "200": {
-            "description": "7-day revenue trend and top 5 selling products",
+            "description": "Configurable N-day revenue trend (7/30/90) and top 5 selling products",
             "content": {
               "application/json": {
                 "schema": {
@@ -3678,6 +3678,14 @@
               "null"
             ]
           },
+          "expected_total_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional price-lock guard: if provided and differs from server-computed total, checkout returns 409 Conflict."
+          },
           "idempotency_key": {
             "type": [
               "string",
@@ -4162,15 +4170,31 @@
           "uptime_seconds",
           "total_requests",
           "outbox_published",
+          "outbox_retries",
+          "outbox_dead_letter",
           "kafka_consumed",
           "cache_hits",
           "cache_misses",
+          "cache_coalesced",
+          "load_shed_total",
+          "timeouts_total",
+          "slow_queries_total",
           "outbox_pending",
           "db_connected",
+          "db_pool_size",
+          "db_pool_idle",
           "redis_connected",
-          "kafka_connected"
+          "kafka_connected",
+          "kafka_circuit",
+          "storage_circuit",
+          "mailer_circuit"
         ],
         "properties": {
+          "cache_coalesced": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "cache_hits": {
             "type": "integer",
             "format": "int64",
@@ -4184,10 +4208,35 @@
           "db_connected": {
             "type": "boolean"
           },
+          "db_pool_idle": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "db_pool_size": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "kafka_circuit": {
+            "type": "string"
+          },
           "kafka_connected": {
             "type": "boolean"
           },
           "kafka_consumed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "load_shed_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mailer_circuit": {
+            "type": "string"
+          },
+          "outbox_dead_letter": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
@@ -4201,11 +4250,29 @@
             "format": "int64",
             "minimum": 0
           },
+          "outbox_retries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "redis_connected": {
             "type": "boolean"
           },
           "service": {
             "type": "string"
+          },
+          "slow_queries_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "storage_circuit": {
+            "type": "string"
+          },
+          "timeouts_total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           },
           "total_requests": {
             "type": "integer",

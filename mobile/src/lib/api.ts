@@ -482,3 +482,20 @@ export function cancelMyOrder(token: string, orderId: string): Promise<OrderDto>
     token,
   });
 }
+
+export interface ProductPriceTierDto {
+  id: string;
+  product_id: string;
+  min_qty: number;
+  unit_price_cents: number;
+}
+
+export function fetchProductPriceTiers(productId: string): Promise<ProductPriceTierDto[]> {
+  return apiFetch<ProductPriceTierDto[]>(`/api/v1/products/${productId}/price-tiers`);
+}
+
+export function suggestProducts(q: string): Promise<
+  { id: string; title: string; slug: string; price_cents: number; currency: string; stock: number }[]
+> {
+  return apiFetch(`/api/v1/products/suggest?q=${encodeURIComponent(q)}&limit=6`);
+}

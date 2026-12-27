@@ -14,6 +14,7 @@ import { Text } from '@/components/Themed';
 import {
   askProductQuestion,
   fetchProduct,
+  fetchProductPriceTiers,
   fetchProductQuestions,
   fetchRelatedProducts,
   fetchReviews,
@@ -63,6 +64,12 @@ export default function ProductDetailScreen() {
   const questions = useQuery({
     queryKey: ['product-questions', id],
     queryFn: () => fetchProductQuestions(id!),
+    enabled: Boolean(id),
+  });
+
+  const priceTiers = useQuery({
+    queryKey: ['product-price-tiers', id],
+    queryFn: () => fetchProductPriceTiers(id!),
     enabled: Boolean(id),
   });
 
@@ -130,6 +137,17 @@ export default function ProductDetailScreen() {
             {selectedVariant ? ` · SKU ${selectedVariant.sku}` : ''}
           </Text>
           <Text style={styles.desc}>{p.description || 'No description.'}</Text>
+          {priceTiers.data && priceTiers.data.length > 0 && (
+            <View style={{ gap: 4, marginTop: 4 }}>
+              <Text style={styles.variantLabel}>Wholesale Tier Pricing:</Text>
+              {priceTiers.data.map((tier) => (
+                <Text key={tier.id} style={styles.price}>
+                  • {tier.min_qty}+ units → {(tier.unit_price_cents / 100).toLocaleString()}{' '}
+                  {p.currency}/ea
+                </Text>
+              ))}
+            </View>
+          )}
           <Pressable
             style={styles.primaryBtn}
             disabled={activeStock === 0}
