@@ -22,6 +22,11 @@ pub fn router() -> Router<AppState> {
             post(follow_shop).delete(unfollow_shop),
         )
         .route("/api/v1/shops/{id}/shipping", put(update_shipping_profile))
+        .route(
+            "/api/v1/shops/{id}/shipping-zones",
+            get(list_shipping_zones).post(upsert_shipping_zone),
+        )
+        .route("/api/v1/shipping/quote", get(quote_shipping_by_postal))
         .route("/api/v1/seller/shop/settings", patch(update_shop_settings))
         .route("/api/v1/seller/analytics", get(seller_analytics))
         .route(
@@ -35,6 +40,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/seller/analytics/product-velocity",
             get(list_seller_product_velocity),
+        )
+        .route(
+            "/api/v1/seller/analytics/fulfillment-sla",
+            get(get_seller_fulfillment_sla),
         )
 }
 
@@ -765,4 +774,207 @@ pub async fn list_seller_product_velocity(
         .collect();
 
     Ok(Json(stats))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShippingZoneDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub zone_name: String,
+    pub postal_prefix: String,
+    pub fee_cents: i64,
+    pub eta_days: i32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertShippingZoneRequest {
+    pub zone_name: String,
+    pub postal_prefix: String,
+    pub fee_cents: i64,
+    pub eta_days: i32,
+}
+
+pub async fn list_shipping_zones(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<Vec<ShippingZoneDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShippingZoneDto>(
+        "SELECT id, shop_id, zone_name, postal_prefix, fee_cents, eta_days FROM shipping_zones WHERE shop_id = $1 ORDER BY LENGTH(postal_prefix) DESC, postal_prefix ASC",
+    )
+    .bind(shop_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_shipping_zone(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+    Json(payload): Json<UpsertShippingZoneRequest>,
+) -> Result<(StatusCode, Json<ShippingZoneDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let prefix = payload.postal_prefix.trim().to_string();
+    if prefix.is_empty() || prefix.len() > 10 || payload.fee_cents < 0 || !(1..=30).contains(&payload.eta_days) {
+        return Err(AppError::BadRequest(
+            "invalid shipping zone parameters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShippingZoneDto>(
+        r#"
+        INSERT INTO shipping_zones (id, shop_id, zone_name, postal_prefix, fee_cents, eta_days)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        ON CONFLICT (shop_id, postal_prefix)
+        DO UPDATE SET zone_name = EXCLUDED.zone_name, fee_cents = EXCLUDED.fee_cents, eta_days = EXCLUDED.eta_days
+        RETURNING id, shop_id, zone_name, postal_prefix, fee_cents, eta_days
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(shop_id)
+    .bind(payload.zone_name.trim())
+    .bind(&prefix)
+    .bind(payload.fee_cents)
+    .bind(payload.eta_days)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShippingQuoteQuery {
+    pub shop_id: Uuid,
+    pub postal_code: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ShippingQuoteDto {
+    pub shop_id: Uuid,
+    pub postal_code: String,
+    pub matched_zone: String,
+    pub fee_cents: i64,
+    pub eta_days: i32,
+}
+
+pub async fn quote_shipping_by_postal(
+    State(state): State<AppState>,
+    Query(query): Query<ShippingQuoteQuery>,
+) -> Result<Json<ShippingQuoteDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+    let postal = query.postal_code.trim().to_string();
+
+    let matched = sqlx::query_as::<_, ShippingZoneDto>(
+        r#"
+        SELECT id, shop_id, zone_name, postal_prefix, fee_cents, eta_days
+        FROM shipping_zones
+        WHERE shop_id = $1 AND $2 LIKE (postal_prefix || '%')
+        ORDER BY LENGTH(postal_prefix) DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(query.shop_id)
+    .bind(&postal)
+    .fetch_optional(&pool)
+    .await?;
+
+    if let Some(z) = matched {
+        return Ok(Json(ShippingQuoteDto {
+            shop_id: query.shop_id,
+            postal_code: postal,
+            matched_zone: z.zone_name,
+            fee_cents: z.fee_cents,
+            eta_days: z.eta_days,
+        }));
+    }
+
+    Ok(Json(ShippingQuoteDto {
+        shop_id: query.shop_id,
+        postal_code: postal,
+        matched_zone: "Standard National".to_string(),
+        fee_cents: 5000,
+        eta_days: 3,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FulfillmentSlaDto {
+    pub shipped_orders: i64,
+    pub pending_shipment_orders: i64,
+    pub avg_hours_to_ship: f64,
+    pub on_time_24h_pct: f64,
+}
+
+pub async fn get_seller_fulfillment_sla(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<FulfillmentSlaDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (shipped_orders, on_time_orders, avg_hours): (i64, i64, f64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*)::BIGINT,
+            COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (o.updated_at - o.created_at)) <= 86400)::BIGINT,
+            COALESCE(AVG(EXTRACT(EPOCH FROM (o.updated_at - o.created_at)) / 3600.0)::FLOAT8, 0.0)
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status IN ('shipped', 'delivered')
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let pending_shipment_orders: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::BIGINT
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status IN ('paid', 'processing')
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let on_time_24h_pct = if shipped_orders > 0 {
+        ((on_time_orders as f64 / shipped_orders as f64) * 10_000.0).round() / 100.0
+    } else {
+        100.0
+    };
+
+    Ok(Json(FulfillmentSlaDto {
+        shipped_orders,
+        pending_shipment_orders,
+        avg_hours_to_ship: (avg_hours * 100.0).round() / 100.0,
+        on_time_24h_pct,
+    }))
 }

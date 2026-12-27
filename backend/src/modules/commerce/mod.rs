@@ -126,6 +126,17 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/feature-flags/{key}",
             patch(update_feature_flag),
         )
+        // Batch 19: Support Tickets & Webhook Delivery Health Summary
+        .route("/api/v1/tickets", get(list_tickets).post(create_ticket))
+        .route(
+            "/api/v1/tickets/{id}/messages",
+            get(list_ticket_messages).post(add_ticket_message),
+        )
+        .route(
+            "/api/v1/admin/tickets/{id}/status",
+            patch(admin_update_ticket_status),
+        )
+        .route("/api/v1/seller/webhooks/health", get(get_webhook_health))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -3018,4 +3029,295 @@ pub async fn update_feature_flag(
     .await;
 
     Ok(Json(row))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SupportTicketDto {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub subject: String,
+    pub category: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateTicketRequest {
+    pub subject: String,
+    #[serde(default = "default_ticket_category")]
+    pub category: String,
+    pub message: String,
+}
+
+fn default_ticket_category() -> String {
+    "general".to_string()
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TicketMessageDto {
+    pub id: Uuid,
+    pub ticket_id: Uuid,
+    pub sender_id: Uuid,
+    pub body: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddTicketMessageRequest {
+    pub body: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateTicketStatusRequest {
+    pub status: String,
+}
+
+pub async fn list_tickets(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SupportTicketDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = if auth.role == "admin" {
+        sqlx::query_as::<_, SupportTicketDto>(
+            "SELECT id, user_id, subject, category, status, created_at, updated_at FROM support_tickets ORDER BY updated_at DESC LIMIT 50",
+        )
+        .fetch_all(&pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, SupportTicketDto>(
+            "SELECT id, user_id, subject, category, status, created_at, updated_at FROM support_tickets WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 50",
+        )
+        .bind(auth.user_id)
+        .fetch_all(&pool)
+        .await?
+    };
+
+    Ok(Json(rows))
+}
+
+pub async fn create_ticket(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateTicketRequest>,
+) -> Result<(StatusCode, Json<SupportTicketDto>), AppError> {
+    let subject = payload.subject.trim().to_string();
+    let msg = payload.message.trim().to_string();
+    if subject.len() < 3 || msg.len() < 3 {
+        return Err(AppError::BadRequest(
+            "subject and initial message must be at least 3 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let ticket_id = Uuid::now_v7();
+    let mut tx = pool.begin().await?;
+    let dto = sqlx::query_as::<_, SupportTicketDto>(
+        r#"
+        INSERT INTO support_tickets (id, user_id, subject, category, status)
+        VALUES ($1, $2, $3, $4, 'open')
+        RETURNING id, user_id, subject, category, status, created_at, updated_at
+        "#,
+    )
+    .bind(ticket_id)
+    .bind(auth.user_id)
+    .bind(&subject)
+    .bind(payload.category.trim())
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO ticket_messages (id, ticket_id, sender_id, body) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ticket_id)
+    .bind(auth.user_id)
+    .bind(&msg)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn list_ticket_messages(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(ticket_id): Path<Uuid>,
+) -> Result<Json<Vec<TicketMessageDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM support_tickets WHERE id = $1")
+            .bind(ticket_id)
+            .fetch_optional(&pool)
+            .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("ticket not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("cannot view this ticket".to_string()));
+    }
+
+    let rows = sqlx::query_as::<_, TicketMessageDto>(
+        "SELECT id, ticket_id, sender_id, body, created_at FROM ticket_messages WHERE ticket_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(ticket_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn add_ticket_message(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(ticket_id): Path<Uuid>,
+    Json(payload): Json<AddTicketMessageRequest>,
+) -> Result<(StatusCode, Json<TicketMessageDto>), AppError> {
+    let body = payload.body.trim().to_string();
+    if body.is_empty() {
+        return Err(AppError::BadRequest("message body is required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM support_tickets WHERE id = $1")
+            .bind(ticket_id)
+            .fetch_optional(pool)
+            .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("ticket not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("cannot reply to this ticket".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, TicketMessageDto>(
+        "INSERT INTO ticket_messages (id, ticket_id, sender_id, body) VALUES ($1, $2, $3, $4) RETURNING id, ticket_id, sender_id, body, created_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ticket_id)
+    .bind(auth.user_id)
+    .bind(&body)
+    .fetch_one(pool)
+    .await?;
+
+    let _ = sqlx::query("UPDATE support_tickets SET updated_at = NOW() WHERE id = $1")
+        .bind(ticket_id)
+        .execute(pool)
+        .await;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn admin_update_ticket_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(ticket_id): Path<Uuid>,
+    Json(payload): Json<UpdateTicketStatusRequest>,
+) -> Result<Json<SupportTicketDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let st = payload.status.trim().to_lowercase();
+    if !matches!(st.as_str(), "open" | "in_progress" | "resolved" | "closed") {
+        return Err(AppError::BadRequest(
+            "status must be open, in_progress, resolved, or closed".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, SupportTicketDto>(
+        "UPDATE support_tickets SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING id, user_id, subject, category, status, created_at, updated_at",
+    )
+    .bind(&st)
+    .bind(ticket_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("ticket not found".to_string()))?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WebhookHealthSummaryDto {
+    pub active_webhooks: i64,
+    pub disabled_webhooks: i64,
+    pub total_deliveries: i64,
+    pub success_rate_pct: f64,
+    pub avg_latency_ms: i64,
+    pub supported_events: Vec<&'static str>,
+}
+
+pub async fn get_webhook_health(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<WebhookHealthSummaryDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (active_webhooks, disabled_webhooks): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*) FILTER (WHERE w.is_active = TRUE)::BIGINT,
+            COUNT(*) FILTER (WHERE w.is_active = FALSE)::BIGINT
+        FROM shop_webhooks w
+        JOIN shops s ON s.id = w.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let (total_deliveries, succeeded, avg_latency_ms): (i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(d.id)::BIGINT,
+            COUNT(d.id) FILTER (WHERE d.status_code BETWEEN 200 AND 299)::BIGINT,
+            COALESCE(AVG(d.latency_ms)::BIGINT, 0)
+        FROM webhook_deliveries d
+        JOIN shop_webhooks w ON w.id = d.webhook_id
+        JOIN shops s ON s.id = w.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let success_rate_pct = if total_deliveries > 0 {
+        ((succeeded as f64 / total_deliveries as f64) * 10_000.0).round() / 100.0
+    } else {
+        100.0
+    };
+
+    Ok(Json(WebhookHealthSummaryDto {
+        active_webhooks,
+        disabled_webhooks,
+        total_deliveries,
+        success_rate_pct,
+        avg_latency_ms,
+        supported_events: vec![
+            "order.created",
+            "order.shipped",
+            "order.cancelled",
+            "webhook.test",
+        ],
+    }))
 }

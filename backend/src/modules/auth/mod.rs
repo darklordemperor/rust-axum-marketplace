@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{delete, get, post},
 };
 use chrono::{DateTime, Duration, Utc};
@@ -41,6 +41,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/change-password", post(change_password))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/me/export", get(export_my_data))
+        .route(
+            "/api/v1/auth/me/tax-profile",
+            get(get_tax_profile).put(upsert_tax_profile),
+        )
+        .route("/api/v1/auth/login-history", get(list_login_history))
         .route("/api/v1/referrals/me", get(get_my_referrals))
         .route(
             "/api/v1/addresses",
@@ -354,6 +359,7 @@ pub async fn register(
 )]
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, AppError> {
     let pool = state
@@ -405,6 +411,25 @@ pub async fn login(
     };
 
     if !verify_password(&payload.password, &record.password_hash)? {
+        let ip = headers
+            .get("x-forwarded-for")
+            .or_else(|| headers.get("x-real-ip"))
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("local");
+        let ua = headers
+            .get("user-agent")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let _ = sqlx::query(
+            "INSERT INTO login_history (id, user_id, ip_address, user_agent, outcome) VALUES ($1, $2, $3, $4, 'failed')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(record.id)
+        .bind(ip)
+        .bind(ua)
+        .execute(pool)
+        .await;
+
         let count = if let Some(redis) = &state.redis {
             redis.incr_with_ttl(&lockout_key, 900).await.unwrap_or(1)
         } else {
@@ -441,6 +466,25 @@ pub async fn login(
     } else {
         state.metrics.clear_login_failures_local(&email);
     }
+
+    let ip = headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("local");
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let _ = sqlx::query(
+        "INSERT INTO login_history (id, user_id, ip_address, user_agent, outcome) VALUES ($1, $2, $3, $4, 'success')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(record.id)
+    .bind(ip)
+    .bind(ua)
+    .execute(pool)
+    .await;
 
     let access_token = create_access_token(
         record.id,
@@ -1351,4 +1395,99 @@ pub async fn change_password(
         message: "Password updated and all active sessions revoked",
         revoked_sessions: revoked,
     }))
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct TaxProfileDto {
+    pub entity_name: String,
+    pub tax_id: String,
+    pub branch_code: String,
+    pub billing_address: String,
+}
+
+pub async fn get_tax_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Option<TaxProfileDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, TaxProfileDto>(
+        "SELECT entity_name, tax_id, branch_code, billing_address FROM user_tax_profiles WHERE user_id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_tax_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<TaxProfileDto>,
+) -> Result<Json<TaxProfileDto>, AppError> {
+    let entity = payload.entity_name.trim().to_string();
+    let tax_id = payload.tax_id.trim().to_string();
+    if entity.len() < 2 || tax_id.len() < 10 || tax_id.len() > 20 {
+        return Err(AppError::BadRequest(
+            "entity_name and valid tax_id (10..20 chars) are required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, TaxProfileDto>(
+        r#"
+        INSERT INTO user_tax_profiles (user_id, entity_name, tax_id, branch_code, billing_address, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (user_id)
+        DO UPDATE SET
+            entity_name = EXCLUDED.entity_name,
+            tax_id = EXCLUDED.tax_id,
+            branch_code = EXCLUDED.branch_code,
+            billing_address = EXCLUDED.billing_address,
+            updated_at = NOW()
+        RETURNING entity_name, tax_id, branch_code, billing_address
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&entity)
+    .bind(&tax_id)
+    .bind(payload.branch_code.trim())
+    .bind(payload.billing_address.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(row))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct LoginHistoryDto {
+    pub id: Uuid,
+    pub ip_address: String,
+    pub user_agent: String,
+    pub outcome: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn list_login_history(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<LoginHistoryDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, LoginHistoryDto>(
+        "SELECT id, ip_address, user_agent, outcome, created_at FROM login_history WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

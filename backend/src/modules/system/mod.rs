@@ -33,6 +33,8 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/system/maintenance",
             get(get_maintenance_mode).post(set_maintenance_mode),
         )
+        .route("/api/v1/admin/cache/stats", get(admin_cache_stats))
+        .route("/api/v1/admin/cache/invalidate", post(admin_cache_invalidate))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
 
@@ -820,5 +822,91 @@ pub async fn set_maintenance_mode(
     }
     Ok(Json(MaintenanceModeDto {
         enabled: payload.enabled,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CacheStatsDto {
+    pub redis_connected: bool,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub cache_coalesced: u64,
+    pub hit_ratio_pct: f64,
+}
+
+pub async fn admin_cache_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<CacheStatsDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let hits = state.metrics.cache_hits.load(std::sync::atomic::Ordering::Relaxed);
+    let misses = state.metrics.cache_misses.load(std::sync::atomic::Ordering::Relaxed);
+    let coalesced = state.metrics.cache_coalesced.load(std::sync::atomic::Ordering::Relaxed);
+    let total = hits + misses;
+    let hit_ratio_pct = if total > 0 {
+        ((hits as f64 / total as f64) * 10_000.0).round() / 100.0
+    } else {
+        100.0
+    };
+
+    Ok(Json(CacheStatsDto {
+        redis_connected: state.redis.is_some(),
+        cache_hits: hits,
+        cache_misses: misses,
+        cache_coalesced: coalesced,
+        hit_ratio_pct,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct InvalidateCacheRequest {
+    pub prefix: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InvalidateCacheResponse {
+    pub prefix: String,
+    pub invalidated: bool,
+}
+
+pub async fn admin_cache_invalidate(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<InvalidateCacheRequest>,
+) -> Result<Json<InvalidateCacheResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let prefix = payload.prefix.trim().to_string();
+    if prefix.len() < 2 || prefix.len() > 64 {
+        return Err(AppError::BadRequest(
+            "prefix must be 2..64 characters".to_string(),
+        ));
+    }
+    let invalidated = if let Some(redis) = &state.redis {
+        redis.invalidate_prefix(&prefix).await;
+        true
+    } else {
+        false
+    };
+    if let Some(pool) = &state.db {
+        record_audit_log(
+            pool,
+            auth.user_id,
+            &auth.role,
+            "cache.invalidated",
+            "redis",
+            None,
+            serde_json::json!({ "prefix": prefix }),
+            None,
+        )
+        .await;
+    }
+
+    Ok(Json(InvalidateCacheResponse {
+        prefix,
+        invalidated,
     }))
 }

@@ -93,6 +93,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/products/{id}/feature",
             patch(toggle_product_featured),
         )
+        .route(
+            "/api/v1/seller/products/{id}/tags",
+            axum::routing::put(set_product_tags),
+        )
+        .route("/api/v1/tags/popular", get(list_popular_tags))
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -114,6 +119,7 @@ pub struct ProductListQuery {
     pub max_price: Option<i64>,
     pub in_stock: Option<bool>,
     pub featured: Option<bool>,
+    pub tag: Option<String>,
     pub sort: Option<String>,
 }
 
@@ -336,6 +342,12 @@ pub async fn list_products(
 
     let in_stock_only = query.in_stock.unwrap_or(false);
     let featured_only = query.featured.unwrap_or(false);
+    let clean_tag = query
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase());
     let is_default_query = page == 1
         && page_size == 20
         && query.cursor.is_none()
@@ -346,6 +358,7 @@ pub async fn list_products(
         && query.max_price.is_none()
         && !in_stock_only
         && !featured_only
+        && clean_tag.is_none()
         && sort == "newest";
 
     if is_default_query {
@@ -464,8 +477,9 @@ pub async fn list_products(
           AND ($7::uuid IS NULL OR id < $7)
           AND ($8::bool IS NOT TRUE OR stock > 0)
           AND ($9::bool IS NOT TRUE OR is_featured = TRUE)
+          AND ($10::text IS NULL OR EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = products.id AND pt.tag = $10))
         ORDER BY {order_clause}
-        LIMIT $10 OFFSET $11
+        LIMIT $11 OFFSET $12
         "#
     );
 
@@ -480,6 +494,7 @@ pub async fn list_products(
         .bind(query.cursor)
         .bind(in_stock_only)
         .bind(featured_only)
+        .bind(&clean_tag)
         .bind(page_size + 1)
         .bind(effective_offset)
         .fetch_all(pool)
@@ -508,6 +523,7 @@ pub async fn list_products(
           AND ($6::bigint IS NULL OR price_cents <= $6)
           AND ($7::bool IS NOT TRUE OR stock > 0)
           AND ($8::bool IS NOT TRUE OR is_featured = TRUE)
+          AND ($9::text IS NULL OR EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = products.id AND pt.tag = $9))
         "#,
     )
     .bind(&raw_q)
@@ -518,6 +534,7 @@ pub async fn list_products(
     .bind(query.max_price)
     .bind(in_stock_only)
     .bind(featured_only)
+    .bind(&clean_tag)
     .fetch_one(pool)
     .await?;
 
@@ -2816,4 +2833,102 @@ pub async fn toggle_product_featured(
         product_id,
         is_featured: payload.is_featured,
     }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SetProductTagsRequest {
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProductTagsResponse {
+    pub product_id: Uuid,
+    pub tags: Vec<String>,
+}
+
+pub async fn set_product_tags(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<SetProductTagsRequest>,
+) -> Result<Json<ProductTagsResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let mut clean: Vec<String> = payload
+        .tags
+        .into_iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| t.len() >= 2 && t.len() <= 32)
+        .take(10)
+        .collect();
+    clean.sort();
+    clean.dedup();
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM product_tags WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+    for tag in &clean {
+        sqlx::query(
+            "INSERT INTO product_tags (product_id, tag) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(product_id)
+        .bind(tag)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    Ok(Json(ProductTagsResponse {
+        product_id,
+        tags: clean,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct PopularTagDto {
+    pub tag: String,
+    pub product_count: i64,
+}
+
+pub async fn list_popular_tags(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<PopularTagDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, PopularTagDto>(
+        r#"
+        SELECT pt.tag, COUNT(*)::BIGINT AS product_count
+        FROM product_tags pt
+        JOIN products p ON p.id = pt.product_id
+        WHERE p.is_active = TRUE
+        GROUP BY pt.tag
+        ORDER BY product_count DESC, pt.tag ASC
+        LIMIT 20
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
