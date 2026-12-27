@@ -110,6 +110,18 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const runtimeInfo = useQuery({
+    queryKey: ['admin-runtime-info', token],
+    queryFn: () =>
+      apiRequest<{
+        app_env: string
+        crate_version: string
+        error_rate_5xx_pct: number
+      }>('/api/v1/admin/system/runtime', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const maintenance = useQuery({
     queryKey: ['system-maintenance'],
     queryFn: () => apiRequest<{ enabled: boolean }>('/api/v1/admin/system/maintenance'),
@@ -461,6 +473,12 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-rose-300">
                   Sec: {securitySummary.data.blocked_ips_count} IP bans ·{' '}
                   {securitySummary.data.failed_logins_24h} failed logins (24h)
+                </span>
+              )}
+              {runtimeInfo.data && (
+                <span className="font-mono text-slate-300">
+                  v{runtimeInfo.data.crate_version} ({runtimeInfo.data.app_env}) · 5xx:{' '}
+                  {runtimeInfo.data.error_rate_5xx_pct}%
                 </span>
               )}
               {isSellerOrAdmin && maintenance.data && (

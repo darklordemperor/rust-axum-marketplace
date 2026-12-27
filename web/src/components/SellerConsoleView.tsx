@@ -368,6 +368,20 @@ export function SellerConsoleView({ token }: Props) {
       }>('/api/v1/seller/analytics/abandoned-carts', { token }),
   })
 
+  const taxSummary = useQuery({
+    queryKey: ['seller-tax-summary', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          month: string
+          order_count: number
+          gross_cents: number
+          vat_7pct_cents: number
+          net_payout_cents: number
+        }[]
+      >('/api/v1/seller/analytics/tax-summary', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1954,6 +1968,17 @@ export function SellerConsoleView({ token }: Props) {
               </span>
             )}
           </div>
+          {taxSummary.data && taxSummary.data.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-800 pt-2 font-mono text-[11px] text-slate-400">
+              {taxSummary.data.slice(0, 3).map((m) => (
+                <span key={m.month} className="rounded bg-slate-950/60 px-2 py-1">
+                  {m.month}: Gross {(m.gross_cents / 100).toLocaleString()} · VAT{' '}
+                  {(m.vat_7pct_cents / 100).toLocaleString()} · Net{' '}
+                  {(m.net_payout_cents / 100).toLocaleString()} THB
+                </span>
+              ))}
+            </div>
+          )}
         </section>
       )}
     </div>

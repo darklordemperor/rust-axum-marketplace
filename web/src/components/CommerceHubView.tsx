@@ -148,6 +148,21 @@ export function CommerceHubView({ token, role }: Props) {
     enabled: Boolean(token),
   })
 
+  const redeemPoints = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/wallet/redeem-points', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ points: 100 }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Redeemed 100 pts → +10 THB' })
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Redeem Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -465,10 +480,24 @@ export function CommerceHubView({ token, role }: Props) {
                   </p>
                 </div>
                 <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                  <p className="text-[11px] text-slate-400">Loyalty Points</p>
-                  <p className="font-mono text-lg font-bold text-amber-300">
-                    {wallet.data?.points ?? 0} pts
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] text-slate-400">Loyalty Points</p>
+                      <p className="font-mono text-lg font-bold text-amber-300">
+                        {wallet.data?.points ?? 0} pts
+                      </p>
+                    </div>
+                    {(wallet.data?.points ?? 0) >= 100 && (
+                      <button
+                        type="button"
+                        disabled={redeemPoints.isPending}
+                        onClick={() => redeemPoints.mutate()}
+                        className="rounded bg-amber-500/20 px-2 py-1 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/30"
+                      >
+                        Redeem 100 → 10 THB
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
               {loyaltyTier.data && (

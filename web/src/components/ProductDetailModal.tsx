@@ -169,6 +169,14 @@ export function ProductDetailModal({
       notifyToast({ title: 'Vote Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const priceHistory = useQuery({
+    queryKey: ['product-price-history', product.id],
+    queryFn: () =>
+      apiRequest<
+        { id: string; old_price_cents: number; new_price_cents: number; changed_at: string }[]
+      >(`/api/v1/products/${product.id}/price-history`),
+  })
+
   const variants = useQuery({
     queryKey: ['variants', product.id],
     queryFn: () =>
@@ -318,6 +326,23 @@ export function ProductDetailModal({
             >
               Set Price Alert
             </button>
+          </div>
+        )}
+
+        {priceHistory.data && priceHistory.data.length > 0 && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-1 font-semibold text-slate-200">Recent Price Changes</p>
+            <div className="flex flex-wrap gap-2 font-mono text-[11px] text-slate-400">
+              {priceHistory.data.slice(0, 4).map((h) => (
+                <span key={h.id} className="rounded bg-slate-900 px-2 py-0.5">
+                  {(h.old_price_cents / 100).toLocaleString()} →{' '}
+                  <strong className="text-emerald-300">
+                    {(h.new_price_cents / 100).toLocaleString()}
+                  </strong>{' '}
+                  {product.currency}
+                </span>
+              ))}
+            </div>
           </div>
         )}
 
