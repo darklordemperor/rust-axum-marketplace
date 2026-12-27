@@ -185,6 +185,81 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
       notifyToast({ title: 'Password Change Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const tickets = useQuery({
+    queryKey: ['support-tickets', token],
+    queryFn: () =>
+      apiRequest<{ id: string; subject: string; category: string; status: string; created_at: string }[]>(
+        '/api/v1/tickets',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
+  const [ticketSubj, setTicketSubj] = useState('')
+  const [ticketBody, setTicketBody] = useState('')
+  const createTicket = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/tickets', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ subject: ticketSubj, category: 'general', message: ticketBody }),
+      }),
+    onSuccess: () => {
+      setTicketSubj('')
+      setTicketBody('')
+      notifyToast({ title: 'Support Ticket Opened' })
+      void queryClient.invalidateQueries({ queryKey: ['support-tickets'] })
+    },
+  })
+
+  const loginHistory = useQuery({
+    queryKey: ['auth-login-history', token],
+    queryFn: () =>
+      apiRequest<{ id: string; ip_address: string; outcome: string; created_at: string }[]>(
+        '/api/v1/auth/login-history',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
+  const [taxEntity, setTaxEntity] = useState('')
+  const [taxId, setTaxId] = useState('')
+  const [taxAddr, setTaxAddr] = useState('')
+  const saveTaxProfile = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/auth/me/tax-profile', {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({
+          entity_name: taxEntity,
+          tax_id: taxId,
+          branch_code: '00000',
+          billing_address: taxAddr,
+        }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Tax Invoice Profile Saved' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Tax Profile Error', subtitle: e.message, tone: 'error' }),
+  })
+
+  const invalidateCache = useMutation({
+    mutationFn: (prefix: string) =>
+      apiRequest<{ prefix: string; invalidated: boolean }>('/api/v1/admin/cache/invalidate', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ prefix }),
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: `Cache Flushed (${res.prefix})`,
+        subtitle: res.invalidated ? 'Redis prefix cleared' : 'Redis not connected',
+        tone: 'info',
+      })
+    },
+  })
+
   const revokeSession = useMutation({
     mutationFn: (id: string) =>
       apiRequest<void>(`/api/v1/auth/sessions/${id}`, { method: 'DELETE', token }),
@@ -644,8 +719,116 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
               </li>
             ))}
           </ul>
+          {isSellerOrAdmin && (
+            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
+              {['catalog:', 'shop:', 'facets:'].map((prefix) => (
+                <button
+                  key={prefix}
+                  type="button"
+                  onClick={() => invalidateCache.mutate(prefix)}
+                  className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 font-mono text-[11px] text-amber-300 hover:bg-slate-800"
+                >
+                  Flush {prefix}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
+
+      {/* Batch 19: Support Tickets, Tax Invoice Profile & Login Audit History */}
+      {token && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Support Tickets ({tickets.data?.length ?? 0})
+            </h3>
+            <div className="space-y-2">
+              <input
+                value={ticketSubj}
+                onChange={(e) => setTicketSubj(e.target.value)}
+                placeholder="Ticket subject..."
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <div className="flex gap-2">
+                <input
+                  value={ticketBody}
+                  onChange={(e) => setTicketBody(e.target.value)}
+                  placeholder="Describe your issue..."
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={ticketSubj.trim().length < 3 || ticketBody.trim().length < 3 || createTicket.isPending}
+                  onClick={() => createTicket.mutate()}
+                  className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Open Ticket
+                </button>
+              </div>
+            </div>
+            <ul className="space-y-1.5 text-xs">
+              {tickets.data?.slice(0, 5).map((t) => (
+                <li
+                  key={t.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-1.5"
+                >
+                  <span className="truncate text-slate-200">{t.subject}</span>
+                  <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[10px] uppercase text-sky-300">
+                    {t.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Tax Invoice Profile &amp; Recent Login History
+            </h3>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <input
+                value={taxEntity}
+                onChange={(e) => setTaxEntity(e.target.value)}
+                placeholder="Company / Full Name"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5"
+              />
+              <input
+                value={taxId}
+                onChange={(e) => setTaxId(e.target.value)}
+                placeholder="13-digit Tax ID"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono"
+              />
+              <input
+                value={taxAddr}
+                onChange={(e) => setTaxAddr(e.target.value)}
+                placeholder="Registered billing address"
+                className="col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5"
+              />
+              <button
+                type="button"
+                disabled={taxEntity.trim().length < 2 || taxId.trim().length < 10 || saveTaxProfile.isPending}
+                onClick={() => saveTaxProfile.mutate()}
+                className="col-span-2 rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Tax Profile
+              </button>
+            </div>
+            {loginHistory.data && loginHistory.data.length > 0 && (
+              <ul className="space-y-1 border-t border-slate-800 pt-2 text-[11px] font-mono">
+                {loginHistory.data.slice(0, 4).map((h) => (
+                  <li key={h.id} className="flex justify-between text-slate-400">
+                    <span>
+                      {h.ip_address} · {h.outcome}
+                    </span>
+                    <span>{new Date(h.created_at).toLocaleString()}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   )
 }

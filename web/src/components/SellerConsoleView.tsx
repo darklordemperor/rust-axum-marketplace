@@ -322,6 +322,29 @@ export function SellerConsoleView({ token }: Props) {
       }>('/api/v1/admin/analytics/top-searches', { token }),
   })
 
+  const fulfillmentSla = useQuery({
+    queryKey: ['seller-fulfillment-sla', token],
+    queryFn: () =>
+      apiRequest<{
+        shipped_orders: number
+        pending_shipment_orders: number
+        avg_hours_to_ship: number
+        on_time_24h_pct: number
+      }>('/api/v1/seller/analytics/fulfillment-sla', { token }),
+  })
+
+  const webhookHealth = useQuery({
+    queryKey: ['seller-webhook-health', token],
+    queryFn: () =>
+      apiRequest<{
+        active_webhooks: number
+        disabled_webhooks: number
+        total_deliveries: number
+        success_rate_pct: number
+        avg_latency_ms: number
+      }>('/api/v1/seller/webhooks/health', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1847,6 +1870,41 @@ export function SellerConsoleView({ token }: Props) {
             </div>
           </div>
         </section>
+      </div>
+
+      {/* Batch 19: Fulfillment SLA & Webhook Delivery Health */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        {fulfillmentSla.data && (
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-xs space-y-1.5">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Seller Fulfillment SLA Performance
+            </h3>
+            <p className="font-mono text-emerald-300">
+              On-Time (&le;24h): {fulfillmentSla.data.on_time_24h_pct}% · Avg Ship Time:{' '}
+              {fulfillmentSla.data.avg_hours_to_ship}h
+            </p>
+            <p className="text-slate-400">
+              Shipped: {fulfillmentSla.data.shipped_orders} · Pending Shipment:{' '}
+              {fulfillmentSla.data.pending_shipment_orders}
+            </p>
+          </section>
+        )}
+        {webhookHealth.data && (
+          <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-xs space-y-1.5">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Outbound Webhook Delivery Health
+            </h3>
+            <p className="font-mono text-sky-300">
+              Success Rate: {webhookHealth.data.success_rate_pct}% · Avg Latency:{' '}
+              {webhookHealth.data.avg_latency_ms}ms
+            </p>
+            <p className="text-slate-400">
+              Active: {webhookHealth.data.active_webhooks} · Auto-Disabled:{' '}
+              {webhookHealth.data.disabled_webhooks} · Deliveries:{' '}
+              {webhookHealth.data.total_deliveries}
+            </p>
+          </section>
+        )}
       </div>
     </div>
   )
