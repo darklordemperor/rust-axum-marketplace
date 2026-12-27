@@ -152,6 +152,19 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/executive-summary",
             get(get_executive_summary),
         )
+        // Batch 21: Auctions, Recurring Subscriptions & Affiliate Links
+        .route("/api/v1/auctions", get(list_auctions).post(create_auction))
+        .route("/api/v1/auctions/{id}/bid", post(place_auction_bid))
+        .route(
+            "/api/v1/subscriptions",
+            get(list_my_subscriptions).post(create_subscription),
+        )
+        .route("/api/v1/subscriptions/{id}", patch(update_subscription_status))
+        .route(
+            "/api/v1/affiliates/links",
+            get(list_my_affiliate_links).post(create_affiliate_link),
+        )
+        .route("/api/v1/affiliates/r/{code}", get(resolve_affiliate_link))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -3684,4 +3697,428 @@ pub async fn get_executive_summary(
         open_tickets,
         open_reports,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductAuctionDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub product_id: Uuid,
+    pub product_title: String,
+    pub start_price_cents: i64,
+    pub current_price_cents: i64,
+    pub min_increment_cents: i64,
+    pub highest_bidder_id: Option<Uuid>,
+    pub ends_at: DateTime<Utc>,
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAuctionRequest {
+    pub product_id: Uuid,
+    pub start_price_cents: i64,
+    #[serde(default = "default_bid_inc")]
+    pub min_increment_cents: i64,
+    #[serde(default = "default_auction_hours")]
+    pub duration_hours: i64,
+}
+
+fn default_bid_inc() -> i64 {
+    1000
+}
+
+fn default_auction_hours() -> i64 {
+    24
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PlaceBidRequest {
+    pub amount_cents: i64,
+}
+
+pub async fn list_auctions(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ProductAuctionDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductAuctionDto>(
+        r#"
+        SELECT a.id, a.shop_id, a.product_id, p.title AS product_title,
+               a.start_price_cents, a.current_price_cents, a.min_increment_cents,
+               a.highest_bidder_id, a.ends_at, a.status
+        FROM product_auctions a
+        JOIN products p ON p.id = a.product_id
+        WHERE a.status = 'active' AND a.ends_at > NOW()
+        ORDER BY a.ends_at ASC
+        LIMIT 25
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_auction(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateAuctionRequest>,
+) -> Result<(StatusCode, Json<ProductAuctionDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.start_price_cents <= 0 || payload.min_increment_cents <= 0 {
+        return Err(AppError::BadRequest(
+            "start_price_cents and min_increment_cents must be positive".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let prod: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT p.shop_id, s.owner_id, p.title FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(payload.product_id)
+    .fetch_optional(pool)
+    .await?;
+    let (shop_id, owner_id, product_title) =
+        prod.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let id = Uuid::now_v7();
+    let ends_at = Utc::now() + chrono::Duration::hours(payload.duration_hours.clamp(1, 168));
+    sqlx::query(
+        r#"
+        INSERT INTO product_auctions (id, shop_id, product_id, start_price_cents, current_price_cents, min_increment_cents, ends_at, status)
+        VALUES ($1, $2, $3, $4, $4, $5, $6, 'active')
+        "#,
+    )
+    .bind(id)
+    .bind(shop_id)
+    .bind(payload.product_id)
+    .bind(payload.start_price_cents)
+    .bind(payload.min_increment_cents)
+    .bind(ends_at)
+    .execute(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ProductAuctionDto {
+            id,
+            shop_id,
+            product_id: payload.product_id,
+            product_title,
+            start_price_cents: payload.start_price_cents,
+            current_price_cents: payload.start_price_cents,
+            min_increment_cents: payload.min_increment_cents,
+            highest_bidder_id: None,
+            ends_at,
+            status: "active".to_string(),
+        }),
+    ))
+}
+
+pub async fn place_auction_bid(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(auction_id): Path<Uuid>,
+    Json(payload): Json<PlaceBidRequest>,
+) -> Result<Json<ProductAuctionDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(i64, i64, DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT current_price_cents, min_increment_cents, ends_at, status FROM product_auctions WHERE id = $1 FOR UPDATE",
+    )
+    .bind(auction_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (cur_price, min_inc, ends_at, status) =
+        row.ok_or_else(|| AppError::NotFound("auction not found".to_string()))?;
+    if status != "active" || ends_at <= Utc::now() {
+        return Err(AppError::Conflict("auction has already ended".to_string()));
+    }
+    let min_allowed = cur_price + min_inc;
+    if payload.amount_cents < min_allowed {
+        return Err(AppError::BadRequest(format!(
+            "bid must be at least {min_allowed} cents"
+        )));
+    }
+
+    sqlx::query(
+        "INSERT INTO auction_bids (id, auction_id, bidder_id, amount_cents) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auction_id)
+    .bind(auth.user_id)
+    .bind(payload.amount_cents)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE product_auctions SET current_price_cents = $1, highest_bidder_id = $2 WHERE id = $3",
+    )
+    .bind(payload.amount_cents)
+    .bind(auth.user_id)
+    .bind(auction_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let dto = sqlx::query_as::<_, ProductAuctionDto>(
+        r#"
+        SELECT a.id, a.shop_id, a.product_id, p.title AS product_title,
+               a.start_price_cents, a.current_price_cents, a.min_increment_cents,
+               a.highest_bidder_id, a.ends_at, a.status
+        FROM product_auctions a
+        JOIN products p ON p.id = a.product_id
+        WHERE a.id = $1
+        "#,
+    )
+    .bind(auction_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SubscriptionDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub product_title: String,
+    pub quantity: i32,
+    pub interval_days: i32,
+    pub status: String,
+    pub next_run_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateSubscriptionRequest {
+    pub product_id: Uuid,
+    #[serde(default = "default_sub_qty")]
+    pub quantity: i32,
+    #[serde(default = "default_sub_days")]
+    pub interval_days: i32,
+}
+
+fn default_sub_qty() -> i32 {
+    1
+}
+
+fn default_sub_days() -> i32 {
+    30
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateSubscriptionRequest {
+    pub status: String,
+}
+
+pub async fn list_my_subscriptions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SubscriptionDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SubscriptionDto>(
+        r#"
+        SELECT s.id, s.product_id, p.title AS product_title, s.quantity, s.interval_days, s.status, s.next_run_at
+        FROM product_subscriptions s
+        JOIN products p ON p.id = s.product_id
+        WHERE s.user_id = $1
+        ORDER BY s.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_subscription(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateSubscriptionRequest>,
+) -> Result<(StatusCode, Json<SubscriptionDto>), AppError> {
+    if payload.quantity <= 0 || !(7..=180).contains(&payload.interval_days) {
+        return Err(AppError::BadRequest(
+            "quantity must be positive and interval_days between 7 and 180".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let title: Option<String> = sqlx::query_scalar("SELECT title FROM products WHERE id = $1")
+        .bind(payload.product_id)
+        .fetch_optional(pool)
+        .await?;
+    let product_title = title.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    let id = Uuid::now_v7();
+    let next_run_at = Utc::now() + chrono::Duration::days(i64::from(payload.interval_days));
+    sqlx::query(
+        "INSERT INTO product_subscriptions (id, user_id, product_id, quantity, interval_days, status, next_run_at) VALUES ($1, $2, $3, $4, $5, 'active', $6)",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(payload.product_id)
+    .bind(payload.quantity)
+    .bind(payload.interval_days)
+    .bind(next_run_at)
+    .execute(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(SubscriptionDto {
+            id,
+            product_id: payload.product_id,
+            product_title,
+            quantity: payload.quantity,
+            interval_days: payload.interval_days,
+            status: "active".to_string(),
+            next_run_at,
+        }),
+    ))
+}
+
+pub async fn update_subscription_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(sub_id): Path<Uuid>,
+    Json(payload): Json<UpdateSubscriptionRequest>,
+) -> Result<Json<SubscriptionDto>, AppError> {
+    let st = payload.status.trim().to_lowercase();
+    if !matches!(st.as_str(), "active" | "paused" | "cancelled") {
+        return Err(AppError::BadRequest(
+            "status must be active, paused, or cancelled".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let updated = sqlx::query(
+        "UPDATE product_subscriptions SET status = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3",
+    )
+    .bind(&st)
+    .bind(sub_id)
+    .bind(auth.user_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound("subscription not found".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, SubscriptionDto>(
+        r#"
+        SELECT s.id, s.product_id, p.title AS product_title, s.quantity, s.interval_days, s.status, s.next_run_at
+        FROM product_subscriptions s
+        JOIN products p ON p.id = s.product_id
+        WHERE s.id = $1
+        "#,
+    )
+    .bind(sub_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AffiliateLinkDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub code: String,
+    pub commission_pct: i32,
+    pub clicks: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAffiliateLinkRequest {
+    pub product_id: Uuid,
+}
+
+pub async fn list_my_affiliate_links(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<AffiliateLinkDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, AffiliateLinkDto>(
+        "SELECT id, product_id, code, commission_pct, clicks, created_at FROM affiliate_links WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_affiliate_link(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateAffiliateLinkRequest>,
+) -> Result<(StatusCode, Json<AffiliateLinkDto>), AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let id = Uuid::now_v7();
+    let raw = id.simple().to_string().to_uppercase();
+    let code = format!("AFF-{}", &raw[raw.len() - 8..]);
+
+    let dto = sqlx::query_as::<_, AffiliateLinkDto>(
+        "INSERT INTO affiliate_links (id, user_id, product_id, code, commission_pct) VALUES ($1, $2, $3, $4, 5) RETURNING id, product_id, code, commission_pct, clicks, created_at",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(payload.product_id)
+    .bind(&code)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn resolve_affiliate_link(
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+) -> Result<Json<AffiliateLinkDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, AffiliateLinkDto>(
+        "UPDATE affiliate_links SET clicks = clicks + 1 WHERE UPPER(code) = UPPER($1) RETURNING id, product_id, code, commission_pct, clicks, created_at",
+    )
+    .bind(code.trim())
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("affiliate link not found".to_string()))?;
+
+    Ok(Json(dto))
 }

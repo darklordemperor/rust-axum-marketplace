@@ -45,6 +45,18 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/fulfillment-sla",
             get(get_seller_fulfillment_sla),
         )
+        .route(
+            "/api/v1/seller/analytics/abandoned-carts",
+            get(get_abandoned_cart_analytics),
+        )
+        .route(
+            "/api/v1/seller/warehouses",
+            get(list_seller_warehouses).post(create_seller_warehouse),
+        )
+        .route(
+            "/api/v1/seller/warehouses/{id}/stock",
+            put(upsert_warehouse_stock),
+        )
 }
 
 #[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
@@ -976,5 +988,237 @@ pub async fn get_seller_fulfillment_sla(
         pending_shipment_orders,
         avg_hours_to_ship: (avg_hours * 100.0).round() / 100.0,
         on_time_24h_pct,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WarehouseDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub name: String,
+    pub region: String,
+    pub total_units: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateWarehouseRequest {
+    pub shop_id: Uuid,
+    pub name: String,
+    #[serde(default = "default_wh_region")]
+    pub region: String,
+}
+
+fn default_wh_region() -> String {
+    "Bangkok".to_string()
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertWarehouseStockRequest {
+    pub product_id: Uuid,
+    pub quantity: i32,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WarehouseStockDto {
+    pub warehouse_id: Uuid,
+    pub product_id: Uuid,
+    pub quantity: i32,
+}
+
+pub async fn list_seller_warehouses(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<WarehouseDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, WarehouseDto>(
+        r#"
+        SELECT
+            w.id,
+            w.shop_id,
+            w.name,
+            w.region,
+            COALESCE(SUM(ws.quantity), 0)::BIGINT AS total_units
+        FROM shop_warehouses w
+        JOIN shops s ON s.id = w.shop_id
+        LEFT JOIN warehouse_stock ws ON ws.warehouse_id = w.id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        GROUP BY w.id, w.shop_id, w.name, w.region
+        ORDER BY w.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_seller_warehouse(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateWarehouseRequest>,
+) -> Result<(StatusCode, Json<WarehouseDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let name = payload.name.trim().to_string();
+    if name.len() < 2 {
+        return Err(AppError::BadRequest(
+            "warehouse name must be at least 2 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let id = Uuid::now_v7();
+    let region = payload.region.trim().to_string();
+    sqlx::query("INSERT INTO shop_warehouses (id, shop_id, name, region) VALUES ($1, $2, $3, $4)")
+        .bind(id)
+        .bind(payload.shop_id)
+        .bind(&name)
+        .bind(&region)
+        .execute(pool)
+        .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(WarehouseDto {
+            id,
+            shop_id: payload.shop_id,
+            name,
+            region,
+            total_units: 0,
+        }),
+    ))
+}
+
+pub async fn upsert_warehouse_stock(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(warehouse_id): Path<Uuid>,
+    Json(payload): Json<UpsertWarehouseStockRequest>,
+) -> Result<Json<WarehouseStockDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.quantity < 0 {
+        return Err(AppError::BadRequest("quantity cannot be negative".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM shop_warehouses w JOIN shops s ON s.id = w.shop_id WHERE w.id = $1",
+    )
+    .bind(warehouse_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("warehouse not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this warehouse".to_string(),
+        ));
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO warehouse_stock (warehouse_id, product_id, quantity, updated_at)
+        VALUES ($1, $2, $3, NOW())
+        ON CONFLICT (warehouse_id, product_id)
+        DO UPDATE SET quantity = EXCLUDED.quantity, updated_at = NOW()
+        "#,
+    )
+    .bind(warehouse_id)
+    .bind(payload.product_id)
+    .bind(payload.quantity)
+    .execute(pool)
+    .await?;
+
+    Ok(Json(WarehouseStockDto {
+        warehouse_id,
+        product_id: payload.product_id,
+        quantity: payload.quantity,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AbandonedProductStat {
+    pub product_id: Uuid,
+    pub title: String,
+    pub carts_count: i64,
+    pub potential_cents: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AbandonedCartAnalyticsDto {
+    pub abandoned_carts_count: i64,
+    pub potential_revenue_cents: i64,
+    pub top_abandoned_products: Vec<AbandonedProductStat>,
+}
+
+pub async fn get_abandoned_cart_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<AbandonedCartAnalyticsDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (abandoned_carts_count, potential_revenue_cents): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(DISTINCT c.user_id)::BIGINT,
+            COALESCE(SUM(p.price_cents * c.quantity), 0)::BIGINT
+        FROM cart_items c
+        JOIN products p ON p.id = c.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let top_abandoned_products = sqlx::query_as::<_, AbandonedProductStat>(
+        r#"
+        SELECT
+            p.id AS product_id,
+            p.title,
+            COUNT(DISTINCT c.user_id)::BIGINT AS carts_count,
+            COALESCE(SUM(p.price_cents * c.quantity), 0)::BIGINT AS potential_cents
+        FROM cart_items c
+        JOIN products p ON p.id = c.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY p.id, p.title
+        ORDER BY potential_cents DESC
+        LIMIT 8
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(AbandonedCartAnalyticsDto {
+        abandoned_carts_count,
+        potential_revenue_cents,
+        top_abandoned_products,
     }))
 }

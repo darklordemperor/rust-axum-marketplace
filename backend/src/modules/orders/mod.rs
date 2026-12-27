@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/orders", get(list_my_orders))
         .route("/api/v1/orders/buy-again", get(list_buy_again_products))
         .route("/api/v1/orders/{id}/invoice", get(get_order_invoice))
+        .route("/api/v1/orders/{id}/timeline", get(get_order_timeline))
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -2970,4 +2971,96 @@ pub async fn list_buy_again_products(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OrderTimelineEventDto {
+    pub event: String,
+    pub detail: String,
+    pub occurred_at: DateTime<Utc>,
+}
+
+/// Chronological order lifecycle timeline aggregating order, shipment, return, and dispute events.
+pub async fn get_order_timeline(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<Vec<OrderTimelineEventDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    #[derive(FromRow)]
+    struct OrderTimelineMeta {
+        buyer_id: Uuid,
+        owner_id: Uuid,
+        status: String,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+
+    let order_row = sqlx::query_as::<_, OrderTimelineMeta>(
+        "SELECT o.buyer_id, s.owner_id, o.status, o.created_at, o.updated_at FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    let meta = order_row.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    let (buyer_id, owner_id, status, created_at, updated_at) = (
+        meta.buyer_id,
+        meta.owner_id,
+        meta.status,
+        meta.created_at,
+        meta.updated_at,
+    );
+    if buyer_id != auth.user_id && owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "cannot view timeline for this order".to_string(),
+        ));
+    }
+
+    let mut events = vec![OrderTimelineEventDto {
+        event: "order_created".to_string(),
+        detail: "Order placed".to_string(),
+        occurred_at: created_at,
+    }];
+    if status != "pending_payment" {
+        events.push(OrderTimelineEventDto {
+            event: format!("status_{status}"),
+            detail: format!("Order status updated to {status}"),
+            occurred_at: updated_at,
+        });
+    }
+
+    if let Some((reason, r_status, r_at)) = sqlx::query_as::<_, (String, String, DateTime<Utc>)>(
+        "SELECT reason, status, created_at FROM return_requests WHERE order_id = $1 LIMIT 1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?
+    {
+        events.push(OrderTimelineEventDto {
+            event: format!("return_{r_status}"),
+            detail: reason,
+            occurred_at: r_at,
+        });
+    }
+
+    if let Some((reason, d_status, d_at)) = sqlx::query_as::<_, (String, String, DateTime<Utc>)>(
+        "SELECT reason, status, created_at FROM order_disputes WHERE order_id = $1 LIMIT 1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?
+    {
+        events.push(OrderTimelineEventDto {
+            event: format!("dispute_{d_status}"),
+            detail: reason,
+            occurred_at: d_at,
+        });
+    }
+
+    events.sort_by_key(|e| e.occurred_at);
+    Ok(Json(events))
 }

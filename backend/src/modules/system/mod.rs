@@ -36,6 +36,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/cache/stats", get(admin_cache_stats))
         .route("/api/v1/admin/cache/invalidate", post(admin_cache_invalidate))
         .route("/api/v1/admin/system/dependencies", get(admin_dependencies_health))
+        .route("/api/v1/admin/security/summary", get(admin_security_summary))
+        .route("/api/v1/admin/db/vacuum-stats", get(admin_db_vacuum_stats))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
 }
 
@@ -951,4 +953,99 @@ pub async fn admin_dependencies_health(
         mailer_circuit: state.metrics.mailer_cb.state_label(),
         maintenance_mode: state.metrics.is_maintenance_mode(),
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SecuritySummaryDto {
+    pub auth_lockouts_total: u64,
+    pub refresh_reuse_detected_total: u64,
+    pub webhook_replays_blocked_total: u64,
+    pub high_risk_checkouts_total: u64,
+    pub blocked_ips_count: i64,
+    pub failed_logins_24h: i64,
+}
+
+pub async fn admin_security_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SecuritySummaryDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let blocked_ips_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM ip_rules WHERE action = 'block'")
+            .fetch_one(&pool)
+            .await?;
+    let failed_logins_24h: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM login_history WHERE outcome = 'failed' AND created_at >= NOW() - INTERVAL '24 hours'",
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(SecuritySummaryDto {
+        auth_lockouts_total: state
+            .metrics
+            .auth_lockouts_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        refresh_reuse_detected_total: state
+            .metrics
+            .refresh_reuse_detected_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        webhook_replays_blocked_total: state
+            .metrics
+            .webhook_replays_blocked_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        high_risk_checkouts_total: state
+            .metrics
+            .high_risk_checkouts_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        blocked_ips_count,
+        failed_logins_24h,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TableVacuumStatDto {
+    pub table_name: String,
+    pub live_tuples: i64,
+    pub dead_tuples: i64,
+    pub dead_tuple_pct: f64,
+    pub last_autovacuum: Option<DateTime<Utc>>,
+}
+
+pub async fn admin_db_vacuum_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TableVacuumStatDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TableVacuumStatDto>(
+        r#"
+        SELECT
+            relname::text AS table_name,
+            COALESCE(n_live_tup, 0)::BIGINT AS live_tuples,
+            COALESCE(n_dead_tup, 0)::BIGINT AS dead_tuples,
+            COALESCE(
+                ROUND(100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0), 2)::FLOAT8,
+                0.0
+            ) AS dead_tuple_pct,
+            last_autovacuum
+        FROM pg_stat_user_tables
+        ORDER BY n_dead_tup DESC, n_live_tup DESC
+        LIMIT 10
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
