@@ -172,6 +172,46 @@ export function CommerceHubView({ token, role }: Props) {
     enabled: Boolean(token),
   })
 
+  const flashPolls = useQuery({
+    queryKey: ['flash-polls'],
+    queryFn: () =>
+      apiRequest<{ id: string; question: string; votes_count: number; ends_at: string }[]>(
+        '/api/v1/polls',
+      ),
+  })
+
+  const votePoll = useMutation({
+    mutationFn: (pollId: string) =>
+      apiRequest(`/api/v1/polls/${pollId}/vote`, { method: 'POST', token }),
+    onSuccess: () => {
+      notifyToast({ title: 'Vote Recorded!' })
+      void queryClient.invalidateQueries({ queryKey: ['flash-polls'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Vote Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const [transferEmail, setTransferEmail] = useState('')
+  const [transferThb, setTransferThb] = useState('50')
+  const transferWallet = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/wallet/transfer', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          recipient_email: transferEmail.trim(),
+          amount_cents: Math.round(Number(transferThb) * 100),
+        }),
+      }),
+    onSuccess: () => {
+      setTransferEmail('')
+      notifyToast({ title: 'Wallet Credit Transferred', subtitle: `Sent ${transferThb} THB` })
+      void queryClient.invalidateQueries({ queryKey: ['wallet'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Transfer Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const adminUsers = useQuery({
     queryKey: ['admin-users', token, userSearch, userRoleFilter, userPage],
     queryFn: () => {
@@ -470,6 +510,33 @@ export function CommerceHubView({ token, role }: Props) {
               ))}
             </div>
           )}
+          {flashPolls.data && flashPolls.data.length > 0 && (
+            <div className="mt-4 border-t border-slate-800 pt-3 space-y-2 text-xs">
+              <p className="font-semibold text-amber-300">
+                Community Flash Polls ({flashPolls.data.length})
+              </p>
+              {flashPolls.data.slice(0, 3).map((poll) => (
+                <div
+                  key={poll.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                >
+                  <span className="truncate text-slate-200">
+                    {poll.question} ({poll.votes_count} votes)
+                  </span>
+                  {token && (
+                    <button
+                      type="button"
+                      disabled={votePoll.isPending}
+                      onClick={() => votePoll.mutate(poll.id)}
+                      className="shrink-0 rounded bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/30"
+                    >
+                      Vote
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
@@ -549,6 +616,29 @@ export function CommerceHubView({ token, role }: Props) {
                   ))}
                 </div>
               )}
+              <div className="flex flex-wrap gap-2 border-t border-slate-800 pt-2 text-xs">
+                <input
+                  value={transferEmail}
+                  onChange={(e) => setTransferEmail(e.target.value)}
+                  placeholder="Transfer to email..."
+                  className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  value={transferThb}
+                  onChange={(e) => setTransferThb(e.target.value)}
+                  className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={!transferEmail.trim() || transferWallet.isPending}
+                  onClick={() => transferWallet.mutate()}
+                  className="rounded bg-sky-500 px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Send THB
+                </button>
+              </div>
               <ul className="space-y-1.5 text-xs">
                 {wallet.data?.ledger.slice(0, 5).map((l) => (
                   <li

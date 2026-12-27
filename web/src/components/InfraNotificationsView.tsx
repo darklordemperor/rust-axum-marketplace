@@ -132,6 +132,17 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const trafficSummary = useQuery({
+    queryKey: ['admin-traffic-summary', token],
+    queryFn: () =>
+      apiRequest<{ avg_latency_ms: number; slow_queries_total: number }>(
+        '/api/v1/admin/system/traffic-summary',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const recordConsent = useMutation({
     mutationFn: (granted: boolean) =>
       apiRequest('/api/v1/auth/me/consents', {
@@ -515,6 +526,12 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-amber-300">
                   Top Table: {tableSizes.data[0].table_name} ({tableSizes.data[0].total_size_kb}{' '}
                   KB)
+                </span>
+              )}
+              {trafficSummary.data && (
+                <span className="font-mono text-sky-300">
+                  Avg Latency: {trafficSummary.data.avg_latency_ms}ms · Slow:{' '}
+                  {trafficSummary.data.slow_queries_total}
                 </span>
               )}
               {token && (

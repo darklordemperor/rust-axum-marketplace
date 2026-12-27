@@ -396,6 +396,15 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/seller/analytics/coupon-roi', { token }),
   })
 
+  const hourlyHeatmap = useQuery({
+    queryKey: ['seller-hourly-heatmap', token],
+    queryFn: () =>
+      apiRequest<{ hour_of_day: number; order_count: number; gmv_cents: number }[]>(
+        '/api/v1/seller/analytics/hourly-heatmap',
+        { token },
+      ),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -1998,6 +2007,15 @@ export function SellerConsoleView({ token }: Props) {
               {couponRoi.data.slice(0, 4).map((c) => (
                 <span key={c.coupon_code} className="rounded bg-emerald-950/30 px-2 py-1">
                   {c.coupon_code}: {c.redemptions}x · {c.roi_multiple}x ROI
+                </span>
+              ))}
+            </div>
+          )}
+          {hourlyHeatmap.data && hourlyHeatmap.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-sky-300">
+              {hourlyHeatmap.data.slice(0, 8).map((h) => (
+                <span key={h.hour_of_day} className="rounded bg-sky-950/40 px-2 py-0.5">
+                  {String(h.hour_of_day).padStart(2, '0')}:00 ({h.order_count} ord)
                 </span>
               ))}
             </div>

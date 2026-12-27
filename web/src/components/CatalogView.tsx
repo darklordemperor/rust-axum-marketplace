@@ -100,6 +100,9 @@ export function CatalogView({
 
   const openProduct = (p: ProductSummary) => {
     trackFunnelEvent('view_product', { productId: p.id, valueCents: p.price_cents })
+    if (token) {
+      void apiRequest(`/api/v1/products/${p.id}/view`, { method: 'POST', token }).catch(() => {})
+    }
     setSelectedProduct(p)
     setRecentlyViewed((prev) => {
       const next = [p, ...prev.filter((x) => x.id !== p.id)].slice(0, 6)
@@ -107,6 +110,14 @@ export function CatalogView({
       return next
     })
   }
+
+  const banners = useQuery({
+    queryKey: ['storefront-banners'],
+    queryFn: () =>
+      apiRequest<
+        { id: string; title: string; subtitle: string; cta_label: string; cta_url: string }[]
+      >('/api/v1/banners'),
+  })
 
   const toggleCompare = (p: ProductSummary) => {
     setCompareItems((prev) => {
@@ -275,6 +286,19 @@ export function CatalogView({
 
   return (
     <div className="space-y-5">
+      {banners.data && banners.data[0] && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-gradient-to-r from-emerald-950/60 via-slate-900 to-sky-950/50 px-5 py-3.5">
+          <div>
+            <p className="text-sm font-bold text-emerald-300">{banners.data[0].title}</p>
+            {banners.data[0].subtitle && (
+              <p className="text-xs text-slate-300">{banners.data[0].subtitle}</p>
+            )}
+          </div>
+          <span className="rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-200">
+            {banners.data[0].cta_label}
+          </span>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
