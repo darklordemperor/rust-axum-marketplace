@@ -5,10 +5,12 @@ import {
   CheckCircle2,
   Heart,
   LogOut,
+  Moon,
   Package,
   Search,
   ShoppingCart,
   Store,
+  Sun,
   UserCheck,
   X,
 } from 'lucide-react'
@@ -74,6 +76,9 @@ export default function App() {
   )
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteProduct, setPaletteProduct] = useState<ProductSummary | null>(null)
+  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
+    localStorage.getItem('marketplace_theme_v1') === 'light' ? 'light' : 'dark',
+  )
   const [locale, setLocale] = useState<Locale>('en')
   const [currency, setCurrency] = useState<DisplayCurrency>('THB')
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -133,6 +138,11 @@ export default function App() {
   useEffect(() => {
     syncUrlState({ tab: activeTab })
   }, [activeTab])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('marketplace_theme_v1', theme)
+  }, [theme])
 
   // Global Ctrl+K / Cmd+K Command Palette shortcut
   useEffect(() => {
@@ -461,6 +471,19 @@ export default function App() {
               <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[10px] text-slate-400">
                 Ctrl+K
               </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} mode`}
+              aria-label="Toggle color theme"
+              className="rounded-lg border border-slate-700 bg-slate-950 p-1.5 text-slate-200 hover:bg-slate-800"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-3.5 w-3.5 text-amber-300" />
+              ) : (
+                <Moon className="h-3.5 w-3.5 text-sky-400" />
+              )}
             </button>
             <button
               type="button"

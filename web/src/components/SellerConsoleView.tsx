@@ -50,6 +50,7 @@ export function SellerConsoleView({ token }: Props) {
   const [shipCarrier, setShipCarrier] = useState('Kerry Express')
   const [shipTracking, setShipTracking] = useState('')
   const [qaDrafts, setQaDrafts] = useState<Record<string, string>>({})
+  const [analyticsDays, setAnalyticsDays] = useState<7 | 30 | 90>(7)
 
   const [selectedShopId, setSelectedShopId] = useState('')
   const [prodTitle, setProdTitle] = useState('')
@@ -77,12 +78,12 @@ export function SellerConsoleView({ token }: Props) {
   const [errMsg, setErrMsg] = useState<string | null>(null)
 
   const breakdown = useQuery({
-    queryKey: ['seller-analytics-breakdown', token],
+    queryKey: ['seller-analytics-breakdown', token, analyticsDays],
     queryFn: () =>
       apiRequest<{
         daily_revenue: { day: string; orders: number; revenue_cents: number }[]
         top_products: { product_id: string; title: string; units_sold: number; revenue_cents: number }[]
-      }>('/api/v1/seller/analytics/breakdown', { token }),
+      }>(`/api/v1/seller/analytics/breakdown?days=${analyticsDays}`, { token }),
   })
 
   const sellerReviews = useQuery({
@@ -197,7 +198,7 @@ export function SellerConsoleView({ token }: Props) {
   })
 
   const funnel = useQuery({
-    queryKey: ['analytics-funnel', token],
+    queryKey: ['analytics-funnel', token, analyticsDays],
     queryFn: () =>
       apiRequest<{
         views: number
@@ -208,7 +209,43 @@ export function SellerConsoleView({ token }: Props) {
         average_order_value_cents: number
         repeat_buyer_rate_pct: number
         top_categories: { category_name: string; orders_count: number; gmv_cents: number }[]
-      }>('/api/v1/admin/analytics/funnel', { token }),
+      }>(`/api/v1/admin/analytics/funnel?days=${analyticsDays}`, { token }),
+  })
+
+  const inventoryAlerts = useQuery({
+    queryKey: ['seller-inventory-alerts', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          shop_name: string
+          title: string
+          stock: number
+          low_stock_threshold: number
+          price_cents: number
+          currency: string
+        }[]
+      >('/api/v1/seller/inventory/alerts', { token }),
+  })
+
+  const quickRestock = useMutation({
+    mutationFn: ({ id, nextStock }: { id: string; nextStock: number }) =>
+      apiRequest(`/api/v1/products/${id}`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ stock: nextStock }),
+      }),
+    onSuccess: (_d, vars) => {
+      notifyToast({
+        title: 'Inventory Restocked',
+        subtitle: `Stock updated to ${vars.nextStock} (waitlist buyers alerted if restocked from 0)`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['seller-inventory-alerts'] })
+      void queryClient.invalidateQueries({ queryKey: ['products'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-analytics'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Restock Failed', subtitle: e.message, tone: 'error' }),
   })
 
   const answerQuestion = useMutation({
@@ -988,10 +1025,28 @@ export function SellerConsoleView({ token }: Props) {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
-          <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <BarChart3 className="h-4 w-4 text-emerald-400" />
-            7-Day Revenue Trend &amp; Top Selling Products
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <BarChart3 className="h-4 w-4 text-emerald-400" />
+              {analyticsDays}-Day Revenue Trend &amp; Top Selling Products
+            </h3>
+            <div className="flex gap-1">
+              {([7, 30, 90] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setAnalyticsDays(d)}
+                  className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                    analyticsDays === d
+                      ? 'bg-emerald-500/20 font-semibold text-emerald-300'
+                      : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {d}D
+                </button>
+              ))}
+            </div>
+          </div>
           {breakdown.data && (
             <>
               <div className="flex h-28 items-end gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
@@ -1088,6 +1143,59 @@ export function SellerConsoleView({ token }: Props) {
           )}
         </section>
       </div>
+
+      {/* Low-Stock & Out-of-Stock Quick Restock Alerts */}
+      {inventoryAlerts.data && inventoryAlerts.data.length > 0 && (
+        <section className="rounded-xl border border-amber-800/60 bg-amber-950/20 p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-amber-300">
+            Low-Stock &amp; Out-of-Stock Alerts ({inventoryAlerts.data.length})
+          </h3>
+          <ul className="space-y-2 text-xs">
+            {inventoryAlerts.data.slice(0, 8).map((item) => (
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2"
+              >
+                <div>
+                  <span className="font-semibold text-slate-100">{item.title}</span>{' '}
+                  <span className="text-slate-400">({item.shop_name})</span>
+                  <span
+                    className={`ml-2 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                      item.stock === 0
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    Stock: {item.stock} / min {item.low_stock_threshold}
+                  </span>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={quickRestock.isPending}
+                    onClick={() =>
+                      quickRestock.mutate({ id: item.id, nextStock: item.stock + 10 })
+                    }
+                    className="rounded bg-emerald-500/20 px-2 py-1 font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                  >
+                    +10
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickRestock.isPending}
+                    onClick={() =>
+                      quickRestock.mutate({ id: item.id, nextStock: item.stock + 50 })
+                    }
+                    className="rounded bg-sky-500/20 px-2 py-1 font-semibold text-sky-300 hover:bg-sky-500/30"
+                  >
+                    +50
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Conversion Funnel & Category GMV Analytics */}
       {funnel.data && (
