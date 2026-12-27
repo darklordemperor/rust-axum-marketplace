@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/2fa/disable", post(disable_2fa))
         .route("/api/v1/auth/sessions", get(list_active_sessions))
         .route("/api/v1/auth/sessions/{id}", delete(revoke_session))
+        .route("/api/v1/auth/logout-all", post(logout_all_sessions))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/me/export", get(export_my_data))
         .route("/api/v1/referrals/me", get(get_my_referrals))
@@ -1252,4 +1253,36 @@ pub async fn revoke_session(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LogoutAllResponse {
+    pub revoked_count: u64,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/logout-all",
+    tag = "Auth",
+    responses((status = 200, description = "Revoked all active refresh-token sessions for current user", body = LogoutAllResponse))
+)]
+pub async fn logout_all_sessions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<LogoutAllResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let res = sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(auth.user_id)
+    .execute(pool)
+    .await?;
+
+    Ok(Json(LogoutAllResponse {
+        revoked_count: res.rows_affected(),
+    }))
 }

@@ -24,6 +24,8 @@ pub fn router() -> Router<AppState> {
         .route("/metrics/prometheus", get(prometheus_metrics))
         .route("/api/v1/currency/rates", get(get_currency_rates))
         .route("/api/v1/system/outbox", get(list_outbox_events))
+        .route("/api/v1/admin/outbox/dead-letter", get(list_dead_letter_outbox))
+        .route("/api/v1/admin/outbox/replay", post(replay_dead_letter_outbox))
         .route("/api/v1/admin/outbox/{id}/retry", post(retry_outbox_event))
         .route("/api/v1/admin/db/status", get(admin_db_status))
         .route("/api/v1/uploads/product-image", post(upload_product_image))
@@ -529,6 +531,108 @@ pub async fn retry_outbox_event(
     .await;
 
     Ok(Json(row))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DeadLetterOutboxDto {
+    pub id: Uuid,
+    pub aggregate_type: String,
+    pub aggregate_id: Uuid,
+    pub topic: String,
+    pub event_type: String,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Admin Outbox Dead-Letter Inspector: lists failed outbox events waiting for operator intervention.
+pub async fn list_dead_letter_outbox(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DeadLetterOutboxDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, DeadLetterOutboxDto>(
+        r#"
+        SELECT id, aggregate_type, aggregate_id, topic, event_type, attempts, last_error, created_at
+        FROM outbox_events
+        WHERE status = 'dead_letter'
+        ORDER BY created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ReplayOutboxRequest {
+    pub ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReplayOutboxResponse {
+    pub replayed_count: u64,
+}
+
+/// Admin Outbox Bulk Replay: resets dead_letter events back to pending with attempts = 0.
+pub async fn replay_dead_letter_outbox(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<ReplayOutboxRequest>,
+) -> Result<Json<ReplayOutboxResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let res = if let Some(ids) = payload.ids.filter(|v| !v.is_empty()) {
+        sqlx::query(
+            r#"
+            UPDATE outbox_events
+            SET status = 'pending', attempts = 0, next_attempt_at = NOW(), last_error = NULL
+            WHERE status = 'dead_letter' AND id = ANY($1)
+            "#,
+        )
+        .bind(&ids)
+        .execute(pool)
+        .await?
+    } else {
+        sqlx::query(
+            r#"
+            UPDATE outbox_events
+            SET status = 'pending', attempts = 0, next_attempt_at = NOW(), last_error = NULL
+            WHERE status = 'dead_letter'
+            "#,
+        )
+        .execute(pool)
+        .await?
+    };
+
+    let replayed_count = res.rows_affected();
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "outbox.bulk_replayed",
+        "outbox_event",
+        None,
+        serde_json::json!({ "replayed_count": replayed_count }),
+        None,
+    )
+    .await;
+
+    Ok(Json(ReplayOutboxResponse { replayed_count }))
 }
 
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;

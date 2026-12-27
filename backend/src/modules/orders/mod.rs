@@ -535,6 +535,20 @@ pub async fn create_checkout(
         ));
     }
 
+    // Batch 16: Reject checkout if any participating shop is in Vacation Mode
+    let shop_ids_check: Vec<Uuid> = locked_products.iter().map(|p| p.shop_id).collect();
+    if let Some(vac_shop_name) = sqlx::query_scalar::<_, String>(
+        "SELECT name FROM shops WHERE id = ANY($1) AND is_vacation_mode = TRUE LIMIT 1",
+    )
+    .bind(&shop_ids_check)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        return Err(AppError::Conflict(format!(
+            "shop '{vac_shop_name}' is currently in vacation mode and not accepting orders"
+        )));
+    }
+
     // Optional flash-sale price overrides & variant stock checks
     let mut unit_price_override: BTreeMap<Uuid, i64> = BTreeMap::new();
     let mut variant_labels: BTreeMap<Uuid, String> = BTreeMap::new();
@@ -2079,13 +2093,13 @@ pub async fn cancel_my_order(
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT buyer_id, status FROM orders WHERE id = $1 FOR UPDATE")
+    let row: Option<(Uuid, Uuid, String, i64)> =
+        sqlx::query_as("SELECT buyer_id, shop_id, status, subtotal_cents FROM orders WHERE id = $1 FOR UPDATE")
             .bind(order_id)
             .fetch_optional(&mut *tx)
             .await?;
 
-    let (buyer_id, current_status) =
+    let (buyer_id, shop_id, current_status, subtotal_cents) =
         row.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
     if buyer_id != auth.user_id && auth.role != "admin" {
         return Err(AppError::Forbidden(
@@ -2135,11 +2149,43 @@ pub async fn cancel_my_order(
         .execute(&mut *tx)
         .await?;
 
+    // Batch 16: Automatic idempotent wallet refund when cancelling a paid order
+    if current_status == "paid" && subtotal_cents > 0 {
+        sqlx::query(
+            r#"
+            INSERT INTO wallet_accounts (user_id, balance_cents, points)
+            VALUES ($1, $2, 0)
+            ON CONFLICT (user_id)
+            DO UPDATE SET balance_cents = wallet_accounts.balance_cents + EXCLUDED.balance_cents, updated_at = NOW()
+            "#,
+        )
+        .bind(buyer_id)
+        .bind(subtotal_cents)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason)
+            VALUES ($1, $2, $3, 0, 'order_cancelled_refund')
+            "#,
+        )
+        .bind(Uuid::now_v7())
+        .bind(buyer_id)
+        .bind(subtotal_cents)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     let ev = serde_json::json!({
         "order_id": order_id,
         "buyer_id": buyer_id,
         "notification_title": "Order Cancelled",
-        "notification_body": format!("Order {} was cancelled and stock restored.", &order_id.to_string()[..8])
+        "notification_body": if current_status == "paid" {
+            format!("Order {} was cancelled, stock restored, and {} THB refunded to wallet.", &order_id.to_string()[..8], subtotal_cents / 100)
+        } else {
+            format!("Order {} was cancelled and stock restored.", &order_id.to_string()[..8])
+        }
     });
     enqueue_event(
         &mut tx,
@@ -2152,6 +2198,18 @@ pub async fn cancel_my_order(
     .await?;
 
     tx.commit().await?;
+
+    // Batch 16: Live outbound webhook dispatch (`order.cancelled`)
+    crate::modules::commerce::dispatch_shop_webhooks(
+        pool.clone(),
+        shop_id,
+        "order.cancelled",
+        serde_json::json!({
+            "order_id": order_id,
+            "previous_status": current_status,
+            "refunded_cents": if current_status == "paid" { subtotal_cents } else { 0 }
+        }),
+    );
 
     if let Some(redis) = &state.redis {
         redis.invalidate_prefix("catalog:products:default").await;

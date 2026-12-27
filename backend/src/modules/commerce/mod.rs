@@ -73,6 +73,10 @@ pub fn router() -> Router<AppState> {
             get(list_webhook_deliveries),
         )
         .route("/api/v1/seller/webhooks/{id}/test", post(test_shop_webhook))
+        .route(
+            "/api/v1/seller/webhooks/deliveries/{id}/retry",
+            post(retry_webhook_delivery),
+        )
         // Batch 14: Digital Gift Cards & B2B Merchant API Keys
         .route("/api/v1/gift-cards", post(create_gift_card))
         .route("/api/v1/gift-cards/redeem", post(redeem_gift_card))
@@ -1418,7 +1422,113 @@ pub async fn test_shop_webhook(
     .fetch_one(pool)
     .await?;
 
+    let succeeded = status_code.is_some_and(|c| (200..300).contains(&c));
+    record_webhook_delivery_outcome(pool, webhook_id, succeeded).await;
+
     Ok(Json(delivery))
+}
+
+/// Replay a failed or past webhook delivery on demand.
+pub async fn retry_webhook_delivery(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(delivery_id): Path<Uuid>,
+) -> Result<Json<WebhookDeliveryDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(Uuid, Uuid, String, String, String)> = sqlx::query_as(
+        r#"
+        SELECT d.webhook_id, s.owner_id, d.event_type, w.target_url, w.signing_secret
+        FROM webhook_deliveries d
+        JOIN shop_webhooks w ON w.id = d.webhook_id
+        JOIN shops s ON s.id = w.shop_id
+        WHERE d.id = $1
+        "#,
+    )
+    .bind(delivery_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let (webhook_id, owner_id, event_type, target_url, secret) =
+        row.ok_or_else(|| AppError::NotFound("webhook delivery not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this webhook delivery".to_string(),
+        ));
+    }
+
+    let body = serde_json::json!({
+        "event": event_type,
+        "replayed_from_delivery_id": delivery_id,
+        "timestamp": Utc::now().to_rfc3339()
+    })
+    .to_string();
+    let sig = sign_outbound_webhook(&secret, body.as_bytes());
+    let started = std::time::Instant::now();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap_or_default();
+
+    let (status_code, error_message) = match client
+        .post(&target_url)
+        .header("Content-Type", "application/json")
+        .header("X-Marketplace-Event", &event_type)
+        .header("X-Marketplace-Signature", sig)
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(resp) => (Some(i32::from(resp.status().as_u16())), None),
+        Err(err) => (None, Some(err.to_string())),
+    };
+    let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+
+    let delivery = sqlx::query_as::<_, WebhookDeliveryDto>(
+        r#"
+        INSERT INTO webhook_deliveries (id, webhook_id, event_type, status_code, latency_ms, error_message)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id, webhook_id, event_type, status_code, latency_ms, error_message, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(webhook_id)
+    .bind(&event_type)
+    .bind(status_code)
+    .bind(latency_ms)
+    .bind(&error_message)
+    .fetch_one(pool)
+    .await?;
+
+    let succeeded = status_code.is_some_and(|c| (200..300).contains(&c));
+    record_webhook_delivery_outcome(pool, webhook_id, succeeded).await;
+
+    Ok(Json(delivery))
+}
+
+async fn record_webhook_delivery_outcome(pool: &sqlx::PgPool, webhook_id: Uuid, succeeded: bool) {
+    if succeeded {
+        let _ = sqlx::query("UPDATE shop_webhooks SET consecutive_failures = 0 WHERE id = $1")
+            .bind(webhook_id)
+            .execute(pool)
+            .await;
+    } else {
+        let _ = sqlx::query(
+            r#"
+            UPDATE shop_webhooks
+            SET consecutive_failures = consecutive_failures + 1,
+                is_active = CASE WHEN consecutive_failures + 1 >= 5 THEN FALSE ELSE is_active END
+            WHERE id = $1
+            "#,
+        )
+        .bind(webhook_id)
+        .execute(pool)
+        .await;
+    }
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1747,6 +1857,9 @@ pub fn dispatch_shop_webhooks(
             .bind(error_message)
             .execute(&pool)
             .await;
+
+            let succeeded = status_code.is_some_and(|c| (200..300).contains(&c));
+            record_webhook_delivery_outcome(&pool, wh_id, succeeded).await;
         }
     });
 }

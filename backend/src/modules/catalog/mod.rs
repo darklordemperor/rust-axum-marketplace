@@ -306,7 +306,7 @@ pub async fn list_categories(
 pub async fn list_products(
     State(state): State<AppState>,
     Query(query): Query<ProductListQuery>,
-) -> Result<Json<ProductListResponse>, AppError> {
+) -> Result<Response, AppError> {
     let read_pool = state
         .read_db()
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
@@ -344,7 +344,16 @@ pub async fn list_products(
             {
                 state.metrics.inc_cache_hit();
                 cached.cached = true;
-                return Ok(Json(cached));
+                let next_cur = cached.next_cursor;
+                let mut response = Json(cached).into_response();
+                if let Some(cur) = next_cur
+                    && let Ok(val) = HeaderValue::from_str(&cur.to_string())
+                {
+                    response
+                        .headers_mut()
+                        .insert(axum::http::HeaderName::from_static("x-next-cursor"), val);
+                }
+                return Ok(response);
             }
             state.metrics.inc_cache_miss();
         }
@@ -407,7 +416,16 @@ pub async fn list_products(
         if coalesced {
             resp.cached = true;
         }
-        return Ok(Json(resp));
+        let next_cur = resp.next_cursor;
+        let mut response = Json(resp).into_response();
+        if let Some(cur) = next_cur
+            && let Ok(val) = HeaderValue::from_str(&cur.to_string())
+        {
+            response
+                .headers_mut()
+                .insert(axum::http::HeaderName::from_static("x-next-cursor"), val);
+        }
+        return Ok(response);
     }
 
     let order_clause = match sort {
@@ -500,7 +518,15 @@ pub async fn list_products(
         redis.set_json_ex(CATALOG_CACHE_KEY, &resp, 15).await;
     }
 
-    Ok(Json(resp))
+    let mut response = Json(resp).into_response();
+    if let Some(cur) = next_cursor
+        && let Ok(val) = HeaderValue::from_str(&cur.to_string())
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::HeaderName::from_static("x-next-cursor"), val);
+    }
+    Ok(response)
 }
 
 #[utoipa::path(

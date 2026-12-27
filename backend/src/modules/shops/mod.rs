@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ pub fn router() -> Router<AppState> {
             post(follow_shop).delete(unfollow_shop),
         )
         .route("/api/v1/shops/{id}/shipping", put(update_shipping_profile))
+        .route("/api/v1/seller/shop/settings", patch(update_shop_settings))
         .route("/api/v1/seller/analytics", get(seller_analytics))
         .route(
             "/api/v1/seller/analytics/breakdown",
@@ -30,6 +31,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/seller/analytics/top-buyers",
             get(list_seller_top_buyers),
+        )
+        .route(
+            "/api/v1/seller/analytics/product-velocity",
+            get(list_seller_product_velocity),
         )
 }
 
@@ -43,6 +48,8 @@ pub struct ShopDto {
     pub banner_url: Option<String>,
     pub status: String,
     pub is_verified: bool,
+    pub is_vacation_mode: bool,
+    pub announcement_text: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -125,7 +132,7 @@ pub async fn list_shops(State(state): State<AppState>) -> Result<Json<Vec<ShopDt
 
     let shops = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
         FROM shops
         WHERE status = 'active'
         ORDER BY created_at DESC
@@ -155,7 +162,7 @@ pub async fn list_my_shops(
 
     let shops = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
         FROM shops
         WHERE owner_id = $1 OR $2 = 'admin'
         ORDER BY created_at DESC
@@ -195,7 +202,7 @@ pub async fn get_shop_storefront(
 
     let shop = sqlx::query_as::<_, ShopDto>(
         r#"
-        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
         FROM shops
         WHERE slug = $1 AND status = 'active'
         "#,
@@ -407,7 +414,7 @@ pub async fn create_shop(
         r#"
         INSERT INTO shops (id, owner_id, name, slug, description, banner_url, status)
         VALUES ($1, $2, $3, $4, $5, $6, 'active')
-        RETURNING id, owner_id, name, slug, description, banner_url, status, is_verified, created_at
+        RETURNING id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
         "#,
     )
     .bind(Uuid::now_v7())
@@ -619,4 +626,143 @@ pub async fn list_seller_top_buyers(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateShopSettingsRequest {
+    pub shop_id: Uuid,
+    pub is_vacation_mode: bool,
+    pub announcement_text: Option<String>,
+}
+
+/// Update shop vacation mode and storefront announcement banner.
+pub async fn update_shop_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpdateShopSettingsRequest>,
+) -> Result<Json<ShopDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let clean_announcement = payload
+        .announcement_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(500).collect::<String>());
+
+    let shop = sqlx::query_as::<_, ShopDto>(
+        r#"
+        UPDATE shops
+        SET is_vacation_mode = $1, announcement_text = $2
+        WHERE id = $3
+        RETURNING id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
+        "#,
+    )
+    .bind(payload.is_vacation_mode)
+    .bind(&clean_announcement)
+    .bind(payload.shop_id)
+    .fetch_one(pool)
+    .await?;
+
+    if let Some(redis) = &state.redis {
+        redis
+            .invalidate_prefix(&format!("shop:storefront:{}", shop.slug))
+            .await;
+    }
+
+    Ok(Json(shop))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductVelocityStat {
+    pub product_id: Uuid,
+    pub title: String,
+    pub stock: i32,
+    pub units_sold_30d: i64,
+    pub revenue_30d_cents: i64,
+    pub daily_burn_rate: f64,
+    pub days_until_stockout: Option<f64>,
+}
+
+/// Seller Product Velocity & Days-Until-Stockout forecast (30-day rolling window).
+pub async fn list_seller_product_velocity(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ProductVelocityStat>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    #[derive(FromRow)]
+    struct RawVel {
+        product_id: Uuid,
+        title: String,
+        stock: i32,
+        units_sold_30d: i64,
+        revenue_30d_cents: i64,
+    }
+
+    let raw_rows = sqlx::query_as::<_, RawVel>(
+        r#"
+        SELECT
+            p.id AS product_id,
+            p.title,
+            p.stock,
+            COALESCE(SUM(CASE WHEN o.id IS NOT NULL THEN oi.quantity ELSE 0 END), 0)::BIGINT AS units_sold_30d,
+            COALESCE(SUM(CASE WHEN o.id IS NOT NULL THEN oi.unit_price_cents * oi.quantity ELSE 0 END), 0)::BIGINT AS revenue_30d_cents
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        LEFT JOIN order_items oi ON oi.product_id = p.id
+        LEFT JOIN orders o ON o.id = oi.order_id
+            AND o.status NOT IN ('cancelled', 'refunded')
+            AND o.created_at >= NOW() - INTERVAL '30 days'
+        WHERE p.is_active = TRUE
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY p.id, p.title, p.stock
+        ORDER BY units_sold_30d DESC, p.stock ASC
+        LIMIT 25
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    let stats = raw_rows
+        .into_iter()
+        .map(|r| {
+            let burn = (r.units_sold_30d as f64) / 30.0;
+            let daily_burn_rate = (burn * 100.0).round() / 100.0;
+            let days_until_stockout = if burn > 0.0 {
+                Some(((r.stock as f64 / burn) * 10.0).round() / 10.0)
+            } else {
+                None
+            };
+            ProductVelocityStat {
+                product_id: r.product_id,
+                title: r.title,
+                stock: r.stock,
+                units_sold_30d: r.units_sold_30d,
+                revenue_30d_cents: r.revenue_30d_cents,
+                daily_burn_rate,
+                days_until_stockout,
+            }
+        })
+        .collect();
+
+    Ok(Json(stats))
 }
