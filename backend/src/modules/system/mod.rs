@@ -65,12 +65,20 @@ pub fn router() -> Router<AppState> {
             get(admin_list_route_stats),
         )
         .route(
+            "/api/v1/admin/infra/outbox-health",
+            get(admin_outbox_health),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
         )
         .route(
             "/api/v1/admin/db/idle-transactions",
             get(admin_db_idle_transactions),
+        )
+        .route(
+            "/api/v1/admin/db/wal-stats",
+            get(admin_db_wal_stats),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -1555,5 +1563,92 @@ pub async fn admin_db_idle_transactions(
         idle_in_tx_count,
         long_idle_over_5s_count,
         max_idle_secs: (max_idle_secs * 100.0).round() / 100.0,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OutboxHealthDto {
+    pub pending_count: i64,
+    pub failed_count: i64,
+    pub published_last_hour: i64,
+    pub oldest_pending_age_secs: f64,
+}
+
+pub async fn admin_outbox_health(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<OutboxHealthDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (pending_count, failed_count, published_last_hour, oldest_pending_age_secs): (
+        i64,
+        i64,
+        i64,
+        f64,
+    ) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*) FILTER (WHERE status = 'pending')::BIGINT,
+            COUNT(*) FILTER (WHERE status = 'failed')::BIGINT,
+            COUNT(*) FILTER (
+                WHERE status = 'published' AND published_at >= NOW() - INTERVAL '1 hour'
+            )::BIGINT,
+            COALESCE(
+                MAX(EXTRACT(EPOCH FROM (NOW() - created_at))) FILTER (WHERE status = 'pending'),
+                0.0
+            )::FLOAT8
+        FROM outbox_events
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(OutboxHealthDto {
+        pending_count,
+        failed_count,
+        published_last_hour,
+        oldest_pending_age_secs: (oldest_pending_age_secs * 100.0).round() / 100.0,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DbWalStatsDto {
+    pub current_wal_lsn: String,
+    pub buffers_clean: i64,
+    pub buffers_alloc: i64,
+}
+
+pub async fn admin_db_wal_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<DbWalStatsDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (current_wal_lsn, buffers_clean, buffers_alloc): (String, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            pg_current_wal_lsn()::text,
+            COALESCE(buffers_clean, 0)::BIGINT,
+            COALESCE(buffers_alloc, 0)::BIGINT
+        FROM pg_stat_bgwriter
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(DbWalStatsDto {
+        current_wal_lsn,
+        buffers_clean,
+        buffers_alloc,
     }))
 }

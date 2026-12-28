@@ -85,6 +85,18 @@ pub fn router() -> Router<AppState> {
             patch(update_product_low_stock_threshold),
         )
         .route(
+            "/api/v1/seller/products/{id}/archive",
+            post(archive_product),
+        )
+        .route(
+            "/api/v1/seller/products/{id}/restore",
+            post(restore_product),
+        )
+        .route(
+            "/api/v1/seller/products/archived",
+            get(list_archived_products),
+        )
+        .route(
             "/api/v1/seller/inventory/low-stock",
             get(list_seller_low_stock_products),
         )
@@ -3833,6 +3845,116 @@ pub async fn list_seller_reserved_stock(
         GROUP BY p.id, p.title, p.stock
         ORDER BY reserved_stock DESC
         LIMIT 30
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ArchivedProductDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub title: String,
+    pub price_cents: i64,
+    pub stock: i32,
+    pub archived_at: DateTime<Utc>,
+}
+
+pub async fn archive_product(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<ArchivedProductDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ArchivedProductDto>(
+        r#"
+        UPDATE products
+        SET is_active = FALSE, archived_at = NOW(), updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, shop_id, title, price_cents, stock, archived_at
+        "#,
+    )
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+pub async fn restore_product(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let res = sqlx::query(
+        r#"
+        UPDATE products p
+        SET is_active = TRUE, archived_at = NULL, updated_at = NOW()
+        FROM shops s
+        WHERE p.shop_id = s.id AND p.id = $1 AND (s.owner_id = $2 OR $3 = 'admin')
+        "#,
+    )
+    .bind(product_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(
+            "product not found or not owned by seller".to_string(),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_archived_products(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ArchivedProductDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ArchivedProductDto>(
+        r#"
+        SELECT p.id, p.shop_id, p.title, p.price_cents, p.stock, p.archived_at
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.archived_at IS NOT NULL
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        ORDER BY p.archived_at DESC
+        LIMIT 50
         "#,
     )
     .bind(auth.user_id)

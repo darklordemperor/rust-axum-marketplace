@@ -262,6 +262,21 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/repeat-buyers",
             get(get_repeat_buyers_analytics),
         )
+        // Batch 32: Warranty Claims, Admin Force-Revoke Sessions & Shop Quality Scorecard
+        .route("/api/v1/warranties/{id}/claims", post(create_warranty_claim))
+        .route("/api/v1/warranties/claims", get(list_warranty_claims))
+        .route(
+            "/api/v1/seller/warranty-claims/{id}",
+            patch(resolve_warranty_claim),
+        )
+        .route(
+            "/api/v1/admin/users/{id}/revoke-sessions",
+            post(admin_revoke_user_sessions),
+        )
+        .route(
+            "/api/v1/admin/analytics/shop-quality",
+            get(get_shop_quality_scorecard),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -6235,4 +6250,258 @@ pub async fn get_repeat_buyers_analytics(
         repeat_revenue_share_pct,
         avg_days_between_orders,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WarrantyClaimDto {
+    pub id: Uuid,
+    pub warranty_id: Uuid,
+    pub buyer_id: Uuid,
+    pub issue_description: String,
+    pub status: String,
+    pub resolution_note: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateWarrantyClaimRequest {
+    pub issue_description: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ResolveWarrantyClaimRequest {
+    pub status: String,
+    #[serde(default)]
+    pub resolution_note: String,
+}
+
+pub async fn create_warranty_claim(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(warranty_id): Path<Uuid>,
+    Json(payload): Json<CreateWarrantyClaimRequest>,
+) -> Result<(StatusCode, Json<WarrantyClaimDto>), AppError> {
+    let desc = payload.issue_description.trim().to_string();
+    if desc.len() < 5 || desc.len() > 1000 {
+        return Err(AppError::BadRequest(
+            "issue_description must be 5..1000 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let w_info: Option<(Uuid, DateTime<Utc>)> =
+        sqlx::query_as("SELECT user_id, expires_at FROM product_warranties WHERE id = $1")
+            .bind(warranty_id)
+            .fetch_optional(pool)
+            .await?;
+    let (owner_uid, expires_at) =
+        w_info.ok_or_else(|| AppError::NotFound("warranty not found".to_string()))?;
+    if owner_uid != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this warranty".to_string(),
+        ));
+    }
+    if expires_at < Utc::now() {
+        return Err(AppError::BadRequest("warranty has expired".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, WarrantyClaimDto>(
+        r#"
+        INSERT INTO warranty_claims (id, warranty_id, buyer_id, issue_description)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, warranty_id, buyer_id, issue_description, status, resolution_note, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(warranty_id)
+    .bind(auth.user_id)
+    .bind(&desc)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn list_warranty_claims(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<WarrantyClaimDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, WarrantyClaimDto>(
+        r#"
+        SELECT c.id, c.warranty_id, c.buyer_id, c.issue_description, c.status, c.resolution_note, c.created_at
+        FROM warranty_claims c
+        JOIN product_warranties w ON w.id = c.warranty_id
+        JOIN products p ON p.id = w.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE c.buyer_id = $1 OR s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY c.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn resolve_warranty_claim(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(claim_id): Path<Uuid>,
+    Json(payload): Json<ResolveWarrantyClaimRequest>,
+) -> Result<Json<WarrantyClaimDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let next_status = payload.status.trim().to_lowercase();
+    if !matches!(next_status.as_str(), "approved" | "rejected" | "replaced") {
+        return Err(AppError::BadRequest(
+            "status must be approved, rejected, or replaced".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT s.owner_id
+        FROM warranty_claims c
+        JOIN product_warranties w ON w.id = c.warranty_id
+        JOIN products p ON p.id = w.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE c.id = $1
+        "#,
+    )
+    .bind(claim_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("warranty claim not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this warranty claim".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, WarrantyClaimDto>(
+        r#"
+        UPDATE warranty_claims
+        SET status = $1, resolution_note = $2, updated_at = NOW()
+        WHERE id = $3
+        RETURNING id, warranty_id, buyer_id, issue_description, status, resolution_note, created_at
+        "#,
+    )
+    .bind(&next_status)
+    .bind(payload.resolution_note.trim())
+    .bind(claim_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevokeUserSessionsResponse {
+    pub user_id: Uuid,
+    pub revoked_count: u64,
+}
+
+pub async fn admin_revoke_user_sessions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(target_user_id): Path<Uuid>,
+) -> Result<Json<RevokeUserSessionsResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let res = sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(target_user_id)
+    .execute(pool)
+    .await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "security.force_revoke_sessions",
+        "user",
+        Some(target_user_id),
+        serde_json::json!({ "revoked_count": res.rows_affected() }),
+        None,
+    )
+    .await;
+
+    Ok(Json(RevokeUserSessionsResponse {
+        user_id: target_user_id,
+        revoked_count: res.rows_affected(),
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopQualityScoreDto {
+    pub shop_id: Uuid,
+    pub shop_name: String,
+    pub total_orders: i64,
+    pub fulfillment_rate_pct: f64,
+    pub cancel_rate_pct: f64,
+    pub return_rate_pct: f64,
+}
+
+pub async fn get_shop_quality_scorecard(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopQualityScoreDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopQualityScoreDto>(
+        r#"
+        SELECT
+            s.id AS shop_id,
+            s.name AS shop_name,
+            COUNT(o.id)::BIGINT AS total_orders,
+            COALESCE(
+                ROUND(100.0 * COUNT(o.id) FILTER (WHERE o.status IN ('shipped', 'delivered')) / NULLIF(COUNT(o.id), 0), 2)::FLOAT8,
+                0.0
+            ) AS fulfillment_rate_pct,
+            COALESCE(
+                ROUND(100.0 * COUNT(o.id) FILTER (WHERE o.status = 'cancelled') / NULLIF(COUNT(o.id), 0), 2)::FLOAT8,
+                0.0
+            ) AS cancel_rate_pct,
+            COALESCE(
+                ROUND(100.0 * COUNT(DISTINCT r.order_id) / NULLIF(COUNT(o.id), 0), 2)::FLOAT8,
+                0.0
+            ) AS return_rate_pct
+        FROM shops s
+        LEFT JOIN orders o ON o.shop_id = s.id
+        LEFT JOIN return_requests r ON r.order_id = o.id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        GROUP BY s.id, s.name
+        ORDER BY total_orders DESC, fulfillment_rate_pct DESC
+        LIMIT 15
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
