@@ -575,6 +575,32 @@ export function SellerConsoleView({ token }: Props) {
       >('/api/v1/admin/analytics/shop-quality', { token }),
   })
 
+  const deliveryRating = useQuery({
+    queryKey: ['seller-delivery-rating', token],
+    queryFn: () =>
+      apiRequest<{ total_feedback: number; average_rating: number; five_star_pct: number }>(
+        '/api/v1/seller/analytics/delivery-rating',
+        { token },
+      ),
+  })
+
+  const [faqQ, setFaqQ] = useState('')
+  const [faqA, setFaqA] = useState('')
+  const createShopFaq = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/faqs', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ shop_id: activeShopId, question: faqQ.trim(), answer: faqA.trim() }),
+      }),
+    onSuccess: () => {
+      setFaqQ('')
+      setFaqA('')
+      notifyToast({ title: 'Shop FAQ Added' })
+    },
+    onError: (e: Error) => notifyToast({ title: 'FAQ Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2317,6 +2343,38 @@ export function SellerConsoleView({ token }: Props) {
                   </button>
                 </span>
               ))}
+            </div>
+          )}
+          {deliveryRating.data && (
+            <p className="mt-1 font-mono text-[11px] text-amber-300">
+              Courier Delivery Rating: {deliveryRating.data.average_rating}★ (
+              {deliveryRating.data.total_feedback} ratings · {deliveryRating.data.five_star_pct}%
+              5★)
+            </p>
+          )}
+          {activeShopId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Add Shop FAQ:</span>
+              <input
+                value={faqQ}
+                onChange={(e) => setFaqQ(e.target.value)}
+                placeholder="FAQ question..."
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={faqA}
+                onChange={(e) => setFaqA(e.target.value)}
+                placeholder="Answer..."
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={faqQ.trim().length < 4 || faqA.trim().length < 2 || createShopFaq.isPending}
+                onClick={() => createShopFaq.mutate()}
+                className="rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save FAQ
+              </button>
             </div>
           )}
           {activeShopId && (

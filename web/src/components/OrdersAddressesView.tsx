@@ -154,6 +154,45 @@ export function OrdersAddressesView({ token }: Props) {
       notifyToast({ title: 'Gift Message Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const rateDelivery = useMutation({
+    mutationFn: ({ orderId, rating }: { orderId: string; rating: number }) =>
+      apiRequest(`/api/v1/orders/${orderId}/delivery-feedback`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ rating, comment: '' }),
+      }),
+    onSuccess: (_d, vars) => {
+      notifyToast({ title: 'Delivery Rated', subtitle: `Rated courier ${vars.rating}/5★` })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Rating Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const billingMethods = useQuery({
+    queryKey: ['billing-methods', token],
+    queryFn: () =>
+      apiRequest<{ id: string; kind: string; label: string; masked_last4: string }[]>(
+        '/api/v1/billing/methods',
+        { token },
+      ),
+    enabled: Boolean(token),
+  })
+
+  const [billLabel, setBillLabel] = useState('')
+  const addBillingMethod = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/billing/methods', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ kind: 'promptpay', label: billLabel.trim(), is_default: true }),
+      }),
+    onSuccess: () => {
+      setBillLabel('')
+      notifyToast({ title: 'Billing Method Saved' })
+      void queryClient.invalidateQueries({ queryKey: ['billing-methods'] })
+    },
+  })
+
   const updateDeliverySlot = useMutation({
     mutationFn: ({ orderId, slot }: { orderId: string; slot: string }) =>
       apiRequest<{ delivery_slot: string }>(`/api/v1/orders/${orderId}/delivery-slot`, {
@@ -455,6 +494,16 @@ export function OrdersAddressesView({ token }: Props) {
                         className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2 py-1 text-xs font-semibold text-slate-950"
                       >
                         Confirm Receipt (+20 pts)
+                      </button>
+                    )}
+                    {order.status === 'delivered' && (
+                      <button
+                        type="button"
+                        disabled={rateDelivery.isPending}
+                        onClick={() => rateDelivery.mutate({ orderId: order.id, rating: 5 })}
+                        className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-1 text-xs text-amber-300 hover:bg-amber-500/30"
+                      >
+                        Rate Delivery 5★
                       </button>
                     )}
                     {(order.status === 'paid' ||
@@ -830,6 +879,37 @@ export function OrdersAddressesView({ token }: Props) {
                 >
                   Revoke
                 </button>
+              </div>
+            ))}
+          </div>
+          <div className="space-y-1.5 border-t border-slate-800 pt-3 text-xs">
+            <p className="font-medium text-slate-400">
+              Saved Billing Methods ({billingMethods.data?.length ?? 0})
+            </p>
+            <div className="flex gap-2">
+              <input
+                value={billLabel}
+                onChange={(e) => setBillLabel(e.target.value)}
+                placeholder="e.g. Personal PromptPay..."
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+              />
+              <button
+                type="button"
+                disabled={billLabel.trim().length < 2 || addBillingMethod.isPending}
+                onClick={() => addBillingMethod.mutate()}
+                className="rounded bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save
+              </button>
+            </div>
+            {billingMethods.data?.slice(0, 4).map((m) => (
+              <div
+                key={m.id}
+                className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/60 px-2.5 py-1 font-mono text-[11px] text-slate-300"
+              >
+                <span>
+                  {m.kind}: {m.label} {m.masked_last4 ? `••••${m.masked_last4}` : ''}
+                </span>
               </div>
             ))}
           </div>

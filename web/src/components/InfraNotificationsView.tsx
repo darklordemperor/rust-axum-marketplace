@@ -272,6 +272,43 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const configSummary = useQuery({
+    queryKey: ['admin-config-summary', token],
+    queryFn: () =>
+      apiRequest<{
+        app_env: string
+        max_inflight_requests: number
+        request_timeout_secs: number
+        read_replica_configured: boolean
+        redis_configured: boolean
+        kafka_configured: boolean
+      }>('/api/v1/admin/infra/config-summary', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const analyzeFreshness = useQuery({
+    queryKey: ['admin-db-analyze-freshness', token],
+    queryFn: () =>
+      apiRequest<{ table_name: string; mod_since_analyze: number }[]>(
+        '/api/v1/admin/db/analyze-freshness',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const aovTrend = useQuery({
+    queryKey: ['admin-aov-trend', token],
+    queryFn: () =>
+      apiRequest<{ month: string; order_count: number; aov_cents: number }[]>(
+        '/api/v1/admin/analytics/aov-trend',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -757,6 +794,26 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
               {walStats.data && (
                 <span className="font-mono text-slate-300">
                   WAL LSN: {walStats.data.current_wal_lsn} · BufAlloc: {walStats.data.buffers_alloc}
+                </span>
+              )}
+              {configSummary.data && (
+                <span className="font-mono text-sky-300">
+                  Cfg: {configSummary.data.max_inflight_requests} inflight ·{' '}
+                  {configSummary.data.request_timeout_secs}s timeout · Redis:
+                  {configSummary.data.redis_configured ? 'on' : 'off'} · Kafka:
+                  {configSummary.data.kafka_configured ? 'on' : 'off'}
+                </span>
+              )}
+              {analyzeFreshness.data && analyzeFreshness.data.length > 0 && (
+                <span className="font-mono text-amber-300">
+                  Most Modified Table: {analyzeFreshness.data[0].table_name} (
+                  {analyzeFreshness.data[0].mod_since_analyze} mods)
+                </span>
+              )}
+              {aovTrend.data && aovTrend.data.length > 0 && (
+                <span className="font-mono text-emerald-300">
+                  Latest AOV ({aovTrend.data[0].month}):{' '}
+                  {(aovTrend.data[0].aov_cents / 100).toLocaleString()} THB
                 </span>
               )}
               {isSellerOrAdmin && (
