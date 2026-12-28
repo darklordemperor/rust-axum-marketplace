@@ -63,6 +63,12 @@ pub fn router() -> Router<AppState> {
             "/api/v1/auth/me/bookmarks/{shop_id}",
             delete(remove_shop_bookmark),
         )
+        .route(
+            "/api/v1/auth/me/size-profile",
+            get(get_size_profile)
+                .put(upsert_size_profile)
+                .delete(delete_size_profile),
+        )
         .route("/api/v1/auth/login-history", get(list_login_history))
         .route("/api/v1/auth/security-checkup", get(get_security_checkup))
         .route("/api/v1/referrals/me", get(get_my_referrals))
@@ -1908,6 +1914,90 @@ pub async fn remove_shop_bookmark(
     sqlx::query("DELETE FROM user_shop_bookmarks WHERE user_id = $1 AND shop_id = $2")
         .bind(auth.user_id)
         .bind(shop_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct UserSizeProfileDto {
+    pub height_cm: Option<i16>,
+    pub weight_kg: Option<i16>,
+    pub shirt_size: String,
+    pub shoe_size_eu: String,
+}
+
+pub async fn get_size_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<UserSizeProfileDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, UserSizeProfileDto>(
+        "SELECT height_cm, weight_kg, shirt_size, shoe_size_eu FROM user_size_profiles WHERE user_id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&pool)
+    .await?
+    .unwrap_or(UserSizeProfileDto {
+        height_cm: None,
+        weight_kg: None,
+        shirt_size: String::new(),
+        shoe_size_eu: String::new(),
+    });
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_size_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UserSizeProfileDto>,
+) -> Result<Json<UserSizeProfileDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, UserSizeProfileDto>(
+        r#"
+        INSERT INTO user_size_profiles (user_id, height_cm, weight_kg, shirt_size, shoe_size_eu, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (user_id)
+        DO UPDATE SET
+            height_cm = EXCLUDED.height_cm,
+            weight_kg = EXCLUDED.weight_kg,
+            shirt_size = EXCLUDED.shirt_size,
+            shoe_size_eu = EXCLUDED.shoe_size_eu,
+            updated_at = NOW()
+        RETURNING height_cm, weight_kg, shirt_size, shoe_size_eu
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(payload.height_cm)
+    .bind(payload.weight_kg)
+    .bind(payload.shirt_size.trim())
+    .bind(payload.shoe_size_eu.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+pub async fn delete_size_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM user_size_profiles WHERE user_id = $1")
+        .bind(auth.user_id)
         .execute(pool)
         .await?;
 

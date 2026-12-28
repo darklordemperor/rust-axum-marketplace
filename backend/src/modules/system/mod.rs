@@ -93,6 +93,18 @@ pub fn router() -> Router<AppState> {
             get(admin_app_cache_efficiency),
         )
         .route(
+            "/api/v1/admin/infra/reset-route-stats",
+            post(admin_reset_route_stats),
+        )
+        .route(
+            "/api/v1/admin/infra/health-digest",
+            get(admin_infra_health_digest),
+        )
+        .route(
+            "/api/v1/admin/security/rate-limit-policy",
+            get(admin_rate_limit_policy),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
         )
@@ -127,6 +139,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/db/top-bloat-candidates",
             get(admin_db_top_bloat_candidates),
+        )
+        .route(
+            "/api/v1/admin/db/long-queries",
+            get(admin_db_long_queries),
+        )
+        .route(
+            "/api/v1/admin/db/migration-history",
+            get(admin_db_migration_history),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -2221,4 +2241,217 @@ pub async fn admin_db_top_bloat_candidates(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ResetRouteStatsResponse {
+    pub cleared_routes: usize,
+    pub cleared_slow_samples: usize,
+}
+
+pub async fn admin_reset_route_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ResetRouteStatsResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let (cleared_routes, cleared_slow_samples) =
+        state.metrics.reset_route_stats_and_slow_endpoints();
+    if let Some(pool) = &state.db {
+        record_audit_log(
+            pool,
+            auth.user_id,
+            &auth.role,
+            "infra.reset_route_stats",
+            "metrics",
+            None,
+            serde_json::json!({
+                "cleared_routes": cleared_routes,
+                "cleared_slow_samples": cleared_slow_samples
+            }),
+            None,
+        )
+        .await;
+    }
+    Ok(Json(ResetRouteStatsResponse {
+        cleared_routes,
+        cleared_slow_samples,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct LongQueryDto {
+    pub pid: i32,
+    pub state: String,
+    pub duration_secs: f64,
+    pub query_preview: String,
+}
+
+pub async fn admin_db_long_queries(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<LongQueryDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, LongQueryDto>(
+        r#"
+        SELECT
+            pid,
+            COALESCE(state, 'unknown') AS state,
+            COALESCE(ROUND(EXTRACT(EPOCH FROM (NOW() - query_start))::NUMERIC, 2)::FLOAT8, 0.0) AS duration_secs,
+            LEFT(COALESCE(query, ''), 120) AS query_preview
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND state = 'active'
+          AND pid <> pg_backend_pid()
+          AND query_start < NOW() - INTERVAL '1 second'
+        ORDER BY duration_secs DESC
+        LIMIT 10
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SreHealthDigestDto {
+    pub status: &'static str,
+    pub uptime_seconds: u64,
+    pub availability_pct: f64,
+    pub pool_utilization_pct: f64,
+    pub outbox_pending: i64,
+    pub maintenance_mode: bool,
+    pub kafka_circuit: &'static str,
+    pub storage_circuit: &'static str,
+    pub mailer_circuit: &'static str,
+}
+
+pub async fn admin_infra_health_digest(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SreHealthDigestDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let s2 = state.metrics.status_2xx.load(std::sync::atomic::Ordering::Relaxed);
+    let s4 = state.metrics.status_4xx.load(std::sync::atomic::Ordering::Relaxed);
+    let s5 = state.metrics.status_5xx.load(std::sync::atomic::Ordering::Relaxed);
+    let total = s2 + s4 + s5;
+    let availability_pct = if total > 0 {
+        ((((total - s5) as f64 / total as f64) * 100_000.0).round()) / 1000.0
+    } else {
+        100.0
+    };
+    let (pool_size, pool_utilization_pct, outbox_pending) = match &state.db {
+        Some(p) => {
+            let sz = p.size();
+            let active = (sz as usize).saturating_sub(p.num_idle());
+            let util = if sz > 0 {
+                (((active as f64 / sz as f64) * 10_000.0).round()) / 100.0
+            } else {
+                0.0
+            };
+            let pend: i64 =
+                sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM outbox_events WHERE status = 'pending'")
+                    .fetch_one(p)
+                    .await
+                    .unwrap_or(0);
+            (sz, util, pend)
+        }
+        None => (0, 0.0, 0),
+    };
+    let maintenance = state.metrics.is_maintenance_mode();
+    let status = if maintenance {
+        "maintenance"
+    } else if availability_pct < 99.9 || (pool_size >= 4 && pool_utilization_pct > 90.0) {
+        "degraded"
+    } else {
+        "healthy"
+    };
+
+    Ok(Json(SreHealthDigestDto {
+        status,
+        uptime_seconds: state.metrics.started_at.elapsed().as_secs(),
+        availability_pct,
+        pool_utilization_pct,
+        outbox_pending,
+        maintenance_mode: maintenance,
+        kafka_circuit: state.metrics.kafka_cb.state_label(),
+        storage_circuit: state.metrics.storage_cb.state_label(),
+        mailer_circuit: state.metrics.mailer_cb.state_label(),
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct MigrationHistoryDto {
+    pub version: i64,
+    pub description: String,
+    pub success: bool,
+    pub execution_time_ms: i64,
+    pub installed_on: DateTime<Utc>,
+}
+
+pub async fn admin_db_migration_history(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<MigrationHistoryDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, MigrationHistoryDto>(
+        r#"
+        SELECT
+            version,
+            description,
+            success,
+            (execution_time / 1000000)::BIGINT AS execution_time_ms,
+            installed_on
+        FROM _sqlx_migrations
+        ORDER BY version DESC
+        LIMIT 15
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RateLimitPolicyDto {
+    pub max_inflight_requests: usize,
+    pub request_timeout_secs: u64,
+    pub max_body_limit_bytes: usize,
+    pub slow_budget_ms: u64,
+    pub login_lockout_window_secs: u64,
+    pub webhook_replay_window_secs: u64,
+}
+
+pub async fn admin_rate_limit_policy(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<RateLimitPolicyDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    Ok(Json(RateLimitPolicyDto {
+        max_inflight_requests: state.config.max_inflight_requests,
+        request_timeout_secs: state.config.request_timeout_secs,
+        max_body_limit_bytes: 5 * 1024 * 1024,
+        slow_budget_ms: crate::state::SLOW_ENDPOINT_BUDGET_MS,
+        login_lockout_window_secs: 900,
+        webhook_replay_window_secs: 600,
+    }))
 }

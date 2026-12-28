@@ -329,6 +329,15 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/order-status-funnel",
             get(get_order_status_funnel),
         )
+        // Batch 39 & 40: Role Distribution Audit & Top Shops 30d GMV Leaderboard
+        .route(
+            "/api/v1/admin/security/role-distribution",
+            get(admin_role_distribution),
+        )
+        .route(
+            "/api/v1/admin/analytics/top-shops-gmv",
+            get(get_top_shops_gmv_leaderboard),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -7174,6 +7183,86 @@ pub async fn get_order_status_funnel(
     )
     .bind(auth.user_id)
     .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct RoleCountDto {
+    pub role: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoleDistributionDto {
+    pub roles: Vec<RoleCountDto>,
+    pub role_changes_30d: i64,
+}
+
+pub async fn admin_role_distribution(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<RoleDistributionDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let roles = sqlx::query_as::<_, RoleCountDto>(
+        "SELECT role, COUNT(*)::BIGINT AS count FROM users GROUP BY role ORDER BY count DESC",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let role_changes_30d: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM audit_logs WHERE action ILIKE '%role%' AND created_at >= NOW() - INTERVAL '30 days'",
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(RoleDistributionDto {
+        roles,
+        role_changes_30d,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TopShopGmvDto {
+    pub shop_id: Uuid,
+    pub shop_name: String,
+    pub order_count: i64,
+    pub gmv_30d_cents: i64,
+}
+
+pub async fn get_top_shops_gmv_leaderboard(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TopShopGmvDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TopShopGmvDto>(
+        r#"
+        SELECT
+            s.id AS shop_id,
+            s.name AS shop_name,
+            COUNT(o.id)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS gmv_30d_cents
+        FROM shops s
+        JOIN orders o ON o.shop_id = s.id
+        WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+          AND o.created_at >= NOW() - INTERVAL '30 days'
+        GROUP BY s.id, s.name
+        ORDER BY gmv_30d_cents DESC
+        LIMIT 10
+        "#,
+    )
     .fetch_all(&pool)
     .await?;
 

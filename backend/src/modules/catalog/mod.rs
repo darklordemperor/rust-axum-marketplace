@@ -74,6 +74,17 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/products/{id}/care-guide",
             axum::routing::put(upsert_product_care_guide),
         )
+        .route(
+            "/api/v1/products/{id}/notes",
+            get(get_product_note)
+                .post(upsert_product_note)
+                .delete(delete_product_note),
+        )
+        .route("/api/v1/products/{id}/restock-eta", get(get_product_restock_eta))
+        .route(
+            "/api/v1/seller/products/{id}/restock-eta",
+            get(get_product_restock_eta).put(upsert_product_restock_eta),
+        )
         .route("/api/v1/seller/questions", get(list_seller_questions))
         .route(
             "/api/v1/seller/questions/{id}/answer",
@@ -4305,6 +4316,163 @@ pub async fn upsert_product_care_guide(
         "UPDATE products SET care_instructions = $1, updated_at = NOW() WHERE id = $2 RETURNING id AS product_id, care_instructions",
     )
     .bind(&care)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct BuyerProductNoteDto {
+    pub product_id: Uuid,
+    pub note: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertProductNoteRequest {
+    pub note: String,
+}
+
+pub async fn get_product_note(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Option<BuyerProductNoteDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, BuyerProductNoteDto>(
+        "SELECT product_id, note, updated_at FROM user_product_notes WHERE user_id = $1 AND product_id = $2",
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_product_note(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertProductNoteRequest>,
+) -> Result<Json<BuyerProductNoteDto>, AppError> {
+    let note = payload.note.trim().chars().take(500).collect::<String>();
+    if note.is_empty() {
+        return Err(AppError::BadRequest("note cannot be empty".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, BuyerProductNoteDto>(
+        r#"
+        INSERT INTO user_product_notes (user_id, product_id, note, updated_at)
+        VALUES ($1, $2, $3, NOW())
+        ON CONFLICT (user_id, product_id)
+        DO UPDATE SET note = EXCLUDED.note, updated_at = NOW()
+        RETURNING product_id, note, updated_at
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .bind(&note)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+pub async fn delete_product_note(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM user_product_notes WHERE user_id = $1 AND product_id = $2")
+        .bind(auth.user_id)
+        .bind(product_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct RestockEtaDto {
+    pub product_id: Uuid,
+    pub restock_eta_date: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertRestockEtaRequest {
+    pub restock_eta_date: Option<String>,
+}
+
+pub async fn get_product_restock_eta(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<RestockEtaDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, RestockEtaDto>(
+        "SELECT id AS product_id, TO_CHAR(restock_eta_date, 'YYYY-MM-DD') AS restock_eta_date FROM products WHERE id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    Ok(Json(dto))
+}
+
+pub async fn upsert_product_restock_eta(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertRestockEtaRequest>,
+) -> Result<Json<RestockEtaDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let parsed_date = match payload.restock_eta_date.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => Some(
+            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .map_err(|_| AppError::BadRequest("restock_eta_date must be YYYY-MM-DD".to_string()))?,
+        ),
+        _ => None,
+    };
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, RestockEtaDto>(
+        "UPDATE products SET restock_eta_date = $1, updated_at = NOW() WHERE id = $2 RETURNING id AS product_id, TO_CHAR(restock_eta_date, 'YYYY-MM-DD') AS restock_eta_date",
+    )
+    .bind(parsed_date)
     .bind(product_id)
     .fetch_one(pool)
     .await?;

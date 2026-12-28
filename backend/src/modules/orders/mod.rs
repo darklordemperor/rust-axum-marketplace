@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
             post(expire_stale_payment_intents),
         )
         .route("/api/v1/orders", get(list_my_orders))
+        .route("/api/v1/orders/summary-stats", get(get_buyer_summary_stats))
         .route("/api/v1/orders/buy-again", get(list_buy_again_products))
         .route("/api/v1/orders/{id}/invoice", get(get_order_invoice))
         .route("/api/v1/orders/{id}/timeline", get(get_order_timeline))
@@ -56,6 +57,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/orders/{id}/invoice-recipient",
             patch(update_order_invoice_recipient),
+        )
+        .route(
+            "/api/v1/orders/{id}/request-invoice-copy",
+            post(request_invoice_copy),
         )
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
@@ -3937,5 +3942,111 @@ pub async fn update_order_invoice_recipient(
         order_id,
         invoice_recipient_name: name,
         invoice_tax_id: tax_id,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InvoiceCopyRequestResponse {
+    pub order_id: Uuid,
+    pub requested: bool,
+}
+
+pub async fn request_invoice_copy(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<InvoiceCopyRequestResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT buyer_id FROM orders WHERE id = $1")
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?;
+    let buyer_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only request invoice copy for your own order".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO notifications (id, user_id, title, body, kind) VALUES ($1, $2, $3, $4, 'invoice_copy')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(buyer_id)
+    .bind("Official Tax Invoice Copy Requested")
+    .bind(format!("Your official invoice copy for order {order_id} is being prepared."))
+    .execute(&mut *tx)
+    .await?;
+
+    let ev = serde_json::json!({
+        "order_id": order_id,
+        "buyer_id": buyer_id,
+        "event": "invoice.copy_requested"
+    });
+    let _ = enqueue_event(
+        &mut tx,
+        "order",
+        order_id,
+        &state.config.kafka_topic_orders,
+        "InvoiceCopyRequested",
+        &ev,
+    )
+    .await;
+    tx.commit().await?;
+
+    Ok(Json(InvoiceCopyRequestResponse {
+        order_id,
+        requested: true,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BuyerSummaryStatsDto {
+    pub total_orders: i64,
+    pub delivered_orders: i64,
+    pub total_spent_cents: i64,
+    pub total_reviews: i64,
+    pub wishlist_count: i64,
+}
+
+pub async fn get_buyer_summary_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<BuyerSummaryStatsDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (total_orders, delivered_orders, total_spent_cents, total_reviews, wishlist_count): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        r#"
+        SELECT
+            (SELECT COUNT(*)::BIGINT FROM orders WHERE buyer_id = $1),
+            (SELECT COUNT(*)::BIGINT FROM orders WHERE buyer_id = $1 AND status = 'delivered'),
+            (SELECT COALESCE(SUM(subtotal_cents), 0)::BIGINT FROM orders WHERE buyer_id = $1 AND status IN ('paid', 'processing', 'shipped', 'delivered')),
+            (SELECT COUNT(*)::BIGINT FROM reviews WHERE buyer_id = $1),
+            (SELECT COUNT(*)::BIGINT FROM wishlists WHERE user_id = $1)
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(BuyerSummaryStatsDto {
+        total_orders,
+        delivered_orders,
+        total_spent_cents,
+        total_reviews,
+        wishlist_count,
     }))
 }

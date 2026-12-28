@@ -74,6 +74,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/shop/shipping-sla",
             get(get_shop_shipping_sla).put(upsert_shop_shipping_sla),
         )
+        .route(
+            "/api/v1/seller/shop/return-address",
+            get(get_shop_return_address).put(upsert_shop_return_address),
+        )
+        .route(
+            "/api/v1/seller/analytics/day-of-week",
+            get(get_seller_day_of_week_analytics),
+        )
         .route("/api/v1/seller/shop/policies", patch(update_shop_policies))
         .route(
             "/api/v1/seller/analytics/conversion-opportunities",
@@ -3081,6 +3089,111 @@ pub async fn upsert_shop_shipping_sla(
     )
     .bind(payload.dispatch_sla_hours)
     .bind(payload.cutoff_hour_local)
+    .bind(payload.shop_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DayOfWeekStatDto {
+    pub day_of_week: i32,
+    pub order_count: i64,
+    pub gmv_cents: i64,
+}
+
+pub async fn get_seller_day_of_week_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DayOfWeekStatDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, DayOfWeekStatDto>(
+        r#"
+        SELECT
+            EXTRACT(DOW FROM o.created_at)::INT AS day_of_week,
+            COUNT(*)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS gmv_cents
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY EXTRACT(DOW FROM o.created_at)::INT
+        ORDER BY day_of_week ASC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopReturnAddressDto {
+    pub shop_id: Uuid,
+    pub return_address_line: String,
+    pub return_contact_phone: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertShopReturnAddressRequest {
+    pub shop_id: Uuid,
+    pub return_address_line: String,
+    #[serde(default)]
+    pub return_contact_phone: String,
+}
+
+pub async fn get_shop_return_address(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopReturnAddressDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopReturnAddressDto>(
+        "SELECT id AS shop_id, return_address_line, return_contact_phone FROM shops WHERE owner_id = $1 OR $2 = 'admin' ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_shop_return_address(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpsertShopReturnAddressRequest>,
+) -> Result<Json<ShopReturnAddressDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopReturnAddressDto>(
+        "UPDATE shops SET return_address_line = $1, return_contact_phone = $2, updated_at = NOW() WHERE id = $3 RETURNING id AS shop_id, return_address_line, return_contact_phone",
+    )
+    .bind(payload.return_address_line.trim())
+    .bind(payload.return_contact_phone.trim())
     .bind(payload.shop_id)
     .fetch_one(pool)
     .await?;

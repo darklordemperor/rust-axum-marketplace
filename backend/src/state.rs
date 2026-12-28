@@ -317,6 +317,28 @@ impl RuntimeMetrics {
         items
     }
 
+    pub fn reset_route_stats_and_slow_endpoints(&self) -> (usize, usize) {
+        let cleared_routes = self
+            .route_stats
+            .write()
+            .map(|mut m| {
+                let n = m.len();
+                m.clear();
+                n
+            })
+            .unwrap_or(0);
+        let cleared_slow = self
+            .slow_endpoints
+            .write()
+            .map(|mut b| {
+                let n = b.len();
+                b.clear();
+                n
+            })
+            .unwrap_or(0);
+        (cleared_routes, cleared_slow)
+    }
+
     /// In-memory fallback login failure tracker (15-min sliding window).
     pub fn record_login_failure_local(&self, email: &str) -> u32 {
         let mut map = self
