@@ -64,6 +64,14 @@ async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) 
         .metrics
         .record_http_response(response.status().as_u16(), elapsed_micros);
 
+    // Batch 29: Emit standard HTTP Server-Timing header for DevTools & SRE latency visibility
+    let elapsed_ms_f64 = (elapsed_micros as f64) / 1000.0;
+    if let Ok(st_val) = HeaderValue::from_str(&format!("app;dur={elapsed_ms_f64:.2}")) {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static("server-timing"), st_val);
+    }
+
     let mut trace_id_for_log = String::new();
     let req_id_for_log = incoming_req_id
         .as_ref()
@@ -171,6 +179,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
         REQUEST_ID_HEADER,
         TRACEPARENT_HEADER,
         HeaderName::from_static("x-next-cursor"),
+        HeaderName::from_static("server-timing"),
     ];
 
     if allowed_origins.iter().any(|o| o == "*") {

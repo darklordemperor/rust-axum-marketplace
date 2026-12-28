@@ -24,6 +24,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/seller/reviews", get(list_seller_reviews))
         .route("/api/v1/seller/reviews/{id}/reply", post(reply_to_review))
+        .route(
+            "/api/v1/seller/reviews/{id}/pin",
+            axum::routing::patch(pin_review),
+        )
         .route("/api/v1/reviews/{id}/helpful", post(vote_review_helpful))
 }
 
@@ -40,6 +44,7 @@ pub struct ReviewDto {
     pub seller_reply: Option<String>,
     pub seller_replied_at: Option<DateTime<Utc>>,
     pub helpful_count: i32,
+    pub is_pinned: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -85,11 +90,11 @@ pub async fn list_product_reviews(
     let items = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.is_pinned, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.product_id = $1
-        ORDER BY r.verified_purchase DESC, r.created_at DESC
+        ORDER BY r.is_pinned DESC, r.verified_purchase DESC, r.created_at DESC
         "#,
     )
     .bind(product_id)
@@ -229,7 +234,7 @@ pub async fn upsert_product_review(
     let review = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.is_pinned, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.id = $1
@@ -298,7 +303,7 @@ pub async fn reply_to_review(
     let review = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.is_pinned, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         WHERE r.id = $1
@@ -330,7 +335,7 @@ pub async fn list_seller_reviews(
     let items = sqlx::query_as::<_, ReviewDto>(
         r#"
         SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
-               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.created_at
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.is_pinned, r.created_at
         FROM reviews r
         JOIN users u ON u.id = r.buyer_id
         JOIN products p ON p.id = r.product_id
@@ -399,4 +404,56 @@ pub async fn vote_review_helpful(
         helpful_count,
         voted: true,
     }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PinReviewRequest {
+    pub is_pinned: bool,
+}
+
+pub async fn pin_review(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(review_id): Path<Uuid>,
+    Json(payload): Json<PinReviewRequest>,
+) -> Result<Json<ReviewDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM reviews r JOIN products p ON p.id = r.product_id JOIN shops s ON s.id = p.shop_id WHERE r.id = $1",
+    )
+    .bind(review_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("review not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this review".to_string(),
+        ));
+    }
+
+    sqlx::query("UPDATE reviews SET is_pinned = $1 WHERE id = $2")
+        .bind(payload.is_pinned)
+        .bind(review_id)
+        .execute(pool)
+        .await?;
+
+    let review = sqlx::query_as::<_, ReviewDto>(
+        r#"
+        SELECT r.id, r.product_id, r.buyer_id, u.display_name AS buyer_name, r.rating, r.comment,
+               r.verified_purchase, r.image_url, r.seller_reply, r.seller_replied_at, r.helpful_count, r.is_pinned, r.created_at
+        FROM reviews r
+        JOIN users u ON u.id = r.buyer_id
+        WHERE r.id = $1
+        "#,
+    )
+    .bind(review_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(review))
 }

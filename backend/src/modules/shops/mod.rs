@@ -40,6 +40,18 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/conversion-opportunities",
             get(get_conversion_opportunities),
         )
+        .route(
+            "/api/v1/seller/analytics/dead-stock",
+            get(get_seller_dead_stock),
+        )
+        .route(
+            "/api/v1/seller/blocked-users",
+            get(list_shop_blocked_users).post(block_shop_user),
+        )
+        .route(
+            "/api/v1/seller/blocked-users/{shop_id}/{user_id}",
+            axum::routing::delete(unblock_shop_user),
+        )
         .route("/api/v1/feed", get(list_following_feed))
         .route("/api/v1/seller/todo-summary", get(get_seller_todo_summary))
         .route("/api/v1/seller/shop/auto-reply", patch(update_shop_auto_reply))
@@ -2228,4 +2240,156 @@ pub async fn get_conversion_opportunities(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DeadStockItemDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub stock: i32,
+    pub price_cents: i64,
+    pub tied_up_value_cents: i64,
+}
+
+/// Active SKUs with stock > 0 and zero completed sales over the past 30 days.
+pub async fn get_seller_dead_stock(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DeadStockItemDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, DeadStockItemDto>(
+        r#"
+        SELECT
+            p.id AS product_id,
+            p.title,
+            p.stock,
+            p.price_cents,
+            (p.price_cents * p.stock)::BIGINT AS tied_up_value_cents
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.is_active = TRUE
+          AND p.stock > 0
+          AND (s.owner_id = $1 OR $2 = 'admin')
+          AND NOT EXISTS (
+              SELECT 1
+              FROM order_items oi
+              JOIN orders o ON o.id = oi.order_id
+              WHERE oi.product_id = p.id
+                AND o.status IN ('paid', 'processing', 'shipped', 'delivered')
+                AND o.created_at >= NOW() - INTERVAL '30 days'
+          )
+        ORDER BY (p.price_cents * p.stock) DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopBlockedUserDto {
+    pub shop_id: Uuid,
+    pub user_id: Uuid,
+    pub email: String,
+    pub reason: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BlockShopUserRequest {
+    pub shop_id: Uuid,
+    pub user_id: Uuid,
+    #[serde(default)]
+    pub reason: String,
+}
+
+pub async fn list_shop_blocked_users(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopBlockedUserDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopBlockedUserDto>(
+        r#"
+        SELECT b.shop_id, b.user_id, u.email, b.reason, b.created_at
+        FROM shop_blocked_users b
+        JOIN shops s ON s.id = b.shop_id
+        JOIN users u ON u.id = b.user_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY b.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn block_shop_user(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<BlockShopUserRequest>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    sqlx::query(
+        "INSERT INTO shop_blocked_users (shop_id, user_id, reason) VALUES ($1, $2, $3) ON CONFLICT (shop_id, user_id) DO UPDATE SET reason = EXCLUDED.reason",
+    )
+    .bind(payload.shop_id)
+    .bind(payload.user_id)
+    .bind(payload.reason.trim())
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn unblock_shop_user(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((shop_id, user_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "DELETE FROM shop_blocked_users b USING shops s WHERE b.shop_id = s.id AND b.shop_id = $1 AND b.user_id = $2 AND (s.owner_id = $3 OR $4 = 'admin')",
+    )
+    .bind(shop_id)
+    .bind(user_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }

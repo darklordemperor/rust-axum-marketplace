@@ -44,6 +44,18 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/db/vacuum-stats", get(admin_db_vacuum_stats))
         .route("/api/v1/admin/db/table-sizes", get(admin_db_table_sizes))
         .route("/api/v1/admin/db/active-queries", get(admin_db_active_queries))
+        .route(
+            "/api/v1/admin/db/connections-summary",
+            get(admin_db_connections_summary),
+        )
+        .route(
+            "/api/v1/admin/infra/circuit-breakers",
+            get(admin_list_circuit_breakers),
+        )
+        .route(
+            "/api/v1/admin/infra/circuit-breakers/{name}/reset",
+            post(admin_reset_circuit_breaker),
+        )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
             "/api/v1/admin/system/traffic-summary",
@@ -1284,4 +1296,103 @@ pub async fn admin_db_active_queries(
         waiting_locks,
         longest_running_secs: (longest_running_secs * 100.0).round() / 100.0,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CircuitBreakerStatusDto {
+    pub name: &'static str,
+    pub state: &'static str,
+    pub consecutive_failures: u32,
+    pub failure_threshold: u32,
+}
+
+pub async fn admin_list_circuit_breakers(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<CircuitBreakerStatusDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let list = [&state.metrics.kafka_cb, &state.metrics.storage_cb, &state.metrics.mailer_cb]
+        .into_iter()
+        .map(|cb| CircuitBreakerStatusDto {
+            name: cb.name(),
+            state: cb.state_label(),
+            consecutive_failures: cb.consecutive_failures(),
+            failure_threshold: cb.failure_threshold(),
+        })
+        .collect();
+    Ok(Json(list))
+}
+
+pub async fn admin_reset_circuit_breaker(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(name): Path<String>,
+) -> Result<Json<CircuitBreakerStatusDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let cb = match name.trim().to_lowercase().as_str() {
+        "kafka" => &state.metrics.kafka_cb,
+        "storage" => &state.metrics.storage_cb,
+        "mailer" => &state.metrics.mailer_cb,
+        _ => {
+            return Err(AppError::NotFound(
+                "circuit breaker must be kafka, storage, or mailer".to_string(),
+            ));
+        }
+    };
+    cb.reset();
+    if let Some(pool) = &state.db {
+        record_audit_log(
+            pool,
+            auth.user_id,
+            &auth.role,
+            "infra.circuit_breaker_reset",
+            "circuit_breaker",
+            None,
+            serde_json::json!({ "name": cb.name() }),
+            None,
+        )
+        .await;
+    }
+    Ok(Json(CircuitBreakerStatusDto {
+        name: cb.name(),
+        state: cb.state_label(),
+        consecutive_failures: cb.consecutive_failures(),
+        failure_threshold: cb.failure_threshold(),
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DbConnectionStateDto {
+    pub state: String,
+    pub count: i64,
+}
+
+pub async fn admin_db_connections_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DbConnectionStateDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, DbConnectionStateDto>(
+        r#"
+        SELECT COALESCE(state, 'background') AS state, COUNT(*)::BIGINT AS count
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+        GROUP BY COALESCE(state, 'background')
+        ORDER BY count DESC
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

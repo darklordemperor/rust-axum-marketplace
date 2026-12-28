@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/logout-all", post(logout_all_sessions))
         .route("/api/v1/auth/change-password", post(change_password))
         .route("/api/v1/auth/me", get(me))
+        .route("/api/v1/auth/me/profile", axum::routing::patch(update_my_profile))
         .route("/api/v1/auth/me/export", get(export_my_data))
         .route("/api/v1/auth/me/delete-account", post(delete_my_account))
         .route(
@@ -1684,4 +1685,69 @@ pub async fn get_security_checkup(
         active_sessions,
         recommendations,
     }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProfileRequest {
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub bio: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct UserProfileDto {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub bio: Option<String>,
+}
+
+pub async fn update_my_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpdateProfileRequest>,
+) -> Result<Json<UserProfileDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let clean_name = payload
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.len() >= 2)
+        .map(|s| s.chars().take(80).collect::<String>());
+    let clean_avatar = payload
+        .avatar_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_bio = payload
+        .bio
+        .as_deref()
+        .map(str::trim)
+        .map(|s| s.chars().take(300).collect::<String>());
+
+    let dto = sqlx::query_as::<_, UserProfileDto>(
+        r#"
+        UPDATE users
+        SET display_name = COALESCE($1, display_name),
+            avatar_url = COALESCE($2, avatar_url),
+            bio = COALESCE($3, bio),
+            updated_at = NOW()
+        WHERE id = $4
+        RETURNING id, email, display_name, avatar_url, bio
+        "#,
+    )
+    .bind(&clean_name)
+    .bind(&clean_avatar)
+    .bind(&clean_bio)
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

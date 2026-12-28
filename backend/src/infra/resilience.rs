@@ -81,6 +81,18 @@ impl CircuitBreaker {
         }
     }
 
+    pub fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures.load(Ordering::Acquire)
+    }
+
+    pub fn failure_threshold(&self) -> u32 {
+        self.failure_threshold
+    }
+
+    pub fn reset(&self) {
+        self.record_success();
+    }
+
     pub fn record_failure(&self) {
         let failures = self.consecutive_failures.fetch_add(1, Ordering::AcqRel) + 1;
         let current = self.state.load(Ordering::Acquire);

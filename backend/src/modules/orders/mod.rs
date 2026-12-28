@@ -61,6 +61,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/seller/orders/{id}/ship", patch(ship_seller_order))
         .route("/api/v1/seller/orders/{id}/deliver", patch(deliver_seller_order))
         .route("/api/v1/seller/orders/{id}/note", patch(update_seller_order_note))
+        .route(
+            "/api/v1/seller/orders/{id}/packing-check",
+            get(get_packing_check).put(upsert_packing_check),
+        )
         .route("/api/v1/seller/returns/{id}", patch(resolve_return_request))
 }
 
@@ -3325,4 +3329,99 @@ pub async fn confirm_order_receipt(
         bonus_points_awarded: 20,
         buyer_confirmed_at: now_ts,
     }))
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct OrderPackingCheckDto {
+    pub order_id: Uuid,
+    pub items_verified: bool,
+    pub bubble_wrapped: bool,
+    pub label_attached: bool,
+    pub checked_by: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertPackingCheckRequest {
+    pub items_verified: bool,
+    pub bubble_wrapped: bool,
+    pub label_attached: bool,
+    #[serde(default)]
+    pub checked_by: String,
+}
+
+pub async fn get_packing_check(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<OrderPackingCheckDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, OrderPackingCheckDto>(
+        "SELECT order_id, items_verified, bubble_wrapped, label_attached, checked_by FROM order_packing_checks WHERE order_id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?
+    .unwrap_or(OrderPackingCheckDto {
+        order_id,
+        items_verified: false,
+        bubble_wrapped: false,
+        label_attached: false,
+        checked_by: String::new(),
+    });
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_packing_check(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<UpsertPackingCheckRequest>,
+) -> Result<Json<OrderPackingCheckDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this order".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, OrderPackingCheckDto>(
+        r#"
+        INSERT INTO order_packing_checks (order_id, items_verified, bubble_wrapped, label_attached, checked_by, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (order_id)
+        DO UPDATE SET
+            items_verified = EXCLUDED.items_verified,
+            bubble_wrapped = EXCLUDED.bubble_wrapped,
+            label_attached = EXCLUDED.label_attached,
+            checked_by = EXCLUDED.checked_by,
+            updated_at = NOW()
+        RETURNING order_id, items_verified, bubble_wrapped, label_attached, checked_by
+        "#,
+    )
+    .bind(order_id)
+    .bind(payload.items_verified)
+    .bind(payload.bubble_wrapped)
+    .bind(payload.label_attached)
+    .bind(payload.checked_by.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }
