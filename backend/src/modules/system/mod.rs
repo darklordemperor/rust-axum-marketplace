@@ -81,6 +81,10 @@ pub fn router() -> Router<AppState> {
             get(admin_latency_percentiles),
         )
         .route(
+            "/api/v1/admin/infra/pool-health",
+            get(admin_pool_health),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
         )
@@ -103,6 +107,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/db/tx-stats",
             get(admin_db_tx_stats),
+        )
+        .route(
+            "/api/v1/admin/db/index-coverage",
+            get(admin_db_index_coverage),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -1948,4 +1956,93 @@ pub async fn admin_db_tx_stats(
         deadlocks,
         temp_files,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PoolHealthDto {
+    pub db_connected: bool,
+    pub pool_size: u32,
+    pub pool_idle: usize,
+    pub pool_active: usize,
+    pub pool_utilization_pct: f64,
+    pub read_replica_connected: bool,
+    pub draining: bool,
+}
+
+pub async fn admin_pool_health(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<PoolHealthDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let (db_connected, pool_size, pool_idle) = match &state.db {
+        Some(p) => (true, p.size(), p.num_idle()),
+        None => (false, 0, 0),
+    };
+    let pool_active = (pool_size as usize).saturating_sub(pool_idle);
+    let pool_utilization_pct = if pool_size > 0 {
+        (((pool_active as f64 / pool_size as f64) * 10_000.0).round()) / 100.0
+    } else {
+        0.0
+    };
+    let read_replica_connected = state
+        .metrics
+        .read_db
+        .read()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+
+    Ok(Json(PoolHealthDto {
+        db_connected,
+        pool_size,
+        pool_idle,
+        pool_active,
+        pool_utilization_pct,
+        read_replica_connected,
+        draining: state.metrics.is_draining(),
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TableIndexCoverageDto {
+    pub table_name: String,
+    pub live_tuples: i64,
+    pub seq_scan: i64,
+    pub idx_scan: i64,
+    pub index_usage_pct: f64,
+}
+
+pub async fn admin_db_index_coverage(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TableIndexCoverageDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TableIndexCoverageDto>(
+        r#"
+        SELECT
+            relname::text AS table_name,
+            COALESCE(n_live_tup, 0)::BIGINT AS live_tuples,
+            COALESCE(seq_scan, 0)::BIGINT AS seq_scan,
+            COALESCE(idx_scan, 0)::BIGINT AS idx_scan,
+            COALESCE(
+                ROUND(100.0 * idx_scan / NULLIF(seq_scan + idx_scan, 0), 2)::FLOAT8,
+                100.0
+            ) AS index_usage_pct
+        FROM pg_stat_user_tables
+        WHERE (seq_scan + idx_scan) > 0
+        ORDER BY index_usage_pct ASC, n_live_tup DESC
+        LIMIT 12
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

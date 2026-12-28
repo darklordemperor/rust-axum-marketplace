@@ -302,6 +302,15 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/security/account-hygiene",
             get(admin_account_hygiene),
         )
+        // Batch 36: SecOps Incidents Digest & Category Stock-Out Risk Report
+        .route(
+            "/api/v1/admin/security/incidents",
+            get(admin_security_incidents),
+        )
+        .route(
+            "/api/v1/admin/analytics/stockout-risk",
+            get(get_category_stockout_risk),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -6878,4 +6887,91 @@ pub async fn admin_account_hygiene(
         totp_adoption_pct,
         admin_count,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SecurityIncidentsDigestDto {
+    pub suspended_users_count: i64,
+    pub recent_security_events_count: i64,
+    pub recent_events: Vec<AuditLogDto>,
+}
+
+pub async fn admin_security_incidents(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SecurityIncidentsDigestDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let suspended_users_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM users WHERE COALESCE(is_suspended, FALSE) = TRUE",
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let recent_events = sqlx::query_as::<_, AuditLogDto>(
+        r#"
+        SELECT id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id, created_at
+        FROM audit_logs
+        WHERE action LIKE 'security.%' OR action LIKE 'infra.%'
+        ORDER BY created_at DESC
+        LIMIT 20
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(SecurityIncidentsDigestDto {
+        suspended_users_count,
+        recent_security_events_count: recent_events.len() as i64,
+        recent_events,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CategoryStockoutRiskDto {
+    pub category_id: Uuid,
+    pub category_name: String,
+    pub total_products: i64,
+    pub out_of_stock_count: i64,
+    pub low_stock_count: i64,
+    pub out_of_stock_pct: f64,
+}
+
+pub async fn get_category_stockout_risk(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<CategoryStockoutRiskDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, CategoryStockoutRiskDto>(
+        r#"
+        SELECT
+            c.id AS category_id,
+            c.name AS category_name,
+            COUNT(p.id)::BIGINT AS total_products,
+            COUNT(p.id) FILTER (WHERE p.stock = 0)::BIGINT AS out_of_stock_count,
+            COUNT(p.id) FILTER (WHERE p.stock > 0 AND p.stock <= p.min_stock_threshold)::BIGINT AS low_stock_count,
+            COALESCE(
+                ROUND(100.0 * COUNT(p.id) FILTER (WHERE p.stock = 0) / NULLIF(COUNT(p.id), 0), 2)::FLOAT8,
+                0.0
+            ) AS out_of_stock_pct
+        FROM categories c
+        LEFT JOIN products p ON p.category_id = c.id AND p.is_active = TRUE
+        GROUP BY c.id, c.name
+        ORDER BY out_of_stock_pct DESC, low_stock_count DESC
+        LIMIT 15
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

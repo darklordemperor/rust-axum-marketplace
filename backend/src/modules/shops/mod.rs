@@ -65,6 +65,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/wishlist-demand",
             get(get_seller_wishlist_demand),
         )
+        .route("/api/v1/shops/{id}/brand-profile", get(get_shop_brand_profile))
+        .route(
+            "/api/v1/seller/shop/brand-profile",
+            patch(upsert_shop_brand_profile),
+        )
         .route("/api/v1/seller/shop/policies", patch(update_shop_policies))
         .route(
             "/api/v1/seller/analytics/conversion-opportunities",
@@ -2903,4 +2908,102 @@ pub async fn get_seller_wishlist_demand(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopBrandProfileDto {
+    pub shop_id: Uuid,
+    pub tagline: String,
+    pub story: String,
+    pub website_url: String,
+    pub line_oa_handle: String,
+    pub instagram_handle: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertShopBrandProfileRequest {
+    pub shop_id: Uuid,
+    #[serde(default)]
+    pub tagline: String,
+    #[serde(default)]
+    pub story: String,
+    #[serde(default)]
+    pub website_url: String,
+    #[serde(default)]
+    pub line_oa_handle: String,
+    #[serde(default)]
+    pub instagram_handle: String,
+}
+
+pub async fn get_shop_brand_profile(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<ShopBrandProfileDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, ShopBrandProfileDto>(
+        "SELECT shop_id, tagline, story, website_url, line_oa_handle, instagram_handle FROM shop_brand_profiles WHERE shop_id = $1",
+    )
+    .bind(shop_id)
+    .fetch_optional(&pool)
+    .await?
+    .unwrap_or(ShopBrandProfileDto {
+        shop_id,
+        tagline: String::new(),
+        story: String::new(),
+        website_url: String::new(),
+        line_oa_handle: String::new(),
+        instagram_handle: String::new(),
+    });
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_shop_brand_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpsertShopBrandProfileRequest>,
+) -> Result<Json<ShopBrandProfileDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopBrandProfileDto>(
+        r#"
+        INSERT INTO shop_brand_profiles (shop_id, tagline, story, website_url, line_oa_handle, instagram_handle, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW())
+        ON CONFLICT (shop_id)
+        DO UPDATE SET
+            tagline = EXCLUDED.tagline,
+            story = EXCLUDED.story,
+            website_url = EXCLUDED.website_url,
+            line_oa_handle = EXCLUDED.line_oa_handle,
+            instagram_handle = EXCLUDED.instagram_handle,
+            updated_at = NOW()
+        RETURNING shop_id, tagline, story, website_url, line_oa_handle, instagram_handle
+        "#,
+    )
+    .bind(payload.shop_id)
+    .bind(payload.tagline.trim())
+    .bind(payload.story.trim())
+    .bind(payload.website_url.trim())
+    .bind(payload.line_oa_handle.trim())
+    .bind(payload.instagram_handle.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

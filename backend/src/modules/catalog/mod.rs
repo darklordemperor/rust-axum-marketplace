@@ -97,6 +97,7 @@ pub fn router() -> Router<AppState> {
             get(list_archived_products),
         )
         .route("/api/v1/products/{id}/seo", get(get_product_seo))
+        .route("/api/v1/products/{id}/availability", get(get_product_availability))
         .route("/api/v1/seller/products/{id}/seo", patch(update_product_seo))
         .route(
             "/api/v1/seller/inventory/low-stock",
@@ -4109,5 +4110,66 @@ pub async fn move_wishlist_to_cart(
     Ok(Json(WishlistToCartResponse {
         added_count,
         skipped_count,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProductAvailabilityDto {
+    pub product_id: Uuid,
+    pub in_stock: bool,
+    pub stock: i32,
+    pub is_preorder: bool,
+    pub estimated_dispatch_days: i32,
+    pub shop_vacation_mode: bool,
+    pub upcoming_holidays_count: i64,
+}
+
+pub async fn get_product_availability(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<ProductAvailabilityDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(Uuid, bool, i32, bool, bool)> = sqlx::query_as(
+        r#"
+        SELECT p.shop_id, p.is_active, p.stock, COALESCE(p.is_preorder, FALSE), COALESCE(s.is_vacation_mode, FALSE)
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.id = $1
+        "#,
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?;
+    let (shop_id, is_active, stock, is_preorder, shop_vacation_mode) =
+        row.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    let upcoming_holidays_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM shop_holidays WHERE shop_id = $1 AND holiday_date >= CURRENT_DATE AND holiday_date <= CURRENT_DATE + INTERVAL '14 days'",
+    )
+    .bind(shop_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let estimated_dispatch_days = if shop_vacation_mode {
+        5
+    } else if is_preorder {
+        7
+    } else if upcoming_holidays_count > 0 {
+        3
+    } else {
+        1
+    };
+
+    Ok(Json(ProductAvailabilityDto {
+        product_id,
+        in_stock: is_active && stock > 0,
+        stock,
+        is_preorder,
+        estimated_dispatch_days,
+        shop_vacation_mode,
+        upcoming_holidays_count,
     }))
 }
