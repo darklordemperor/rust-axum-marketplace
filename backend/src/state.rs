@@ -1,9 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
     Arc, RwLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 use sqlx::PgPool;
 use tokio::sync::broadcast;
@@ -74,6 +77,17 @@ impl NotificationHub {
 /// <=5ms, <=25ms, <=100ms, <=250ms, <=1000ms, +Inf.
 pub const LATENCY_BUCKET_BOUNDS_SECS: [f64; 5] = [0.005, 0.025, 0.1, 0.25, 1.0];
 
+pub const SLOW_ENDPOINT_BUDGET_MS: u64 = 200;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SlowEndpointSample {
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub elapsed_ms: u64,
+    pub recorded_at: DateTime<Utc>,
+}
+
 #[derive(Debug)]
 pub struct RuntimeMetrics {
     pub started_at: Instant,
@@ -110,6 +124,7 @@ pub struct RuntimeMetrics {
     pub read_db: RwLock<Option<PgPool>>,
     pub login_failures: RwLock<HashMap<String, (u32, Instant)>>,
     pub webhook_nonces: RwLock<HashMap<String, Instant>>,
+    pub slow_endpoints: RwLock<VecDeque<SlowEndpointSample>>,
 }
 
 impl RuntimeMetrics {
@@ -156,6 +171,7 @@ impl RuntimeMetrics {
             read_db: RwLock::new(None),
             login_failures: RwLock::new(HashMap::new()),
             webhook_nonces: RwLock::new(HashMap::new()),
+            slow_endpoints: RwLock::new(VecDeque::with_capacity(50)),
         }
     }
 
@@ -201,6 +217,28 @@ impl RuntimeMetrics {
                 set.remove(&ip);
             }
         }
+    }
+
+    pub fn record_slow_endpoint(&self, method: &str, path: &str, status: u16, elapsed_ms: u64) {
+        if let Ok(mut buf) = self.slow_endpoints.write() {
+            if buf.len() >= 50 {
+                buf.pop_front();
+            }
+            buf.push_back(SlowEndpointSample {
+                method: method.to_string(),
+                path: path.to_string(),
+                status,
+                elapsed_ms,
+                recorded_at: Utc::now(),
+            });
+        }
+    }
+
+    pub fn recent_slow_endpoints(&self) -> Vec<SlowEndpointSample> {
+        self.slow_endpoints
+            .read()
+            .map(|buf| buf.iter().rev().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// In-memory fallback login failure tracker (15-min sliding window).

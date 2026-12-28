@@ -257,6 +257,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/payment-methods",
             get(get_payment_methods_analytics),
         )
+        // Batch 30: Repeat Purchase & Buyer Retention Analytics
+        .route(
+            "/api/v1/admin/analytics/repeat-buyers",
+            get(get_repeat_buyers_analytics),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -6157,5 +6162,77 @@ pub async fn get_payment_methods_analytics(
         coupon_assisted_checkouts,
         total_wallet_used_cents,
         total_coupon_discount_cents,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RepeatBuyersAnalyticsDto {
+    pub total_buyers: i64,
+    pub repeat_buyers: i64,
+    pub repeat_buyer_rate_pct: f64,
+    pub repeat_revenue_share_pct: f64,
+    pub avg_days_between_orders: f64,
+}
+
+pub async fn get_repeat_buyers_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<RepeatBuyersAnalyticsDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (total_buyers, repeat_buyers, repeat_revenue_share_pct, avg_days_between_orders): (
+        i64,
+        i64,
+        f64,
+        f64,
+    ) = sqlx::query_as(
+        r#"
+        WITH buyer_stats AS (
+            SELECT
+                buyer_id,
+                COUNT(*)::BIGINT AS order_count,
+                COALESCE(SUM(subtotal_cents), 0)::BIGINT AS total_cents,
+                CASE
+                    WHEN COUNT(*) >= 2 THEN
+                        EXTRACT(EPOCH FROM (MAX(created_at) - MIN(created_at))) / 86400.0 / (COUNT(*) - 1)
+                    ELSE NULL
+                END AS avg_gap_days
+            FROM orders
+            WHERE status IN ('paid', 'processing', 'shipped', 'delivered')
+            GROUP BY buyer_id
+        )
+        SELECT
+            COUNT(*)::BIGINT AS total_buyers,
+            COUNT(*) FILTER (WHERE order_count >= 2)::BIGINT AS repeat_buyers,
+            COALESCE(
+                ROUND(
+                    100.0 * SUM(total_cents) FILTER (WHERE order_count >= 2)
+                    / NULLIF(SUM(total_cents), 0),
+                    2
+                )::FLOAT8,
+                0.0
+            ) AS repeat_revenue_share_pct,
+            COALESCE(ROUND(AVG(avg_gap_days)::NUMERIC, 2)::FLOAT8, 0.0) AS avg_days_between_orders
+        FROM buyer_stats
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let repeat_buyer_rate_pct = if total_buyers > 0 {
+        (((repeat_buyers as f64 / total_buyers as f64) * 10_000.0).round()) / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(RepeatBuyersAnalyticsDto {
+        total_buyers,
+        repeat_buyers,
+        repeat_buyer_rate_pct,
+        repeat_revenue_share_pct,
+        avg_days_between_orders,
     }))
 }

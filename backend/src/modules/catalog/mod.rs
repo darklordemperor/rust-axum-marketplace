@@ -61,6 +61,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/questions",
             get(list_product_questions).post(ask_product_question),
         )
+        .route(
+            "/api/v1/products/{id}/questions/{question_id}",
+            delete(delete_product_question),
+        )
         .route("/api/v1/seller/questions", get(list_seller_questions))
         .route(
             "/api/v1/seller/questions/{id}/answer",
@@ -72,7 +76,17 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/products/{id}/notify-stock",
-            post(subscribe_back_in_stock),
+            get(get_restock_alert_status)
+                .post(subscribe_back_in_stock)
+                .delete(unsubscribe_back_in_stock),
+        )
+        .route(
+            "/api/v1/seller/products/{id}/threshold",
+            patch(update_product_low_stock_threshold),
+        )
+        .route(
+            "/api/v1/seller/inventory/low-stock",
+            get(list_seller_low_stock_products),
         )
         .route(
             "/api/v1/products/{id}/price-alert",
@@ -3512,4 +3526,176 @@ pub async fn upsert_product_size_guide(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RestockAlertStatusDto {
+    pub product_id: Uuid,
+    pub subscribed: bool,
+    pub subscriber_count: i64,
+}
+
+pub async fn get_restock_alert_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<RestockAlertStatusDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (subscribed, subscriber_count): (bool, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            EXISTS(SELECT 1 FROM stock_subscriptions WHERE user_id = $1 AND product_id = $2),
+            (SELECT COUNT(*)::BIGINT FROM stock_subscriptions WHERE product_id = $2)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(product_id)
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(RestockAlertStatusDto {
+        product_id,
+        subscribed,
+        subscriber_count,
+    }))
+}
+
+pub async fn unsubscribe_back_in_stock(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM stock_subscriptions WHERE user_id = $1 AND product_id = $2")
+        .bind(auth.user_id)
+        .bind(product_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_product_question(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((product_id, question_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let res = sqlx::query(
+        "DELETE FROM product_questions WHERE id = $1 AND product_id = $2 AND (buyer_id = $3 OR $4 = 'admin')",
+    )
+    .bind(question_id)
+    .bind(product_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(
+            "question not found or you do not have permission to delete it".to_string(),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateLowStockThresholdRequest {
+    pub min_stock_threshold: i32,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct LowStockProductDto {
+    pub product_id: Uuid,
+    pub shop_id: Uuid,
+    pub title: String,
+    pub stock: i32,
+    pub min_stock_threshold: i32,
+    pub price_cents: i64,
+}
+
+pub async fn update_product_low_stock_threshold(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpdateLowStockThresholdRequest>,
+) -> Result<Json<LowStockProductDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if !(0..=10_000).contains(&payload.min_stock_threshold) {
+        return Err(AppError::BadRequest(
+            "min_stock_threshold must be between 0 and 10000".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, LowStockProductDto>(
+        r#"
+        UPDATE products
+        SET min_stock_threshold = $1, updated_at = NOW()
+        WHERE id = $2
+        RETURNING id AS product_id, shop_id, title, stock, min_stock_threshold, price_cents
+        "#,
+    )
+    .bind(payload.min_stock_threshold)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+pub async fn list_seller_low_stock_products(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<LowStockProductDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, LowStockProductDto>(
+        r#"
+        SELECT p.id AS product_id, p.shop_id, p.title, p.stock, p.min_stock_threshold, p.price_cents
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.is_active = TRUE
+          AND p.stock <= p.min_stock_threshold
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        ORDER BY (p.stock - p.min_stock_threshold) ASC, p.stock ASC
+        LIMIT 30
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

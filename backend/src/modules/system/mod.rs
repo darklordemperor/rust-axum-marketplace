@@ -56,6 +56,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/infra/circuit-breakers/{name}/reset",
             post(admin_reset_circuit_breaker),
         )
+        .route(
+            "/api/v1/admin/infra/slow-endpoints",
+            get(admin_list_slow_endpoints),
+        )
+        .route(
+            "/api/v1/admin/db/cache-efficiency",
+            get(admin_db_cache_efficiency),
+        )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
             "/api/v1/admin/system/traffic-summary",
@@ -1395,4 +1403,93 @@ pub async fn admin_db_connections_summary(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize)]
+pub struct SlowEndpointsReportDto {
+    pub budget_ms: u64,
+    pub total_slow_requests: u64,
+    pub recent: Vec<crate::state::SlowEndpointSample>,
+}
+
+pub async fn admin_list_slow_endpoints(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SlowEndpointsReportDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    Ok(Json(SlowEndpointsReportDto {
+        budget_ms: crate::state::SLOW_ENDPOINT_BUDGET_MS,
+        total_slow_requests: state
+            .metrics
+            .slow_queries_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        recent: state.metrics.recent_slow_endpoints(),
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TableSeqScanStatDto {
+    pub table_name: String,
+    pub seq_scan: i64,
+    pub idx_scan: i64,
+    pub live_tuples: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DbCacheEfficiencyDto {
+    pub table_cache_hit_pct: f64,
+    pub index_cache_hit_pct: f64,
+    pub top_seq_scan_tables: Vec<TableSeqScanStatDto>,
+}
+
+pub async fn admin_db_cache_efficiency(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<DbCacheEfficiencyDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (table_cache_hit_pct, index_cache_hit_pct): (f64, f64) = sqlx::query_as(
+        r#"
+        SELECT
+            COALESCE(
+                ROUND(100.0 * SUM(heap_blks_hit) / NULLIF(SUM(heap_blks_hit) + SUM(heap_blks_read), 0), 2)::FLOAT8,
+                100.0
+            ),
+            COALESCE(
+                ROUND(100.0 * SUM(idx_blks_hit) / NULLIF(SUM(idx_blks_hit) + SUM(idx_blks_read), 0), 2)::FLOAT8,
+                100.0
+            )
+        FROM pg_statio_user_tables
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let top_seq_scan_tables = sqlx::query_as::<_, TableSeqScanStatDto>(
+        r#"
+        SELECT
+            relname::text AS table_name,
+            COALESCE(seq_scan, 0)::BIGINT AS seq_scan,
+            COALESCE(idx_scan, 0)::BIGINT AS idx_scan,
+            COALESCE(n_live_tup, 0)::BIGINT AS live_tuples
+        FROM pg_stat_user_tables
+        ORDER BY seq_scan DESC, n_live_tup DESC
+        LIMIT 8
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(DbCacheEfficiencyDto {
+        table_cache_hit_pct,
+        index_cache_hit_pct,
+        top_seq_scan_tables,
+    }))
 }

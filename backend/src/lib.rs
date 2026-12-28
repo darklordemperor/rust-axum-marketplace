@@ -50,8 +50,19 @@ async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) 
     state.metrics.inc_requests();
     let mut response = next.run(req).await;
     let elapsed_micros = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
-    if elapsed_micros > 250_000 && !path.starts_with("/ws/") && !path.ends_with("/stream") {
+    let is_streaming = path.starts_with("/ws/") || path.ends_with("/stream");
+    if elapsed_micros > crate::state::SLOW_ENDPOINT_BUDGET_MS * 1000 && !is_streaming {
         state.metrics.inc_slow_query();
+        state.metrics.record_slow_endpoint(
+            method.as_str(),
+            &path,
+            response.status().as_u16(),
+            elapsed_micros / 1000,
+        );
+        response.headers_mut().insert(
+            HeaderName::from_static("x-request-budget-exceeded"),
+            HeaderValue::from_static("true"),
+        );
         tracing::warn!(
             method = %method,
             path = %path,
@@ -180,6 +191,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
         TRACEPARENT_HEADER,
         HeaderName::from_static("x-next-cursor"),
         HeaderName::from_static("server-timing"),
+        HeaderName::from_static("x-request-budget-exceeded"),
     ];
 
     if allowed_origins.iter().any(|o| o == "*") {
