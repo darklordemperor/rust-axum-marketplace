@@ -77,6 +77,10 @@ pub fn router() -> Router<AppState> {
             get(admin_slo_status),
         )
         .route(
+            "/api/v1/admin/infra/latency-percentiles",
+            get(admin_latency_percentiles),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
         )
@@ -95,6 +99,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/db/lock-summary",
             get(admin_db_lock_summary),
+        )
+        .route(
+            "/api/v1/admin/db/tx-stats",
+            get(admin_db_tx_stats),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -1842,4 +1850,102 @@ pub async fn admin_db_lock_summary(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LatencyPercentilesDto {
+    pub sample_count: u64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub buckets_le_5_25_100_250_1000_inf: [u64; 6],
+}
+
+fn estimate_histogram_quantile_ms(counts: &[u64; 6], q: f64) -> f64 {
+    let total: u64 = counts.iter().sum();
+    if total == 0 {
+        return 0.0;
+    }
+    let target = (total as f64 * q).ceil().max(1.0) as u64;
+    let upper_ms: [f64; 6] = [5.0, 25.0, 100.0, 250.0, 1000.0, 2500.0];
+    let mut cumulative = 0u64;
+    for (idx, &c) in counts.iter().enumerate() {
+        cumulative += c;
+        if cumulative >= target {
+            return upper_ms[idx];
+        }
+    }
+    2500.0
+}
+
+pub async fn admin_latency_percentiles(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<LatencyPercentilesDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let mut counts = [0u64; 6];
+    for (i, b) in state.metrics.latency_buckets.iter().enumerate() {
+        counts[i] = b.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    let total: u64 = counts.iter().sum();
+
+    Ok(Json(LatencyPercentilesDto {
+        sample_count: total,
+        p50_ms: estimate_histogram_quantile_ms(&counts, 0.50),
+        p95_ms: estimate_histogram_quantile_ms(&counts, 0.95),
+        p99_ms: estimate_histogram_quantile_ms(&counts, 0.99),
+        buckets_le_5_25_100_250_1000_inf: counts,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DbTxStatsDto {
+    pub xact_commit: i64,
+    pub xact_rollback: i64,
+    pub rollback_ratio_pct: f64,
+    pub deadlocks: i64,
+    pub temp_files: i64,
+}
+
+pub async fn admin_db_tx_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<DbTxStatsDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (xact_commit, xact_rollback, deadlocks, temp_files): (i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COALESCE(xact_commit, 0)::BIGINT,
+            COALESCE(xact_rollback, 0)::BIGINT,
+            COALESCE(deadlocks, 0)::BIGINT,
+            COALESCE(temp_files, 0)::BIGINT
+        FROM pg_stat_database
+        WHERE datname = current_database()
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let total = xact_commit + xact_rollback;
+    let rollback_ratio_pct = if total > 0 {
+        (((xact_rollback as f64 / total as f64) * 10_000.0).round()) / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(DbTxStatsDto {
+        xact_commit,
+        xact_rollback,
+        rollback_ratio_pct,
+        deadlocks,
+        temp_files,
+    }))
 }

@@ -117,6 +117,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/seller/stock-movements", get(list_stock_movements))
         .route("/api/v1/wishlist", get(list_wishlist))
+        .route("/api/v1/wishlist/add-all-to-cart", post(move_wishlist_to_cart))
         .route(
             "/api/v1/wishlist/{product_id}",
             post(add_to_wishlist).delete(remove_from_wishlist),
@@ -4041,4 +4042,72 @@ pub async fn update_product_seo(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WishlistToCartResponse {
+    pub added_count: usize,
+    pub skipped_count: usize,
+}
+
+pub async fn move_wishlist_to_cart(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<WishlistToCartResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let items: Vec<(Uuid, bool, i32)> = sqlx::query_as(
+        r#"
+        SELECT w.product_id, p.is_active, p.stock
+        FROM wishlists w
+        JOIN products p ON p.id = w.product_id
+        WHERE w.user_id = $1
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut added_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut tx = pool.begin().await?;
+    for (product_id, is_active, stock) in items {
+        if !is_active || stock <= 0 {
+            skipped_count += 1;
+            continue;
+        }
+        let existing: Option<(Uuid, i32)> = sqlx::query_as(
+            "SELECT id, quantity FROM cart_items WHERE user_id = $1 AND product_id = $2 AND variant_id IS NULL",
+        )
+        .bind(auth.user_id)
+        .bind(product_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((cid, cur_qty)) = existing {
+            sqlx::query("UPDATE cart_items SET quantity = $1, updated_at = NOW() WHERE id = $2")
+                .bind((cur_qty + 1).min(stock))
+                .bind(cid)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO cart_items (id, user_id, product_id, variant_id, quantity) VALUES ($1, $2, $3, NULL, 1)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(auth.user_id)
+            .bind(product_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        added_count += 1;
+    }
+    tx.commit().await?;
+
+    Ok(Json(WishlistToCartResponse {
+        added_count,
+        skipped_count,
+    }))
 }

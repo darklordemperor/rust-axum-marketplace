@@ -55,6 +55,16 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/faqs/{id}",
             axum::routing::delete(delete_shop_faq),
         )
+        .route("/api/v1/shops/{id}/announcements", get(list_shop_announcements))
+        .route("/api/v1/seller/announcements", post(create_shop_announcement))
+        .route(
+            "/api/v1/seller/announcements/{id}",
+            axum::routing::delete(delete_shop_announcement),
+        )
+        .route(
+            "/api/v1/seller/analytics/wishlist-demand",
+            get(get_seller_wishlist_demand),
+        )
         .route("/api/v1/seller/shop/policies", patch(update_shop_policies))
         .route(
             "/api/v1/seller/analytics/conversion-opportunities",
@@ -2745,4 +2755,152 @@ pub async fn delete_shop_faq(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopAnnouncementDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub title: String,
+    pub body: String,
+    pub is_pinned: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateShopAnnouncementRequest {
+    pub shop_id: Uuid,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub is_pinned: bool,
+}
+
+pub async fn list_shop_announcements(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<Vec<ShopAnnouncementDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopAnnouncementDto>(
+        "SELECT id, shop_id, title, body, is_pinned, created_at FROM shop_announcements WHERE shop_id = $1 ORDER BY is_pinned DESC, created_at DESC LIMIT 30",
+    )
+    .bind(shop_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_shop_announcement(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateShopAnnouncementRequest>,
+) -> Result<(StatusCode, Json<ShopAnnouncementDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let title = payload.title.trim().to_string();
+    let body = payload.body.trim().to_string();
+    if title.len() < 3 || body.len() < 3 {
+        return Err(AppError::BadRequest(
+            "title and body must be at least 3 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopAnnouncementDto>(
+        r#"
+        INSERT INTO shop_announcements (id, shop_id, title, body, is_pinned)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, shop_id, title, body, is_pinned, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(payload.shop_id)
+    .bind(&title)
+    .bind(&body)
+    .bind(payload.is_pinned)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_shop_announcement(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "DELETE FROM shop_announcements a USING shops s WHERE a.shop_id = s.id AND a.id = $1 AND (s.owner_id = $2 OR $3 = 'admin')",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WishlistDemandItemDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub wishlist_count: i64,
+    pub stock: i32,
+    pub price_cents: i64,
+}
+
+pub async fn get_seller_wishlist_demand(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<WishlistDemandItemDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, WishlistDemandItemDto>(
+        r#"
+        SELECT
+            p.id AS product_id,
+            p.title,
+            COUNT(w.user_id)::BIGINT AS wishlist_count,
+            p.stock,
+            p.price_cents
+        FROM wishlists w
+        JOIN products p ON p.id = w.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        GROUP BY p.id, p.title, p.stock, p.price_cents
+        ORDER BY wishlist_count DESC, p.stock ASC
+        LIMIT 15
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

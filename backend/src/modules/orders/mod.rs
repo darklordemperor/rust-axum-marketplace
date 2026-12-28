@@ -50,6 +50,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/orders/{id}/gift-message", patch(update_order_gift_message))
         .route("/api/v1/orders/{id}/delivery-feedback", post(submit_delivery_feedback))
         .route("/api/v1/orders/{id}/reorder", post(reorder_to_cart))
+        .route("/api/v1/orders/{id}/po-number", patch(update_order_po_number))
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -3696,5 +3697,56 @@ pub async fn reorder_to_cart(
         order_id,
         added_count,
         skipped_count,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdatePoNumberRequest {
+    pub po_number: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PoNumberResponse {
+    pub order_id: Uuid,
+    pub po_number: String,
+}
+
+pub async fn update_order_po_number(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<UpdatePoNumberRequest>,
+) -> Result<Json<PoNumberResponse>, AppError> {
+    let po = payload
+        .po_number
+        .trim()
+        .chars()
+        .take(64)
+        .collect::<String>();
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT buyer_id FROM orders WHERE id = $1")
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?;
+    let buyer_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only update PO number for your own order".to_string(),
+        ));
+    }
+
+    sqlx::query("UPDATE orders SET buyer_po_number = $1, updated_at = NOW() WHERE id = $2")
+        .bind(&po)
+        .bind(order_id)
+        .execute(pool)
+        .await?;
+
+    Ok(Json(PoNumberResponse {
+        order_id,
+        po_number: po,
     }))
 }

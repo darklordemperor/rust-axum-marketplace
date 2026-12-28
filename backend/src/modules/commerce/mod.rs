@@ -297,6 +297,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/geo-sales",
             get(get_geo_sales_analytics),
         )
+        // Batch 35: Admin Account Hygiene & 2FA Adoption Audit
+        .route(
+            "/api/v1/admin/security/account-hygiene",
+            get(admin_account_hygiene),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -6816,4 +6821,61 @@ pub async fn get_geo_sales_analytics(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AccountHygieneDto {
+    pub total_users: i64,
+    pub unverified_accounts: i64,
+    pub suspended_accounts: i64,
+    pub totp_enabled_accounts: i64,
+    pub totp_adoption_pct: f64,
+    pub admin_count: i64,
+}
+
+pub async fn admin_account_hygiene(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<AccountHygieneDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (total_users, unverified_accounts, suspended_accounts, totp_enabled_accounts, admin_count): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*)::BIGINT,
+            COUNT(*) FILTER (WHERE COALESCE(email_verified, FALSE) = FALSE)::BIGINT,
+            COUNT(*) FILTER (WHERE COALESCE(is_suspended, FALSE) = TRUE)::BIGINT,
+            COUNT(*) FILTER (WHERE COALESCE(totp_enabled, FALSE) = TRUE)::BIGINT,
+            COUNT(*) FILTER (WHERE role = 'admin')::BIGINT
+        FROM users
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let totp_adoption_pct = if total_users > 0 {
+        (((totp_enabled_accounts as f64 / total_users as f64) * 10_000.0).round()) / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(AccountHygieneDto {
+        total_users,
+        unverified_accounts,
+        suspended_accounts,
+        totp_enabled_accounts,
+        totp_adoption_pct,
+        admin_count,
+    }))
 }
