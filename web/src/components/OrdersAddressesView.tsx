@@ -183,6 +183,24 @@ export function OrdersAddressesView({ token }: Props) {
     onError: (e: Error) => notifyToast({ title: 'PO Save Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const updateCourierPref = useMutation({
+    mutationFn: ({ orderId, courier }: { orderId: string; courier: string }) =>
+      apiRequest<{ preferred_courier: string }>(`/api/v1/orders/${orderId}/courier-pref`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ preferred_courier: courier }),
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: 'Courier Preference Saved',
+        subtitle: `Preferred courier: ${res.preferred_courier}`,
+        tone: 'info',
+      })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Courier Pref Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const reorderToCart = useMutation({
     mutationFn: (orderId: string) =>
       apiRequest<{ added_count: number; skipped_count: number }>(
@@ -484,6 +502,20 @@ export function OrdersAddressesView({ token }: Props) {
                           <option value="morning">Morning (09-12)</option>
                           <option value="afternoon">Afternoon (13-17)</option>
                           <option value="evening">Evening (17-20)</option>
+                        </select>
+                        <select
+                          aria-label="Preferred courier"
+                          defaultValue="standard"
+                          onChange={(e) =>
+                            updateCourierPref.mutate({ orderId: order.id, courier: e.target.value })
+                          }
+                          className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[11px] text-slate-200"
+                        >
+                          <option value="standard">Courier: Standard</option>
+                          <option value="kerry">Kerry Express</option>
+                          <option value="flash">Flash Express</option>
+                          <option value="thaipost">Thailand Post</option>
+                          <option value="jt">J&amp;T Express</option>
                         </select>
                         <input
                           value={giftDrafts[order.id] ?? ''}

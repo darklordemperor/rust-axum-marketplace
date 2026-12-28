@@ -659,6 +659,42 @@ export function SellerConsoleView({ token }: Props) {
       notifyToast({ title: 'Announcement Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const stockoutRisk = useQuery({
+    queryKey: ['admin-stockout-risk', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          category_id: string
+          category_name: string
+          out_of_stock_count: number
+          low_stock_count: number
+          out_of_stock_pct: number
+        }[]
+      >('/api/v1/admin/analytics/stockout-risk', { token }),
+  })
+
+  const [brandTagline, setBrandTagline] = useState('')
+  const [brandLineOa, setBrandLineOa] = useState('')
+  const saveBrandProfile = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/shop/brand-profile', {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          tagline: brandTagline.trim(),
+          line_oa_handle: brandLineOa.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      setBrandTagline('')
+      setBrandLineOa('')
+      notifyToast({ title: 'Shop Brand Profile Saved' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Brand Profile Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2426,6 +2462,41 @@ export function SellerConsoleView({ token }: Props) {
                   ♥ {w.title}: {w.wishlist_count} saved (stock {w.stock})
                 </span>
               ))}
+            </div>
+          )}
+          {stockoutRisk.data && stockoutRisk.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-rose-300">
+              {stockoutRisk.data.slice(0, 4).map((r) => (
+                <span key={r.category_id} className="rounded bg-rose-950/30 px-2 py-0.5">
+                  {r.category_name}: {r.out_of_stock_count} OOS ({r.out_of_stock_pct}%) ·{' '}
+                  {r.low_stock_count} low
+                </span>
+              ))}
+            </div>
+          )}
+          {activeShopId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Brand Profile:</span>
+              <input
+                value={brandTagline}
+                onChange={(e) => setBrandTagline(e.target.value)}
+                placeholder="Shop tagline..."
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={brandLineOa}
+                onChange={(e) => setBrandLineOa(e.target.value)}
+                placeholder="@lineoa"
+                className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={(!brandTagline.trim() && !brandLineOa.trim()) || saveBrandProfile.isPending}
+                onClick={() => saveBrandProfile.mutate()}
+                className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Brand
+              </button>
             </div>
           )}
           {activeShopId && (

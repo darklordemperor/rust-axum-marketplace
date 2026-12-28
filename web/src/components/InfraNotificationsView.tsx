@@ -369,6 +369,40 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const poolHealth = useQuery({
+    queryKey: ['admin-pool-health', token],
+    queryFn: () =>
+      apiRequest<{
+        pool_size: number
+        pool_active: number
+        pool_utilization_pct: number
+      }>('/api/v1/admin/infra/pool-health', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const indexCoverage = useQuery({
+    queryKey: ['admin-db-index-coverage', token],
+    queryFn: () =>
+      apiRequest<{ table_name: string; index_usage_pct: number }[]>(
+        '/api/v1/admin/db/index-coverage',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const securityIncidents = useQuery({
+    queryKey: ['admin-security-incidents', token],
+    queryFn: () =>
+      apiRequest<{ suspended_users_count: number; recent_security_events_count: number }>(
+        '/api/v1/admin/security/incidents',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -908,6 +942,24 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-emerald-300">
                   2FA Adoption: {accountHygiene.data.totp_adoption_pct}% · Unverified:{' '}
                   {accountHygiene.data.unverified_accounts}
+                </span>
+              )}
+              {poolHealth.data && (
+                <span className="font-mono text-sky-300">
+                  DB Pool: {poolHealth.data.pool_active}/{poolHealth.data.pool_size} (
+                  {poolHealth.data.pool_utilization_pct}%)
+                </span>
+              )}
+              {indexCoverage.data && indexCoverage.data.length > 0 && (
+                <span className="font-mono text-amber-300">
+                  Lowest Idx Cov: {indexCoverage.data[0].table_name} (
+                  {indexCoverage.data[0].index_usage_pct}%)
+                </span>
+              )}
+              {securityIncidents.data && (
+                <span className="font-mono text-rose-300">
+                  SecOps: {securityIncidents.data.suspended_users_count} suspended ·{' '}
+                  {securityIncidents.data.recent_security_events_count} recent events
                 </span>
               )}
               {isSellerOrAdmin && (
