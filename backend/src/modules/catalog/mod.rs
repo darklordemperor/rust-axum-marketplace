@@ -96,6 +96,8 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/products/archived",
             get(list_archived_products),
         )
+        .route("/api/v1/products/{id}/seo", get(get_product_seo))
+        .route("/api/v1/seller/products/{id}/seo", patch(update_product_seo))
         .route(
             "/api/v1/seller/inventory/low-stock",
             get(list_seller_low_stock_products),
@@ -3963,4 +3965,80 @@ pub async fn list_archived_products(
     .await?;
 
     Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductSeoDto {
+    pub product_id: Uuid,
+    pub seo_title: String,
+    pub seo_description: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProductSeoRequest {
+    pub seo_title: String,
+    pub seo_description: String,
+}
+
+pub async fn get_product_seo(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<ProductSeoDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, ProductSeoDto>(
+        "SELECT id AS product_id, seo_title, seo_description FROM products WHERE id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    Ok(Json(row))
+}
+
+pub async fn update_product_seo(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpdateProductSeoRequest>,
+) -> Result<Json<ProductSeoDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let title = payload.seo_title.trim().chars().take(120).collect::<String>();
+    let desc = payload
+        .seo_description
+        .trim()
+        .chars()
+        .take(320)
+        .collect::<String>();
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductSeoDto>(
+        "UPDATE products SET seo_title = $1, seo_description = $2, updated_at = NOW() WHERE id = $3 RETURNING id AS product_id, seo_title, seo_description",
+    )
+    .bind(&title)
+    .bind(&desc)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

@@ -49,6 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/orders/{id}/delivery-slot", patch(update_order_delivery_slot))
         .route("/api/v1/orders/{id}/gift-message", patch(update_order_gift_message))
         .route("/api/v1/orders/{id}/delivery-feedback", post(submit_delivery_feedback))
+        .route("/api/v1/orders/{id}/reorder", post(reorder_to_cart))
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -3612,4 +3613,88 @@ pub async fn submit_delivery_feedback(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReorderResponse {
+    pub order_id: Uuid,
+    pub added_count: usize,
+    pub skipped_count: usize,
+}
+
+pub async fn reorder_to_cart(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<ReorderResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let buyer_id: Option<Uuid> = sqlx::query_scalar("SELECT buyer_id FROM orders WHERE id = $1")
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner = buyer_id.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if owner != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only reorder your own order".to_string(),
+        ));
+    }
+
+    let items: Vec<(Uuid, i32, bool, i32)> = sqlx::query_as(
+        r#"
+        SELECT oi.product_id, oi.quantity, p.is_active, p.stock
+        FROM order_items oi
+        JOIN products p ON p.id = oi.product_id
+        WHERE oi.order_id = $1
+        "#,
+    )
+    .bind(order_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut added_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut tx = pool.begin().await?;
+    for (product_id, qty, is_active, stock) in items {
+        if !is_active || stock <= 0 {
+            skipped_count += 1;
+            continue;
+        }
+        let desired = qty.min(stock).max(1);
+        let existing: Option<(Uuid, i32)> = sqlx::query_as(
+            "SELECT id, quantity FROM cart_items WHERE user_id = $1 AND product_id = $2 AND variant_id IS NULL",
+        )
+        .bind(auth.user_id)
+        .bind(product_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((cid, cur_qty)) = existing {
+            sqlx::query("UPDATE cart_items SET quantity = $1, updated_at = NOW() WHERE id = $2")
+                .bind((cur_qty + desired).min(stock))
+                .bind(cid)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO cart_items (id, user_id, product_id, variant_id, quantity) VALUES ($1, $2, $3, NULL, $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(auth.user_id)
+            .bind(product_id)
+            .bind(desired)
+            .execute(&mut *tx)
+            .await?;
+        }
+        added_count += 1;
+    }
+    tx.commit().await?;
+
+    Ok(Json(ReorderResponse {
+        order_id,
+        added_count,
+        skipped_count,
+    }))
 }

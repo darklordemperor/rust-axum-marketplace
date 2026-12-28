@@ -288,6 +288,15 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/aov-trend",
             get(get_monthly_aov_trend),
         )
+        // Batch 34: Admin User Activity Snapshot & Geo Sales Analytics
+        .route(
+            "/api/v1/admin/users/{id}/activity",
+            get(admin_user_activity_snapshot),
+        )
+        .route(
+            "/api/v1/admin/analytics/geo-sales",
+            get(get_geo_sales_analytics),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -6702,6 +6711,105 @@ pub async fn get_monthly_aov_trend(
           AND created_at >= NOW() - INTERVAL '6 months'
         GROUP BY DATE_TRUNC('month', created_at)
         ORDER BY DATE_TRUNC('month', created_at) DESC
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminUserActivityDto {
+    pub user_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub is_suspended: bool,
+    pub totp_enabled: bool,
+    pub total_orders: i64,
+    pub total_disputes: i64,
+    pub total_tickets: i64,
+    pub recent_logins_count: i64,
+}
+
+pub async fn admin_user_activity_snapshot(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(target_id): Path<Uuid>,
+) -> Result<Json<AdminUserActivityDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let user_row: Option<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT email, role, is_suspended, totp_enabled FROM users WHERE id = $1",
+    )
+    .bind(target_id)
+    .fetch_optional(&pool)
+    .await?;
+    let (email, role, is_suspended, totp_enabled) =
+        user_row.ok_or_else(|| AppError::NotFound("user not found".to_string()))?;
+
+    let (total_orders, total_disputes, total_tickets, recent_logins_count): (i64, i64, i64, i64) =
+        sqlx::query_as(
+            r#"
+            SELECT
+                (SELECT COUNT(*)::BIGINT FROM orders WHERE buyer_id = $1),
+                (SELECT COUNT(*)::BIGINT FROM order_disputes WHERE buyer_id = $1),
+                (SELECT COUNT(*)::BIGINT FROM support_tickets WHERE user_id = $1),
+                (SELECT COUNT(*)::BIGINT FROM login_history WHERE user_id = $1 AND created_at >= NOW() - INTERVAL '30 days')
+            "#,
+        )
+        .bind(target_id)
+        .fetch_one(&pool)
+        .await?;
+
+    Ok(Json(AdminUserActivityDto {
+        user_id: target_id,
+        email,
+        role,
+        is_suspended,
+        totp_enabled,
+        total_orders,
+        total_disputes,
+        total_tickets,
+        recent_logins_count,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct GeoSalesCityDto {
+    pub city: String,
+    pub order_count: i64,
+    pub gmv_cents: i64,
+}
+
+pub async fn get_geo_sales_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<GeoSalesCityDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, GeoSalesCityDto>(
+        r#"
+        SELECT
+            COALESCE(NULLIF(TRIM(a.city), ''), 'Unspecified') AS city,
+            COUNT(DISTINCT o.id)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS gmv_cents
+        FROM orders o
+        LEFT JOIN LATERAL (
+            SELECT city FROM addresses WHERE user_id = o.buyer_id ORDER BY is_default DESC, created_at DESC LIMIT 1
+        ) a ON TRUE
+        WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+        GROUP BY COALESCE(NULLIF(TRIM(a.city), ''), 'Unspecified')
+        ORDER BY gmv_cents DESC, order_count DESC
+        LIMIT 12
         "#,
     )
     .fetch_all(&pool)

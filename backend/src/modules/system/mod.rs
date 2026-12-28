@@ -73,6 +73,10 @@ pub fn router() -> Router<AppState> {
             get(admin_config_summary),
         )
         .route(
+            "/api/v1/admin/infra/slo-status",
+            get(admin_slo_status),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
         )
@@ -87,6 +91,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/db/analyze-freshness",
             get(admin_db_analyze_freshness),
+        )
+        .route(
+            "/api/v1/admin/db/lock-summary",
+            get(admin_db_lock_summary),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -1742,6 +1750,92 @@ pub async fn admin_db_analyze_freshness(
         FROM pg_stat_user_tables
         ORDER BY n_mod_since_analyze DESC, n_live_tup DESC
         LIMIT 10
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SloStatusDto {
+    pub target_availability_pct: f64,
+    pub availability_pct: f64,
+    pub error_budget_remaining_pct: f64,
+    pub total_responses: u64,
+    pub errors_5xx: u64,
+    pub avg_latency_ms: f64,
+    pub slo_breached: bool,
+}
+
+pub async fn admin_slo_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SloStatusDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let s2 = state.metrics.status_2xx.load(std::sync::atomic::Ordering::Relaxed);
+    let s4 = state.metrics.status_4xx.load(std::sync::atomic::Ordering::Relaxed);
+    let s5 = state.metrics.status_5xx.load(std::sync::atomic::Ordering::Relaxed);
+    let total = s2 + s4 + s5;
+    let target = 99.9_f64;
+    let availability_pct = if total > 0 {
+        ((((total - s5) as f64 / total as f64) * 100_000.0).round()) / 1000.0
+    } else {
+        100.0
+    };
+    let error_pct = 100.0 - availability_pct;
+    let allowed_error_pct = 100.0 - target;
+    let error_budget_remaining_pct =
+        (((1.0 - (error_pct / allowed_error_pct)).clamp(0.0, 1.0)) * 10_000.0).round() / 100.0;
+
+    let lat_count = state.metrics.latency_count.load(std::sync::atomic::Ordering::Relaxed);
+    let lat_sum = state.metrics.latency_sum_micros.load(std::sync::atomic::Ordering::Relaxed);
+    let avg_latency_ms = if lat_count > 0 {
+        (((lat_sum as f64 / lat_count as f64) / 1000.0) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(SloStatusDto {
+        target_availability_pct: target,
+        availability_pct,
+        error_budget_remaining_pct,
+        total_responses: total,
+        errors_5xx: s5,
+        avg_latency_ms,
+        slo_breached: availability_pct < target,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DbLockSummaryDto {
+    pub mode: String,
+    pub granted: bool,
+    pub count: i64,
+}
+
+pub async fn admin_db_lock_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DbLockSummaryDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, DbLockSummaryDto>(
+        r#"
+        SELECT mode::text AS mode, granted, COUNT(*)::BIGINT AS count
+        FROM pg_locks
+        WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        GROUP BY mode, granted
+        ORDER BY granted ASC, count DESC
+        LIMIT 20
         "#,
     )
     .fetch_all(&pool)

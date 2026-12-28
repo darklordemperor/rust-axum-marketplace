@@ -51,6 +51,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/auth/me/tax-profile",
             get(get_tax_profile).put(upsert_tax_profile),
         )
+        .route(
+            "/api/v1/auth/me/digest-prefs",
+            get(get_digest_prefs).put(upsert_digest_prefs),
+        )
         .route("/api/v1/auth/login-history", get(list_login_history))
         .route("/api/v1/auth/security-checkup", get(get_security_checkup))
         .route("/api/v1/referrals/me", get(get_my_referrals))
@@ -1746,6 +1750,78 @@ pub async fn update_my_profile(
     .bind(&clean_avatar)
     .bind(&clean_bio)
     .bind(auth.user_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct DigestPrefsDto {
+    pub weekly_order_summary: bool,
+    pub restock_digest: bool,
+    pub shop_news_digest: bool,
+    pub preferred_hour_utc: i16,
+}
+
+pub async fn get_digest_prefs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<DigestPrefsDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, DigestPrefsDto>(
+        "SELECT weekly_order_summary, restock_digest, shop_news_digest, preferred_hour_utc FROM user_digest_prefs WHERE user_id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&pool)
+    .await?
+    .unwrap_or(DigestPrefsDto {
+        weekly_order_summary: true,
+        restock_digest: true,
+        shop_news_digest: false,
+        preferred_hour_utc: 2,
+    });
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_digest_prefs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<DigestPrefsDto>,
+) -> Result<Json<DigestPrefsDto>, AppError> {
+    if !(0..=23).contains(&payload.preferred_hour_utc) {
+        return Err(AppError::BadRequest(
+            "preferred_hour_utc must be 0..=23".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, DigestPrefsDto>(
+        r#"
+        INSERT INTO user_digest_prefs (user_id, weekly_order_summary, restock_digest, shop_news_digest, preferred_hour_utc, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (user_id)
+        DO UPDATE SET
+            weekly_order_summary = EXCLUDED.weekly_order_summary,
+            restock_digest = EXCLUDED.restock_digest,
+            shop_news_digest = EXCLUDED.shop_news_digest,
+            preferred_hour_utc = EXCLUDED.preferred_hour_utc,
+            updated_at = NOW()
+        RETURNING weekly_order_summary, restock_digest, shop_news_digest, preferred_hour_utc
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(payload.weekly_order_summary)
+    .bind(payload.restock_digest)
+    .bind(payload.shop_news_digest)
+    .bind(payload.preferred_hour_utc)
     .fetch_one(pool)
     .await?;
 
