@@ -403,6 +403,74 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const errorRoutes = useQuery({
+    queryKey: ['admin-error-routes', token],
+    queryFn: () =>
+      apiRequest<{ route: string; errors_4xx: number; errors_5xx: number; error_rate_pct: number }[]>(
+        '/api/v1/admin/infra/error-routes',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const dbStorage = useQuery({
+    queryKey: ['admin-db-storage-summary', token],
+    queryFn: () =>
+      apiRequest<{
+        total_db_mb: number
+        tables_mb: number
+        indexes_mb: number
+        index_to_table_pct: number
+      }>('/api/v1/admin/db/storage-summary', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const webhooksAudit = useQuery({
+    queryKey: ['admin-webhooks-audit', token],
+    queryFn: () =>
+      apiRequest<{ total_webhooks: number; non_https_webhooks: number }>(
+        '/api/v1/admin/security/webhooks-audit',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const appCacheEff = useQuery({
+    queryKey: ['admin-app-cache-eff', token],
+    queryFn: () =>
+      apiRequest<{ hit_rate_pct: number; cache_coalesced: number }>(
+        '/api/v1/admin/infra/cache-efficiency',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const bloatCandidates = useQuery({
+    queryKey: ['admin-db-bloat', token],
+    queryFn: () =>
+      apiRequest<{ table_name: string; dead_ratio_pct: number }[]>(
+        '/api/v1/admin/db/top-bloat-candidates',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const refreshSummary = useQuery({
+    queryKey: ['admin-refresh-tokens-summary', token],
+    queryFn: () =>
+      apiRequest<{ active_tokens: number; revoked_tokens: number }>(
+        '/api/v1/admin/security/refresh-tokens-summary',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -960,6 +1028,41 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-rose-300">
                   SecOps: {securityIncidents.data.suspended_users_count} suspended ·{' '}
                   {securityIncidents.data.recent_security_events_count} recent events
+                </span>
+              )}
+              {dbStorage.data && (
+                <span className="font-mono text-slate-300">
+                  DB Disk: {dbStorage.data.total_db_mb}MB (Tbl {dbStorage.data.tables_mb} / Idx{' '}
+                  {dbStorage.data.indexes_mb}MB)
+                </span>
+              )}
+              {errorRoutes.data && errorRoutes.data.length > 0 && (
+                <span className="font-mono text-rose-300">
+                  Top Err Route: {errorRoutes.data[0].route} ({errorRoutes.data[0].error_rate_pct}%)
+                </span>
+              )}
+              {webhooksAudit.data && (
+                <span className="font-mono text-amber-300">
+                  Webhooks: {webhooksAudit.data.total_webhooks} (non-TLS:{' '}
+                  {webhooksAudit.data.non_https_webhooks})
+                </span>
+              )}
+              {appCacheEff.data && (
+                <span className="font-mono text-emerald-300">
+                  App Cache Hit: {appCacheEff.data.hit_rate_pct}% (coalesced:{' '}
+                  {appCacheEff.data.cache_coalesced})
+                </span>
+              )}
+              {bloatCandidates.data && bloatCandidates.data.length > 0 && (
+                <span className="font-mono text-amber-300">
+                  Top Dead Ratio: {bloatCandidates.data[0].table_name} (
+                  {bloatCandidates.data[0].dead_ratio_pct}%)
+                </span>
+              )}
+              {refreshSummary.data && (
+                <span className="font-mono text-sky-300">
+                  Tokens: {refreshSummary.data.active_tokens} active ·{' '}
+                  {refreshSummary.data.revoked_tokens} revoked
                 </span>
               )}
               {isSellerOrAdmin && (

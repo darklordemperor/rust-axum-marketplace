@@ -220,6 +220,27 @@ export function ProductDetailModal({
       ),
   })
 
+  const careGuide = useQuery({
+    queryKey: ['product-care-guide', product.id],
+    queryFn: () =>
+      apiRequest<{ product_id: string; care_instructions: string }>(
+        `/api/v1/products/${product.id}/care-guide`,
+      ),
+  })
+
+  const upvoteQuestion = useMutation({
+    mutationFn: (questionId: string) =>
+      apiRequest<{ upvotes: number }>(
+        `/api/v1/products/${product.id}/questions/${questionId}/upvote`,
+        { method: 'POST', token },
+      ),
+    onSuccess: (res) => {
+      notifyToast({ title: 'Question Upvoted', subtitle: `${res.upvotes} helpful vote(s)`, tone: 'info' })
+      void queryClient.invalidateQueries({ queryKey: ['product-questions', product.id] })
+    },
+    onError: (e: Error) => notifyToast({ title: 'Upvote Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const variants = useQuery({
     queryKey: ['variants', product.id],
     queryFn: () =>
@@ -372,6 +393,13 @@ export function ProductDetailModal({
             {sizeGuide.data.notes && (
               <p className="text-[11px] text-slate-400">{sizeGuide.data.notes}</p>
             )}
+          </div>
+        )}
+
+        {careGuide.data?.care_instructions && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-1 font-semibold text-emerald-300">Care &amp; Usage Guide</p>
+            <p className="text-[11px] text-slate-300">{careGuide.data.care_instructions}</p>
           </div>
         )}
 
@@ -707,13 +735,22 @@ export function ProductDetailModal({
                       Q ({q.buyer_name}): {q.question}
                     </p>
                     {token && (
-                      <button
-                        type="button"
-                        onClick={() => deleteQuestion.mutate(q.id)}
-                        className="shrink-0 text-[10px] text-slate-500 hover:text-rose-400"
-                      >
-                        Delete
-                      </button>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => upvoteQuestion.mutate(q.id)}
+                          className="text-[10px] text-sky-400 hover:text-sky-300"
+                        >
+                          ▲ Helpful
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteQuestion.mutate(q.id)}
+                          className="text-[10px] text-slate-500 hover:text-rose-400"
+                        >
+                          Delete
+                        </button>
+                      </div>
                     )}
                   </div>
                   {q.answer ? (

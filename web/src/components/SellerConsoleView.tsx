@@ -695,6 +695,56 @@ export function SellerConsoleView({ token }: Props) {
       notifyToast({ title: 'Brand Profile Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const revenueSplit = useQuery({
+    queryKey: ['admin-revenue-split', token],
+    queryFn: () =>
+      apiRequest<{
+        new_buyer_orders_30d: number
+        returning_buyer_orders_30d: number
+        returning_revenue_pct: number
+      }>('/api/v1/admin/analytics/revenue-split', { token }),
+  })
+
+  const orderStatusFunnel = useQuery({
+    queryKey: ['admin-order-status-funnel', token],
+    queryFn: () =>
+      apiRequest<{ status: string; order_count: number; total_cents: number }[]>(
+        '/api/v1/admin/analytics/order-status-funnel',
+        { token },
+      ),
+  })
+
+  const [careDraft, setCareDraft] = useState('')
+  const saveCareGuide = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/care-guide`, {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({ care_instructions: careDraft.trim() }),
+      }),
+    onSuccess: () => {
+      setCareDraft('')
+      notifyToast({ title: 'Care Guide Saved' })
+    },
+    onError: (e: Error) => notifyToast({ title: 'Care Guide Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const [cutoffHour, setCutoffHour] = useState('14')
+  const saveShippingSla = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/shop/shipping-sla', {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          dispatch_sla_hours: 24,
+          cutoff_hour_local: Number(cutoffHour) || 14,
+        }),
+      }),
+    onSuccess: () => notifyToast({ title: 'Dispatch SLA Updated', subtitle: `Cutoff ${cutoffHour}:00` }),
+    onError: (e: Error) => notifyToast({ title: 'SLA Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2472,6 +2522,62 @@ export function SellerConsoleView({ token }: Props) {
                   {r.low_stock_count} low
                 </span>
               ))}
+            </div>
+          )}
+          {revenueSplit.data && (
+            <p className="mt-1 font-mono text-[11px] text-emerald-300">
+              30d Split: {revenueSplit.data.new_buyer_orders_30d} new ·{' '}
+              {revenueSplit.data.returning_buyer_orders_30d} returning (
+              {revenueSplit.data.returning_revenue_pct}% returning GMV)
+            </p>
+          )}
+          {orderStatusFunnel.data && orderStatusFunnel.data.length > 0 && (
+            <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10px] text-slate-300">
+              {orderStatusFunnel.data.map((s) => (
+                <span key={s.status} className="rounded bg-slate-800 px-2 py-0.5 uppercase">
+                  {s.status}: {s.order_count}
+                </span>
+              ))}
+            </div>
+          )}
+          {activeTargetProductId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Care Guide:</span>
+              <input
+                value={careDraft}
+                onChange={(e) => setCareDraft(e.target.value)}
+                placeholder="Washing / usage instructions..."
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!careDraft.trim() || saveCareGuide.isPending}
+                onClick={() => saveCareGuide.mutate()}
+                className="rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Care
+              </button>
+            </div>
+          )}
+          {activeShopId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Same-Day Cutoff (0-23h):</span>
+              <input
+                type="number"
+                min={0}
+                max={23}
+                value={cutoffHour}
+                onChange={(e) => setCutoffHour(e.target.value)}
+                className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={saveShippingSla.isPending}
+                onClick={() => saveShippingSla.mutate()}
+                className="rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950"
+              >
+                Save SLA
+              </button>
             </div>
           )}
           {activeShopId && (

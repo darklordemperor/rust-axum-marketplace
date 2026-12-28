@@ -201,6 +201,37 @@ export function OrdersAddressesView({ token }: Props) {
       notifyToast({ title: 'Courier Pref Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const updateHandlingFlags = useMutation({
+    mutationFn: ({
+      orderId,
+      leaveAtDoor,
+      callBefore,
+    }: {
+      orderId: string
+      leaveAtDoor: boolean
+      callBefore: boolean
+    }) =>
+      apiRequest(`/api/v1/orders/${orderId}/handling-flags`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ leave_at_door: leaveAtDoor, call_before_delivery: callBefore }),
+      }),
+    onSuccess: () => notifyToast({ title: 'Delivery Handling Updated', tone: 'info' }),
+    onError: (e: Error) => notifyToast({ title: 'Handling Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const [invTaxDrafts, setInvTaxDrafts] = useState<Record<string, string>>({})
+  const updateInvoiceRecipient = useMutation({
+    mutationFn: ({ orderId, taxId }: { orderId: string; taxId: string }) =>
+      apiRequest(`/api/v1/orders/${orderId}/invoice-recipient`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ invoice_recipient_name: 'Tax Invoice Recipient', invoice_tax_id: taxId }),
+      }),
+    onSuccess: () => notifyToast({ title: 'Order Tax ID Saved', tone: 'info' }),
+    onError: (e: Error) => notifyToast({ title: 'Tax ID Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const reorderToCart = useMutation({
     mutationFn: (orderId: string) =>
       apiRequest<{ added_count: number; skipped_count: number }>(
@@ -537,6 +568,41 @@ export function OrdersAddressesView({ token }: Props) {
                           className="rounded bg-violet-500/20 px-2 py-1 text-[11px] text-violet-300 hover:bg-violet-500/30"
                         >
                           Save Note
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updateHandlingFlags.isPending}
+                          onClick={() =>
+                            updateHandlingFlags.mutate({
+                              orderId: order.id,
+                              leaveAtDoor: true,
+                              callBefore: true,
+                            })
+                          }
+                          className="rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                        >
+                          Leave+Call
+                        </button>
+                        <input
+                          value={invTaxDrafts[order.id] ?? ''}
+                          onChange={(e) =>
+                            setInvTaxDrafts((prev) => ({ ...prev, [order.id]: e.target.value }))
+                          }
+                          placeholder="Tax ID..."
+                          className="w-24 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-[11px] text-slate-200"
+                        />
+                        <button
+                          type="button"
+                          disabled={!(invTaxDrafts[order.id] ?? '').trim() || updateInvoiceRecipient.isPending}
+                          onClick={() =>
+                            updateInvoiceRecipient.mutate({
+                              orderId: order.id,
+                              taxId: invTaxDrafts[order.id] ?? '',
+                            })
+                          }
+                          className="rounded bg-amber-500/20 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/30 disabled:opacity-40"
+                        >
+                          Set TaxID
                         </button>
                       </>
                     )}
