@@ -88,6 +88,23 @@ pub struct SlowEndpointSample {
     pub recorded_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RouteStatEntry {
+    pub requests: u64,
+    pub errors_4xx: u64,
+    pub errors_5xx: u64,
+    pub total_micros: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteStatDto {
+    pub route: String,
+    pub requests: u64,
+    pub errors_4xx: u64,
+    pub errors_5xx: u64,
+    pub avg_ms: f64,
+}
+
 #[derive(Debug)]
 pub struct RuntimeMetrics {
     pub started_at: Instant,
@@ -125,6 +142,7 @@ pub struct RuntimeMetrics {
     pub login_failures: RwLock<HashMap<String, (u32, Instant)>>,
     pub webhook_nonces: RwLock<HashMap<String, Instant>>,
     pub slow_endpoints: RwLock<VecDeque<SlowEndpointSample>>,
+    pub route_stats: RwLock<HashMap<String, RouteStatEntry>>,
 }
 
 impl RuntimeMetrics {
@@ -172,6 +190,7 @@ impl RuntimeMetrics {
             login_failures: RwLock::new(HashMap::new()),
             webhook_nonces: RwLock::new(HashMap::new()),
             slow_endpoints: RwLock::new(VecDeque::with_capacity(50)),
+            route_stats: RwLock::new(HashMap::new()),
         }
     }
 
@@ -239,6 +258,63 @@ impl RuntimeMetrics {
             .read()
             .map(|buf| buf.iter().rev().cloned().collect())
             .unwrap_or_default()
+    }
+
+    pub fn record_route_stat(&self, method: &str, path: &str, status: u16, elapsed_micros: u64) {
+        let normalized = path
+            .split('/')
+            .map(|seg| {
+                if seg.len() == 36 && Uuid::parse_str(seg).is_ok() {
+                    "{id}"
+                } else {
+                    seg
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let key = format!("{method} {normalized}");
+        if let Ok(mut map) = self.route_stats.write()
+            && (map.len() < 250 || map.contains_key(&key))
+        {
+            let entry = map.entry(key).or_default();
+            entry.requests += 1;
+            entry.total_micros = entry.total_micros.saturating_add(elapsed_micros);
+            if (400..500).contains(&status) {
+                entry.errors_4xx += 1;
+            } else if status >= 500 {
+                entry.errors_5xx += 1;
+            }
+        }
+    }
+
+    pub fn top_route_stats(&self, limit: usize) -> Vec<RouteStatDto> {
+        let mut items: Vec<RouteStatDto> = self
+            .route_stats
+            .read()
+            .map(|map| {
+                map.iter()
+                    .map(|(route, st)| {
+                        let avg_ms = if st.requests > 0 {
+                            (((st.total_micros as f64 / st.requests as f64) / 1000.0) * 100.0)
+                                .round()
+                                / 100.0
+                        } else {
+                            0.0
+                        };
+                        RouteStatDto {
+                            route: route.clone(),
+                            requests: st.requests,
+                            errors_4xx: st.errors_4xx,
+                            errors_5xx: st.errors_5xx,
+                            avg_ms,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.sort_by_key(|a| std::cmp::Reverse(a.requests));
+        items.truncate(limit);
+        items
     }
 
     /// In-memory fallback login failure tracker (15-min sliding window).

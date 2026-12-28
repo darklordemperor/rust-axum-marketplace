@@ -89,6 +89,15 @@ pub fn router() -> Router<AppState> {
             get(list_seller_low_stock_products),
         )
         .route(
+            "/api/v1/seller/inventory/reserved-stock",
+            get(list_seller_reserved_stock),
+        )
+        .route(
+            "/api/v1/comparisons",
+            get(list_saved_comparisons).post(create_saved_comparison),
+        )
+        .route("/api/v1/comparisons/{id}", delete(delete_saved_comparison))
+        .route(
             "/api/v1/products/{id}/price-alert",
             post(subscribe_price_alert),
         )
@@ -3689,6 +3698,140 @@ pub async fn list_seller_low_stock_products(
           AND p.stock <= p.min_stock_threshold
           AND (s.owner_id = $1 OR $2 = 'admin')
         ORDER BY (p.stock - p.min_stock_threshold) ASC, p.stock ASC
+        LIMIT 30
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SavedComparisonDto {
+    pub id: Uuid,
+    pub name: String,
+    pub product_ids: Vec<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateSavedComparisonRequest {
+    pub name: String,
+    pub product_ids: Vec<Uuid>,
+}
+
+pub async fn list_saved_comparisons(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SavedComparisonDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SavedComparisonDto>(
+        "SELECT id, name, product_ids, created_at FROM saved_comparisons WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_saved_comparison(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateSavedComparisonRequest>,
+) -> Result<(StatusCode, Json<SavedComparisonDto>), AppError> {
+    let name = payload.name.trim().to_string();
+    if name.len() < 2 || name.len() > 80 {
+        return Err(AppError::BadRequest(
+            "name must be 2..80 characters".to_string(),
+        ));
+    }
+    if payload.product_ids.len() < 2 || payload.product_ids.len() > 6 {
+        return Err(AppError::BadRequest(
+            "product_ids must contain between 2 and 6 products".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, SavedComparisonDto>(
+        r#"
+        INSERT INTO saved_comparisons (id, user_id, name, product_ids)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, name, product_ids, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&name)
+    .bind(&payload.product_ids)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_saved_comparison(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM saved_comparisons WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ReservedStockItemDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub available_stock: i32,
+    pub reserved_stock: i64,
+    pub pending_orders: i64,
+}
+
+pub async fn list_seller_reserved_stock(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ReservedStockItemDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ReservedStockItemDto>(
+        r#"
+        SELECT
+            p.id AS product_id,
+            p.title,
+            p.stock AS available_stock,
+            COALESCE(SUM(oi.quantity), 0)::BIGINT AS reserved_stock,
+            COUNT(DISTINCT o.id)::BIGINT AS pending_orders
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        JOIN products p ON p.id = oi.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE o.status = 'pending_payment'
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY p.id, p.title, p.stock
+        ORDER BY reserved_stock DESC
         LIMIT 30
         "#,
     )

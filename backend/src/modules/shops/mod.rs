@@ -35,6 +35,16 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/shops/{id}/posts", get(list_shop_posts).post(create_shop_post))
         .route("/api/v1/shops/{id}/reviews", get(list_shop_reviews).post(upsert_shop_review))
         .route("/api/v1/shops/{id}/policies", get(get_shop_policies))
+        .route("/api/v1/shops/{id}/holidays", get(list_shop_holidays))
+        .route("/api/v1/seller/holidays", post(create_shop_holiday))
+        .route(
+            "/api/v1/seller/holidays/{id}",
+            axum::routing::delete(delete_shop_holiday),
+        )
+        .route(
+            "/api/v1/seller/analytics/conversion-funnel",
+            get(get_seller_conversion_funnel),
+        )
         .route("/api/v1/seller/shop/policies", patch(update_shop_policies))
         .route(
             "/api/v1/seller/analytics/conversion-opportunities",
@@ -2392,4 +2402,191 @@ pub async fn unblock_shop_user(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopHolidayDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub holiday_date: String,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateShopHolidayRequest {
+    pub shop_id: Uuid,
+    pub holiday_date: String,
+    pub label: String,
+}
+
+pub async fn list_shop_holidays(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<Vec<ShopHolidayDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopHolidayDto>(
+        "SELECT id, shop_id, TO_CHAR(holiday_date, 'YYYY-MM-DD') AS holiday_date, label, created_at FROM shop_holidays WHERE shop_id = $1 ORDER BY holiday_date ASC LIMIT 60",
+    )
+    .bind(shop_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_shop_holiday(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateShopHolidayRequest>,
+) -> Result<(StatusCode, Json<ShopHolidayDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let label = payload.label.trim().to_string();
+    if label.len() < 2 || label.len() > 100 {
+        return Err(AppError::BadRequest(
+            "label must be 2..100 characters".to_string(),
+        ));
+    }
+    let parsed_date = chrono::NaiveDate::parse_from_str(payload.holiday_date.trim(), "%Y-%m-%d")
+        .map_err(|_| AppError::BadRequest("holiday_date must be YYYY-MM-DD".to_string()))?;
+
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopHolidayDto>(
+        r#"
+        INSERT INTO shop_holidays (id, shop_id, holiday_date, label)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (shop_id, holiday_date)
+        DO UPDATE SET label = EXCLUDED.label
+        RETURNING id, shop_id, TO_CHAR(holiday_date, 'YYYY-MM-DD') AS holiday_date, label, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(payload.shop_id)
+    .bind(parsed_date)
+    .bind(&label)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_shop_holiday(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "DELETE FROM shop_holidays h USING shops s WHERE h.shop_id = s.id AND h.id = $1 AND (s.owner_id = $2 OR $3 = 'admin')",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SellerConversionFunnelDto {
+    pub product_views_30d: i64,
+    pub active_cart_adds: i64,
+    pub paid_orders_30d: i64,
+    pub view_to_cart_pct: f64,
+    pub view_to_order_pct: f64,
+}
+
+pub async fn get_seller_conversion_funnel(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SellerConversionFunnelDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let product_views_30d: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::BIGINT
+        FROM user_recent_views rv
+        JOIN products p ON p.id = rv.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE rv.viewed_at >= NOW() - INTERVAL '30 days'
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let active_cart_adds: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::BIGINT
+        FROM cart_items c
+        JOIN products p ON p.id = c.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let paid_orders_30d: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::BIGINT
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+          AND o.created_at >= NOW() - INTERVAL '30 days'
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    let view_to_cart_pct = if product_views_30d > 0 {
+        ((active_cart_adds as f64 / product_views_30d as f64) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let view_to_order_pct = if product_views_30d > 0 {
+        ((paid_orders_30d as f64 / product_views_30d as f64) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(SellerConversionFunnelDto {
+        product_views_30d,
+        active_cart_adds,
+        paid_orders_30d,
+        view_to_cart_pct,
+        view_to_order_pct,
+    }))
 }

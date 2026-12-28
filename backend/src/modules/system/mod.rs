@@ -61,8 +61,16 @@ pub fn router() -> Router<AppState> {
             get(admin_list_slow_endpoints),
         )
         .route(
+            "/api/v1/admin/infra/route-stats",
+            get(admin_list_route_stats),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
+        )
+        .route(
+            "/api/v1/admin/db/idle-transactions",
+            get(admin_db_idle_transactions),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -1491,5 +1499,61 @@ pub async fn admin_db_cache_efficiency(
         table_cache_hit_pct,
         index_cache_hit_pct,
         top_seq_scan_tables,
+    }))
+}
+
+pub async fn admin_list_route_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<crate::state::RouteStatDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    Ok(Json(state.metrics.top_route_stats(20)))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IdleTransactionsReportDto {
+    pub idle_in_tx_count: i64,
+    pub long_idle_over_5s_count: i64,
+    pub max_idle_secs: f64,
+}
+
+pub async fn admin_db_idle_transactions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<IdleTransactionsReportDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (idle_in_tx_count, long_idle_over_5s_count, max_idle_secs): (i64, i64, f64) =
+        sqlx::query_as(
+            r#"
+            SELECT
+                COUNT(*) FILTER (WHERE state = 'idle in transaction')::BIGINT,
+                COUNT(*) FILTER (
+                    WHERE state = 'idle in transaction'
+                      AND state_change < NOW() - INTERVAL '5 seconds'
+                )::BIGINT,
+                COALESCE(
+                    MAX(EXTRACT(EPOCH FROM (NOW() - state_change)))
+                        FILTER (WHERE state = 'idle in transaction'),
+                    0.0
+                )::FLOAT8
+            FROM pg_stat_activity
+            WHERE datname = current_database()
+            "#,
+        )
+        .fetch_one(&pool)
+        .await?;
+
+    Ok(Json(IdleTransactionsReportDto {
+        idle_in_tx_count,
+        long_idle_over_5s_count,
+        max_idle_secs: (max_idle_secs * 100.0).round() / 100.0,
     }))
 }

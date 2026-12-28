@@ -74,6 +74,12 @@ async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) 
     state
         .metrics
         .record_http_response(response.status().as_u16(), elapsed_micros);
+    state.metrics.record_route_stat(
+        method.as_str(),
+        &path,
+        response.status().as_u16(),
+        elapsed_micros,
+    );
 
     // Batch 29: Emit standard HTTP Server-Timing header for DevTools & SRE latency visibility
     let elapsed_ms_f64 = (elapsed_micros as f64) / 1000.0;

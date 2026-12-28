@@ -46,6 +46,7 @@ pub fn router() -> Router<AppState> {
             get(list_tracking_checkpoints).post(add_tracking_checkpoint),
         )
         .route("/api/v1/orders/{id}/confirm-receipt", post(confirm_order_receipt))
+        .route("/api/v1/orders/{id}/delivery-slot", patch(update_order_delivery_slot))
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -3424,4 +3425,62 @@ pub async fn upsert_packing_check(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateDeliverySlotRequest {
+    pub delivery_slot: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeliverySlotResponse {
+    pub order_id: Uuid,
+    pub delivery_slot: String,
+}
+
+pub async fn update_order_delivery_slot(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<UpdateDeliverySlotRequest>,
+) -> Result<Json<DeliverySlotResponse>, AppError> {
+    let slot = payload.delivery_slot.trim().to_lowercase();
+    if !matches!(slot.as_str(), "anytime" | "morning" | "afternoon" | "evening") {
+        return Err(AppError::BadRequest(
+            "delivery_slot must be anytime, morning, afternoon, or evening".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let info: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT buyer_id, status FROM orders WHERE id = $1")
+            .bind(order_id)
+            .fetch_optional(pool)
+            .await?;
+    let (buyer_id, status) =
+        info.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only update your own order".to_string(),
+        ));
+    }
+    if !matches!(status.as_str(), "pending_payment" | "paid" | "processing") {
+        return Err(AppError::BadRequest(format!(
+            "cannot change delivery slot once order is '{status}'"
+        )));
+    }
+
+    sqlx::query("UPDATE orders SET delivery_slot = $1, updated_at = NOW() WHERE id = $2")
+        .bind(&slot)
+        .bind(order_id)
+        .execute(pool)
+        .await?;
+
+    Ok(Json(DeliverySlotResponse {
+        order_id,
+        delivery_slot: slot,
+    }))
 }
