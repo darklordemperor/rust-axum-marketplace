@@ -45,6 +45,16 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/conversion-funnel",
             get(get_seller_conversion_funnel),
         )
+        .route(
+            "/api/v1/seller/analytics/delivery-rating",
+            get(get_seller_delivery_rating),
+        )
+        .route("/api/v1/shops/{id}/faqs", get(list_shop_faqs))
+        .route("/api/v1/seller/faqs", post(create_shop_faq))
+        .route(
+            "/api/v1/seller/faqs/{id}",
+            axum::routing::delete(delete_shop_faq),
+        )
         .route("/api/v1/seller/shop/policies", patch(update_shop_policies))
         .route(
             "/api/v1/seller/analytics/conversion-opportunities",
@@ -2589,4 +2599,150 @@ pub async fn get_seller_conversion_funnel(
         view_to_cart_pct,
         view_to_order_pct,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SellerDeliveryRatingDto {
+    pub total_feedback: i64,
+    pub average_rating: f64,
+    pub five_star_pct: f64,
+}
+
+pub async fn get_seller_delivery_rating(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SellerDeliveryRatingDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (total_feedback, average_rating, five_star_pct): (i64, f64, f64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(df.order_id)::BIGINT,
+            COALESCE(ROUND(AVG(df.rating)::NUMERIC, 2)::FLOAT8, 0.0),
+            COALESCE(
+                ROUND(100.0 * COUNT(df.order_id) FILTER (WHERE df.rating = 5) / NULLIF(COUNT(df.order_id), 0), 2)::FLOAT8,
+                0.0
+            )
+        FROM delivery_feedback df
+        JOIN shops s ON s.id = df.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(SellerDeliveryRatingDto {
+        total_feedback,
+        average_rating,
+        five_star_pct,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopFaqDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub question: String,
+    pub answer: String,
+    pub position: i32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateShopFaqRequest {
+    pub shop_id: Uuid,
+    pub question: String,
+    pub answer: String,
+    #[serde(default)]
+    pub position: i32,
+}
+
+pub async fn list_shop_faqs(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<Vec<ShopFaqDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopFaqDto>(
+        "SELECT id, shop_id, question, answer, position FROM shop_faqs WHERE shop_id = $1 ORDER BY position ASC, created_at ASC LIMIT 40",
+    )
+    .bind(shop_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_shop_faq(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateShopFaqRequest>,
+) -> Result<(StatusCode, Json<ShopFaqDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let q = payload.question.trim().to_string();
+    let a = payload.answer.trim().to_string();
+    if q.len() < 4 || a.len() < 2 {
+        return Err(AppError::BadRequest(
+            "question and answer are required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopFaqDto>(
+        r#"
+        INSERT INTO shop_faqs (id, shop_id, question, answer, position)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, shop_id, question, answer, position
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(payload.shop_id)
+    .bind(&q)
+    .bind(&a)
+    .bind(payload.position)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_shop_faq(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "DELETE FROM shop_faqs f USING shops s WHERE f.shop_id = s.id AND f.id = $1 AND (s.owner_id = $2 OR $3 = 'admin')",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }

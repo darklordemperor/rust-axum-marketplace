@@ -277,6 +277,17 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/shop-quality",
             get(get_shop_quality_scorecard),
         )
+        // Batch 33: Audit Log Filtered Search, Saved Billing Methods & Monthly AOV Trend
+        .route("/api/v1/admin/audit-logs/search", get(search_audit_logs))
+        .route(
+            "/api/v1/billing/methods",
+            get(list_billing_methods).post(create_billing_method),
+        )
+        .route("/api/v1/billing/methods/{id}", delete(delete_billing_method))
+        .route(
+            "/api/v1/admin/analytics/aov-trend",
+            get(get_monthly_aov_trend),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -6500,6 +6511,199 @@ pub async fn get_shop_quality_scorecard(
     )
     .bind(auth.user_id)
     .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct AuditLogSearchQuery {
+    pub action: Option<String>,
+    pub actor_role: Option<String>,
+    pub resource_type: Option<String>,
+    pub limit: Option<i64>,
+}
+
+pub async fn search_audit_logs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AuditLogSearchQuery>,
+) -> Result<Json<Vec<AuditLogDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let action_pattern = q.action.as_deref().map(|s| format!("{}%", s.trim()));
+    let rows = sqlx::query_as::<_, AuditLogDto>(
+        r#"
+        SELECT id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id, created_at
+        FROM audit_logs
+        WHERE ($1::TEXT IS NULL OR action ILIKE $1)
+          AND ($2::TEXT IS NULL OR actor_role = $2)
+          AND ($3::TEXT IS NULL OR resource_type = $3)
+        ORDER BY created_at DESC
+        LIMIT $4
+        "#,
+    )
+    .bind(action_pattern)
+    .bind(q.actor_role.as_deref().map(str::trim))
+    .bind(q.resource_type.as_deref().map(str::trim))
+    .bind(limit)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct BillingMethodDto {
+    pub id: Uuid,
+    pub kind: String,
+    pub label: String,
+    pub masked_last4: String,
+    pub is_default: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateBillingMethodRequest {
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub masked_last4: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+pub async fn list_billing_methods(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<BillingMethodDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, BillingMethodDto>(
+        "SELECT id, kind, label, masked_last4, is_default, created_at FROM user_billing_methods WHERE user_id = $1 ORDER BY is_default DESC, created_at DESC LIMIT 20",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_billing_method(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateBillingMethodRequest>,
+) -> Result<(StatusCode, Json<BillingMethodDto>), AppError> {
+    let kind = payload.kind.trim().to_lowercase();
+    if !matches!(kind.as_str(), "promptpay" | "card" | "bank_transfer") {
+        return Err(AppError::BadRequest(
+            "kind must be promptpay, card, or bank_transfer".to_string(),
+        ));
+    }
+    let label = payload.label.trim().to_string();
+    if label.len() < 2 || label.len() > 80 {
+        return Err(AppError::BadRequest(
+            "label must be 2..80 characters".to_string(),
+        ));
+    }
+    let last4: String = payload
+        .masked_last4
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(4)
+        .collect();
+
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    if payload.is_default {
+        sqlx::query("UPDATE user_billing_methods SET is_default = FALSE WHERE user_id = $1")
+            .bind(auth.user_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let dto = sqlx::query_as::<_, BillingMethodDto>(
+        r#"
+        INSERT INTO user_billing_methods (id, user_id, kind, label, masked_last4, is_default)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id, kind, label, masked_last4, is_default, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&kind)
+    .bind(&label)
+    .bind(&last4)
+    .bind(payload.is_default)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_billing_method(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM user_billing_methods WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct MonthlyAovPointDto {
+    pub month: String,
+    pub order_count: i64,
+    pub gmv_cents: i64,
+    pub aov_cents: i64,
+}
+
+pub async fn get_monthly_aov_trend(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<MonthlyAovPointDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, MonthlyAovPointDto>(
+        r#"
+        SELECT
+            TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month,
+            COUNT(*)::BIGINT AS order_count,
+            COALESCE(SUM(subtotal_cents), 0)::BIGINT AS gmv_cents,
+            COALESCE(AVG(subtotal_cents)::BIGINT, 0)::BIGINT AS aov_cents
+        FROM orders
+        WHERE status IN ('paid', 'processing', 'shipped', 'delivered')
+          AND created_at >= NOW() - INTERVAL '6 months'
+        GROUP BY DATE_TRUNC('month', created_at)
+        ORDER BY DATE_TRUNC('month', created_at) DESC
+        "#,
+    )
     .fetch_all(&pool)
     .await?;
 

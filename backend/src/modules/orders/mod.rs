@@ -48,6 +48,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/orders/{id}/confirm-receipt", post(confirm_order_receipt))
         .route("/api/v1/orders/{id}/delivery-slot", patch(update_order_delivery_slot))
         .route("/api/v1/orders/{id}/gift-message", patch(update_order_gift_message))
+        .route("/api/v1/orders/{id}/delivery-feedback", post(submit_delivery_feedback))
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -3543,4 +3544,72 @@ pub async fn update_order_gift_message(
         order_id,
         gift_message: stored,
     }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SubmitDeliveryFeedbackRequest {
+    pub rating: i32,
+    #[serde(default)]
+    pub comment: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DeliveryFeedbackDto {
+    pub order_id: Uuid,
+    pub shop_id: Uuid,
+    pub rating: i32,
+    pub comment: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn submit_delivery_feedback(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<SubmitDeliveryFeedbackRequest>,
+) -> Result<Json<DeliveryFeedbackDto>, AppError> {
+    if !(1..=5).contains(&payload.rating) {
+        return Err(AppError::BadRequest("rating must be 1..=5".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let info: Option<(Uuid, Uuid, String)> =
+        sqlx::query_as("SELECT buyer_id, shop_id, status FROM orders WHERE id = $1")
+            .bind(order_id)
+            .fetch_optional(pool)
+            .await?;
+    let (buyer_id, shop_id, status) =
+        info.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only rate delivery for your own order".to_string(),
+        ));
+    }
+    if status != "delivered" {
+        return Err(AppError::BadRequest(
+            "delivery feedback is only allowed for delivered orders".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, DeliveryFeedbackDto>(
+        r#"
+        INSERT INTO delivery_feedback (order_id, buyer_id, shop_id, rating, comment)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (order_id)
+        DO UPDATE SET rating = EXCLUDED.rating, comment = EXCLUDED.comment
+        RETURNING order_id, shop_id, rating, comment, created_at
+        "#,
+    )
+    .bind(order_id)
+    .bind(auth.user_id)
+    .bind(shop_id)
+    .bind(payload.rating)
+    .bind(payload.comment.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

@@ -69,6 +69,10 @@ pub fn router() -> Router<AppState> {
             get(admin_outbox_health),
         )
         .route(
+            "/api/v1/admin/infra/config-summary",
+            get(admin_config_summary),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
         )
@@ -79,6 +83,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/db/wal-stats",
             get(admin_db_wal_stats),
+        )
+        .route(
+            "/api/v1/admin/db/analyze-freshness",
+            get(admin_db_analyze_freshness),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -1651,4 +1659,93 @@ pub async fn admin_db_wal_stats(
         buffers_clean,
         buffers_alloc,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConfigSummaryDto {
+    pub app_env: String,
+    pub max_inflight_requests: usize,
+    pub request_timeout_secs: u64,
+    pub cors_origins_count: usize,
+    pub read_replica_configured: bool,
+    pub redis_configured: bool,
+    pub kafka_configured: bool,
+    pub loki_configured: bool,
+    pub otlp_configured: bool,
+}
+
+pub async fn admin_config_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ConfigSummaryDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let read_replica_configured = state
+        .metrics
+        .read_db
+        .read()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    let loki_configured = state
+        .metrics
+        .loki
+        .read()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    let otlp_configured = state
+        .metrics
+        .otlp
+        .read()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+
+    Ok(Json(ConfigSummaryDto {
+        app_env: state.config.app_env.clone(),
+        max_inflight_requests: state.config.max_inflight_requests,
+        request_timeout_secs: state.config.request_timeout_secs,
+        cors_origins_count: state.config.cors_allowed_origins.len(),
+        read_replica_configured,
+        redis_configured: state.redis.is_some(),
+        kafka_configured: state.kafka.is_some(),
+        loki_configured,
+        otlp_configured,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AnalyzeFreshnessDto {
+    pub table_name: String,
+    pub live_tuples: i64,
+    pub mod_since_analyze: i64,
+    pub last_autoanalyze: Option<DateTime<Utc>>,
+}
+
+pub async fn admin_db_analyze_freshness(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<AnalyzeFreshnessDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, AnalyzeFreshnessDto>(
+        r#"
+        SELECT
+            relname::text AS table_name,
+            COALESCE(n_live_tup, 0)::BIGINT AS live_tuples,
+            COALESCE(n_mod_since_analyze, 0)::BIGINT AS mod_since_analyze,
+            last_autoanalyze
+        FROM pg_stat_user_tables
+        ORDER BY n_mod_since_analyze DESC, n_live_tup DESC
+        LIMIT 10
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
