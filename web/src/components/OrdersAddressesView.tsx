@@ -138,6 +138,24 @@ export function OrdersAddressesView({ token }: Props) {
       notifyToast({ title: 'Confirm Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const updateDeliverySlot = useMutation({
+    mutationFn: ({ orderId, slot }: { orderId: string; slot: string }) =>
+      apiRequest<{ delivery_slot: string }>(`/api/v1/orders/${orderId}/delivery-slot`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ delivery_slot: slot }),
+      }),
+    onSuccess: (res) => {
+      notifyToast({
+        title: 'Delivery Slot Updated',
+        subtitle: `Preferred slot: ${res.delivery_slot}`,
+        tone: 'info',
+      })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Slot Update Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const orders = useQuery({
     queryKey: ['my-orders', token],
     queryFn: () => apiRequest<OrderDto[]>('/api/v1/orders', { token }),
@@ -363,6 +381,23 @@ export function OrdersAddressesView({ token }: Props) {
                     >
                       Invoice
                     </button>
+                    {(order.status === 'pending_payment' ||
+                      order.status === 'paid' ||
+                      order.status === 'processing') && (
+                      <select
+                        aria-label="Preferred delivery slot"
+                        defaultValue="anytime"
+                        onChange={(e) =>
+                          updateDeliverySlot.mutate({ orderId: order.id, slot: e.target.value })
+                        }
+                        className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[11px] text-slate-200"
+                      >
+                        <option value="anytime">Slot: Anytime</option>
+                        <option value="morning">Morning (09-12)</option>
+                        <option value="afternoon">Afternoon (13-17)</option>
+                        <option value="evening">Evening (17-20)</option>
+                      </select>
+                    )}
                     {(order.status === 'pending_payment' || order.status === 'paid') && (
                       <button
                         type="button"

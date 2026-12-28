@@ -225,6 +225,28 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const routeStats = useQuery({
+    queryKey: ['admin-route-stats', token],
+    queryFn: () =>
+      apiRequest<
+        { route: string; requests: number; errors_4xx: number; errors_5xx: number; avg_ms: number }[]
+      >('/api/v1/admin/infra/route-stats', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const idleTx = useQuery({
+    queryKey: ['admin-db-idle-tx', token],
+    queryFn: () =>
+      apiRequest<{
+        idle_in_tx_count: number
+        long_idle_over_5s_count: number
+        max_idle_secs: number
+      }>('/api/v1/admin/db/idle-transactions', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -686,6 +708,18 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                   Repeat Buyers: {repeatBuyers.data.repeat_buyer_rate_pct}% ({repeatBuyers.data.repeat_buyers}/
                   {repeatBuyers.data.total_buyers}) · Rev Share:{' '}
                   {repeatBuyers.data.repeat_revenue_share_pct}%
+                </span>
+              )}
+              {idleTx.data && (
+                <span className="font-mono text-amber-300">
+                  Idle-in-Tx: {idleTx.data.idle_in_tx_count} (&gt;5s:{' '}
+                  {idleTx.data.long_idle_over_5s_count}, max {idleTx.data.max_idle_secs}s)
+                </span>
+              )}
+              {routeStats.data && routeStats.data.length > 0 && (
+                <span className="font-mono text-sky-300">
+                  Top Route: {routeStats.data[0].route} ({routeStats.data[0].requests} req,{' '}
+                  {routeStats.data[0].avg_ms}ms)
                 </span>
               )}
               {isSellerOrAdmin && (

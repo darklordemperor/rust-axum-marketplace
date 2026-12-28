@@ -499,6 +499,48 @@ export function SellerConsoleView({ token }: Props) {
       notifyToast({ title: 'Threshold Update Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const reservedStock = useQuery({
+    queryKey: ['seller-reserved-stock', token],
+    queryFn: () =>
+      apiRequest<
+        { product_id: string; title: string; available_stock: number; reserved_stock: number }[]
+      >('/api/v1/seller/inventory/reserved-stock', { token }),
+  })
+
+  const conversionFunnel = useQuery({
+    queryKey: ['seller-conversion-funnel', token],
+    queryFn: () =>
+      apiRequest<{
+        product_views_30d: number
+        active_cart_adds: number
+        paid_orders_30d: number
+        view_to_cart_pct: number
+        view_to_order_pct: number
+      }>('/api/v1/seller/analytics/conversion-funnel', { token }),
+  })
+
+  const [holidayDate, setHolidayDate] = useState('')
+  const [holidayLabel, setHolidayLabel] = useState('')
+  const createHoliday = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/holidays', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          holiday_date: holidayDate,
+          label: holidayLabel.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      setHolidayDate('')
+      setHolidayLabel('')
+      notifyToast({ title: 'Shop Holiday Saved' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Holiday Save Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2196,6 +2238,46 @@ export function SellerConsoleView({ token }: Props) {
                   </span>
                 ))}
               </div>
+            </div>
+          )}
+          {conversionFunnel.data && (
+            <p className="mt-2 font-mono text-[11px] text-emerald-300">
+              30d Funnel: {conversionFunnel.data.product_views_30d} views →{' '}
+              {conversionFunnel.data.active_cart_adds} carts ({conversionFunnel.data.view_to_cart_pct}
+              %) → {conversionFunnel.data.paid_orders_30d} paid ({conversionFunnel.data.view_to_order_pct}
+              %)
+            </p>
+          )}
+          {reservedStock.data && reservedStock.data.length > 0 && (
+            <p className="mt-1 font-mono text-[11px] text-sky-300">
+              Reserved Stock (pending payment):{' '}
+              {reservedStock.data.reduce((s, r) => s + r.reserved_stock, 0)} units across{' '}
+              {reservedStock.data.length} SKUs
+            </p>
+          )}
+          {activeShopId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Add Shop Holiday:</span>
+              <input
+                type="date"
+                value={holidayDate}
+                onChange={(e) => setHolidayDate(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={holidayLabel}
+                onChange={(e) => setHolidayLabel(e.target.value)}
+                placeholder="Holiday label (e.g. Songkran)"
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!holidayDate || holidayLabel.trim().length < 2 || createHoliday.isPending}
+                onClick={() => createHoliday.mutate()}
+                className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Holiday
+              </button>
             </div>
           )}
         </section>
