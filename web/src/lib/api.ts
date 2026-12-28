@@ -144,6 +144,7 @@ export interface ReviewDto {
   image_url?: string | null
   seller_reply?: string | null
   helpful_count?: number
+  is_pinned?: boolean
   created_at: string
 }
 

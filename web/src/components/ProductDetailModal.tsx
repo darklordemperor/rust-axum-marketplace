@@ -601,6 +601,11 @@ export function ProductDetailModal({
                   <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="font-medium text-slate-200">{rev.buyer_name}</span>
+                      {rev.is_pinned && (
+                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                          Pinned
+                        </span>
+                      )}
                       {rev.verified_purchase && (
                         <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                           Verified Purchase

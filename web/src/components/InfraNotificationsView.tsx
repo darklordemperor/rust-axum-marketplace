@@ -177,6 +177,47 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     enabled: Boolean(token),
   })
 
+  const dbConns = useQuery({
+    queryKey: ['admin-db-conns', token],
+    queryFn: () =>
+      apiRequest<{ state: string; count: number }[]>('/api/v1/admin/db/connections-summary', {
+        token,
+      }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const resetCircuitBreaker = useMutation({
+    mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
+      apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: (_d, name) => {
+      notifyToast({ title: `Circuit Breaker Reset (${name})`, subtitle: 'Forced to closed state' })
+      void queryClient.invalidateQueries({ queryKey: ['metrics'] })
+    },
+  })
+
+  const [profileName, setProfileName] = useState('')
+  const [profileBio, setProfileBio] = useState('')
+  const updateProfile = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/auth/me/profile', {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({
+          display_name: profileName.trim() || undefined,
+          bio: profileBio.trim() || undefined,
+        }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Profile Updated' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Profile Update Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const recordConsent = useMutation({
     mutationFn: (granted: boolean) =>
       apiRequest('/api/v1/auth/me/consents', {
@@ -585,6 +626,25 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                   Account Security: {securityCheckup.data.score}/100
                 </span>
               )}
+              {dbConns.data && dbConns.data.length > 0 && (
+                <span className="font-mono text-slate-300">
+                  PG Conns: {dbConns.data.map((c) => `${c.state}:${c.count}`).join(' · ')}
+                </span>
+              )}
+              {isSellerOrAdmin && (
+                <span className="inline-flex items-center gap-1">
+                  {(['kafka', 'storage', 'mailer'] as const).map((cb) => (
+                    <button
+                      key={cb}
+                      type="button"
+                      onClick={() => resetCircuitBreaker.mutate(cb)}
+                      className="rounded border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-slate-800"
+                    >
+                      Reset {cb}
+                    </button>
+                  ))}
+                </span>
+              )}
               {token && (
                 <button
                   type="button"
@@ -829,30 +889,54 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
             </div>
           )}
           {token && (
-            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
-              <input
-                type="password"
-                value={curPw}
-                onChange={(e) => setCurPw(e.target.value)}
-                placeholder="Current password"
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
-              />
-              <input
-                type="password"
-                value={newPw}
-                onChange={(e) => setNewPw(e.target.value)}
-                placeholder="New password (8+ chars)"
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
-              />
-              <button
-                type="button"
-                disabled={!curPw || newPw.length < 8 || changePassword.isPending}
-                onClick={() => changePassword.mutate()}
-                className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
-              >
-                Update Password
-              </button>
-            </div>
+            <>
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+                <input
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  placeholder="Display name..."
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  value={profileBio}
+                  onChange={(e) => setProfileBio(e.target.value)}
+                  placeholder="Short bio..."
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={(!profileName.trim() && !profileBio.trim()) || updateProfile.isPending}
+                  onClick={() => updateProfile.mutate()}
+                  className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Save Profile
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+                <input
+                  type="password"
+                  value={curPw}
+                  onChange={(e) => setCurPw(e.target.value)}
+                  placeholder="Current password"
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="password"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  placeholder="New password (8+ chars)"
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={!curPw || newPw.length < 8 || changePassword.isPending}
+                  onClick={() => changePassword.mutate()}
+                  className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Update Password
+                </button>
+              </div>
+            </>
           )}
         </section>
 

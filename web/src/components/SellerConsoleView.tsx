@@ -461,6 +461,15 @@ export function SellerConsoleView({ token }: Props) {
       }>('/api/v1/admin/analytics/payment-methods', { token }),
   })
 
+  const deadStock = useQuery({
+    queryKey: ['seller-dead-stock', token],
+    queryFn: () =>
+      apiRequest<{ product_id: string; title: string; stock: number; tied_up_value_cents: number }[]>(
+        '/api/v1/seller/analytics/dead-stock',
+        { token },
+      ),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2120,6 +2129,15 @@ export function SellerConsoleView({ token }: Props) {
               Payment Mix: {paymentMix.data.paid_checkouts}/{paymentMix.data.total_checkouts} paid ·
               Wallet-assisted: {paymentMix.data.wallet_assisted_checkouts} · Coupon-assisted:{' '}
               {paymentMix.data.coupon_assisted_checkouts}
+            </p>
+          )}
+          {deadStock.data && deadStock.data.length > 0 && (
+            <p className="mt-1 font-mono text-[11px] text-rose-300">
+              Dead Stock (30d 0-sales): {deadStock.data.length} SKUs · Tied-up:{' '}
+              {(
+                deadStock.data.reduce((s, d) => s + d.tied_up_value_cents, 0) / 100
+              ).toLocaleString()}{' '}
+              THB
             </p>
           )}
         </section>
