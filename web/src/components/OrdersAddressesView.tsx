@@ -138,6 +138,22 @@ export function OrdersAddressesView({ token }: Props) {
       notifyToast({ title: 'Confirm Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const [giftDrafts, setGiftDrafts] = useState<Record<string, string>>({})
+
+  const saveGiftMessage = useMutation({
+    mutationFn: ({ orderId, message }: { orderId: string; message: string }) =>
+      apiRequest(`/api/v1/orders/${orderId}/gift-message`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ gift_message: message }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Gift Message Saved', tone: 'info' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Gift Message Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const updateDeliverySlot = useMutation({
     mutationFn: ({ orderId, slot }: { orderId: string; slot: string }) =>
       apiRequest<{ delivery_slot: string }>(`/api/v1/orders/${orderId}/delivery-slot`, {
@@ -384,19 +400,42 @@ export function OrdersAddressesView({ token }: Props) {
                     {(order.status === 'pending_payment' ||
                       order.status === 'paid' ||
                       order.status === 'processing') && (
-                      <select
-                        aria-label="Preferred delivery slot"
-                        defaultValue="anytime"
-                        onChange={(e) =>
-                          updateDeliverySlot.mutate({ orderId: order.id, slot: e.target.value })
-                        }
-                        className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[11px] text-slate-200"
-                      >
-                        <option value="anytime">Slot: Anytime</option>
-                        <option value="morning">Morning (09-12)</option>
-                        <option value="afternoon">Afternoon (13-17)</option>
-                        <option value="evening">Evening (17-20)</option>
-                      </select>
+                      <>
+                        <select
+                          aria-label="Preferred delivery slot"
+                          defaultValue="anytime"
+                          onChange={(e) =>
+                            updateDeliverySlot.mutate({ orderId: order.id, slot: e.target.value })
+                          }
+                          className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[11px] text-slate-200"
+                        >
+                          <option value="anytime">Slot: Anytime</option>
+                          <option value="morning">Morning (09-12)</option>
+                          <option value="afternoon">Afternoon (13-17)</option>
+                          <option value="evening">Evening (17-20)</option>
+                        </select>
+                        <input
+                          value={giftDrafts[order.id] ?? ''}
+                          onChange={(e) =>
+                            setGiftDrafts((prev) => ({ ...prev, [order.id]: e.target.value }))
+                          }
+                          placeholder="Gift card note..."
+                          className="w-28 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[11px] text-slate-200"
+                        />
+                        <button
+                          type="button"
+                          disabled={saveGiftMessage.isPending}
+                          onClick={() =>
+                            saveGiftMessage.mutate({
+                              orderId: order.id,
+                              message: giftDrafts[order.id] ?? '',
+                            })
+                          }
+                          className="rounded bg-violet-500/20 px-2 py-1 text-[11px] text-violet-300 hover:bg-violet-500/30"
+                        >
+                          Save Note
+                        </button>
+                      </>
                     )}
                     {(order.status === 'pending_payment' || order.status === 'paid') && (
                       <button

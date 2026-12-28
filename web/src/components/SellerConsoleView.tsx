@@ -541,6 +541,40 @@ export function SellerConsoleView({ token }: Props) {
       notifyToast({ title: 'Holiday Save Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const archivedProducts = useQuery({
+    queryKey: ['seller-archived-products', token],
+    queryFn: () =>
+      apiRequest<{ id: string; title: string; stock: number; archived_at: string }[]>(
+        '/api/v1/seller/products/archived',
+        { token },
+      ),
+  })
+
+  const restoreArchivedProduct = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<void>(`/api/v1/seller/products/${id}/restore`, { method: 'POST', token }),
+    onSuccess: () => {
+      notifyToast({ title: 'Product Restored' })
+      void queryClient.invalidateQueries({ queryKey: ['seller-archived-products'] })
+      void queryClient.invalidateQueries({ queryKey: ['products'] })
+    },
+  })
+
+  const shopQuality = useQuery({
+    queryKey: ['admin-shop-quality', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          shop_id: string
+          shop_name: string
+          total_orders: number
+          fulfillment_rate_pct: number
+          cancel_rate_pct: number
+          return_rate_pct: number
+        }[]
+      >('/api/v1/admin/analytics/shop-quality', { token }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2254,6 +2288,36 @@ export function SellerConsoleView({ token }: Props) {
               {reservedStock.data.reduce((s, r) => s + r.reserved_stock, 0)} units across{' '}
               {reservedStock.data.length} SKUs
             </p>
+          )}
+          {shopQuality.data && shopQuality.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-emerald-300">
+              {shopQuality.data.slice(0, 4).map((q) => (
+                <span key={q.shop_id} className="rounded bg-emerald-950/30 px-2 py-0.5">
+                  {q.shop_name}: Fulfill {q.fulfillment_rate_pct}% · Cancel {q.cancel_rate_pct}% ·
+                  Ret {q.return_rate_pct}%
+                </span>
+              ))}
+            </div>
+          )}
+          {archivedProducts.data && archivedProducts.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-300">
+              <span>Archived ({archivedProducts.data.length}):</span>
+              {archivedProducts.data.slice(0, 4).map((p) => (
+                <span
+                  key={p.id}
+                  className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5"
+                >
+                  {p.title}
+                  <button
+                    type="button"
+                    onClick={() => restoreArchivedProduct.mutate(p.id)}
+                    className="rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-300 hover:bg-emerald-500/30"
+                  >
+                    Restore
+                  </button>
+                </span>
+              ))}
+            </div>
           )}
           {activeShopId && (
             <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">

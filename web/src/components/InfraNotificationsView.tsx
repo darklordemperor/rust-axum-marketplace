@@ -247,6 +247,31 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const outboxHealth = useQuery({
+    queryKey: ['admin-outbox-health', token],
+    queryFn: () =>
+      apiRequest<{
+        pending_count: number
+        failed_count: number
+        published_last_hour: number
+        oldest_pending_age_secs: number
+      }>('/api/v1/admin/infra/outbox-health', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const walStats = useQuery({
+    queryKey: ['admin-db-wal-stats', token],
+    queryFn: () =>
+      apiRequest<{
+        current_wal_lsn: string
+        buffers_clean: number
+        buffers_alloc: number
+      }>('/api/v1/admin/db/wal-stats', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -720,6 +745,18 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-sky-300">
                   Top Route: {routeStats.data[0].route} ({routeStats.data[0].requests} req,{' '}
                   {routeStats.data[0].avg_ms}ms)
+                </span>
+              )}
+              {outboxHealth.data && (
+                <span className="font-mono text-emerald-300">
+                  Outbox: {outboxHealth.data.pending_count} pend (oldest{' '}
+                  {outboxHealth.data.oldest_pending_age_secs}s) ·{' '}
+                  {outboxHealth.data.published_last_hour}/hr pub
+                </span>
+              )}
+              {walStats.data && (
+                <span className="font-mono text-slate-300">
+                  WAL LSN: {walStats.data.current_wal_lsn} · BufAlloc: {walStats.data.buffers_alloc}
                 </span>
               )}
               {isSellerOrAdmin && (
