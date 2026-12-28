@@ -627,6 +627,38 @@ export function SellerConsoleView({ token }: Props) {
     onError: (e: Error) => notifyToast({ title: 'SEO Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const wishlistDemand = useQuery({
+    queryKey: ['seller-wishlist-demand', token],
+    queryFn: () =>
+      apiRequest<{ product_id: string; title: string; wishlist_count: number; stock: number }[]>(
+        '/api/v1/seller/analytics/wishlist-demand',
+        { token },
+      ),
+  })
+
+  const [annTitle, setAnnTitle] = useState('')
+  const [annBody, setAnnBody] = useState('')
+  const postAnnouncement = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/announcements', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          title: annTitle.trim(),
+          body: annBody.trim(),
+          is_pinned: true,
+        }),
+      }),
+    onSuccess: () => {
+      setAnnTitle('')
+      setAnnBody('')
+      notifyToast({ title: 'Shop Announcement Posted' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Announcement Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2385,6 +2417,40 @@ export function SellerConsoleView({ token }: Props) {
                   {g.city}: {(g.gmv_cents / 100).toLocaleString()} THB ({g.order_count} ord)
                 </span>
               ))}
+            </div>
+          )}
+          {wishlistDemand.data && wishlistDemand.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-pink-300">
+              {wishlistDemand.data.slice(0, 5).map((w) => (
+                <span key={w.product_id} className="rounded bg-pink-950/30 px-2 py-0.5">
+                  ♥ {w.title}: {w.wishlist_count} saved (stock {w.stock})
+                </span>
+              ))}
+            </div>
+          )}
+          {activeShopId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Pin Announcement:</span>
+              <input
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Announcement title..."
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={annBody}
+                onChange={(e) => setAnnBody(e.target.value)}
+                placeholder="Details..."
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={annTitle.trim().length < 3 || annBody.trim().length < 3 || postAnnouncement.isPending}
+                onClick={() => postAnnouncement.mutate()}
+                className="rounded bg-pink-500 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+              >
+                Post
+              </button>
             </div>
           )}
           {activeTargetProductId && (

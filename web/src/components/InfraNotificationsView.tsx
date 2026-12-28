@@ -333,6 +333,42 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const latencyPct = useQuery({
+    queryKey: ['admin-latency-percentiles', token],
+    queryFn: () =>
+      apiRequest<{ sample_count: number; p50_ms: number; p95_ms: number; p99_ms: number }>(
+        '/api/v1/admin/infra/latency-percentiles',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const dbTxStats = useQuery({
+    queryKey: ['admin-db-tx-stats', token],
+    queryFn: () =>
+      apiRequest<{
+        xact_commit: number
+        xact_rollback: number
+        rollback_ratio_pct: number
+        deadlocks: number
+      }>('/api/v1/admin/db/tx-stats', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const accountHygiene = useQuery({
+    queryKey: ['admin-account-hygiene', token],
+    queryFn: () =>
+      apiRequest<{
+        total_users: number
+        unverified_accounts: number
+        totp_adoption_pct: number
+      }>('/api/v1/admin/security/account-hygiene', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -854,6 +890,24 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-slate-300">
                   PG Locks: {lockSummary.data.reduce((s, l) => s + l.count, 0)} (waiting:{' '}
                   {lockSummary.data.filter((l) => !l.granted).reduce((s, l) => s + l.count, 0)})
+                </span>
+              )}
+              {latencyPct.data && (
+                <span className="font-mono text-sky-300">
+                  Latency p50/p95/p99: ≤{latencyPct.data.p50_ms}/{latencyPct.data.p95_ms}/
+                  {latencyPct.data.p99_ms}ms
+                </span>
+              )}
+              {dbTxStats.data && (
+                <span className="font-mono text-amber-300">
+                  PG Tx Rollback: {dbTxStats.data.rollback_ratio_pct}% · Deadlocks:{' '}
+                  {dbTxStats.data.deadlocks}
+                </span>
+              )}
+              {accountHygiene.data && (
+                <span className="font-mono text-emerald-300">
+                  2FA Adoption: {accountHygiene.data.totp_adoption_pct}% · Unverified:{' '}
+                  {accountHygiene.data.unverified_accounts}
                 </span>
               )}
               {isSellerOrAdmin && (

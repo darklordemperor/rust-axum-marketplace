@@ -168,6 +168,21 @@ export function OrdersAddressesView({ token }: Props) {
       notifyToast({ title: 'Rating Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const [poDrafts, setPoDrafts] = useState<Record<string, string>>({})
+
+  const savePoNumber = useMutation({
+    mutationFn: ({ orderId, poNumber }: { orderId: string; poNumber: string }) =>
+      apiRequest(`/api/v1/orders/${orderId}/po-number`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ po_number: poNumber }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'PO Reference Saved', tone: 'info' })
+    },
+    onError: (e: Error) => notifyToast({ title: 'PO Save Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const reorderToCart = useMutation({
     mutationFn: (orderId: string) =>
       apiRequest<{ added_count: number; skipped_count: number }>(
@@ -520,6 +535,27 @@ export function OrdersAddressesView({ token }: Props) {
                       className="inline-flex items-center gap-1 rounded bg-indigo-500/20 px-2 py-1 text-xs text-indigo-300 hover:bg-indigo-500/30"
                     >
                       Reorder
+                    </button>
+                    <input
+                      value={poDrafts[order.id] ?? ''}
+                      onChange={(e) =>
+                        setPoDrafts((prev) => ({ ...prev, [order.id]: e.target.value }))
+                      }
+                      placeholder="PO#..."
+                      className="w-20 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 font-mono text-[11px] text-slate-200"
+                    />
+                    <button
+                      type="button"
+                      disabled={!(poDrafts[order.id] ?? '').trim() || savePoNumber.isPending}
+                      onClick={() =>
+                        savePoNumber.mutate({
+                          orderId: order.id,
+                          poNumber: poDrafts[order.id] ?? '',
+                        })
+                      }
+                      className="rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      Set PO
                     </button>
                     {order.status === 'delivered' && (
                       <button
