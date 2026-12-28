@@ -298,6 +298,35 @@ export function OrdersAddressesView({ token }: Props) {
     enabled: Boolean(token),
   })
 
+  const buyerStats = useQuery({
+    queryKey: ['buyer-summary-stats', token],
+    queryFn: () =>
+      apiRequest<{
+        total_orders: number
+        delivered_orders: number
+        total_spent_cents: number
+        total_reviews: number
+        wishlist_count: number
+      }>('/api/v1/orders/summary-stats', { token }),
+    enabled: Boolean(token),
+  })
+
+  const [shirtSize, setShirtSize] = useState('')
+  const [shoeSize, setShoeSize] = useState('')
+  const saveSizeProfile = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/auth/me/size-profile', {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({ shirt_size: shirtSize.trim(), shoe_size_eu: shoeSize.trim() }),
+      }),
+    onSuccess: () => {
+      setShirtSize('')
+      setShoeSize('')
+      notifyToast({ title: 'Size Profile Saved', tone: 'info' })
+    },
+  })
+
   const buyAgain = useQuery({
     queryKey: ['buy-again', token],
     queryFn: () =>
@@ -472,6 +501,17 @@ export function OrdersAddressesView({ token }: Props) {
             <PackageCheck className="h-4 w-4 text-emerald-400" />
             My Split Orders ({orders.data?.length ?? 0})
           </h3>
+          {buyerStats.data && (
+            <div className="mb-3 flex flex-wrap gap-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-300">
+              <span>Orders: {buyerStats.data.total_orders}</span>
+              <span>Delivered: {buyerStats.data.delivered_orders}</span>
+              <span className="text-emerald-300">
+                Lifetime Spend: {(buyerStats.data.total_spent_cents / 100).toLocaleString()} THB
+              </span>
+              <span>Reviews: {buyerStats.data.total_reviews}</span>
+              <span>Wishlist: {buyerStats.data.wishlist_count}</span>
+            </div>
+          )}
           {orders.isLoading ? (
             <CardListSkeleton rows={3} />
           ) : orders.data?.length === 0 && (
@@ -1071,6 +1111,31 @@ export function OrdersAddressesView({ token }: Props) {
                 </span>
               </div>
             ))}
+          </div>
+          <div className="space-y-1.5 border-t border-slate-800 pt-3 text-xs">
+            <p className="font-medium text-slate-400">Saved Size Profile</p>
+            <div className="flex gap-2">
+              <input
+                value={shirtSize}
+                onChange={(e) => setShirtSize(e.target.value)}
+                placeholder="Shirt (S/M/L)"
+                className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+              />
+              <input
+                value={shoeSize}
+                onChange={(e) => setShoeSize(e.target.value)}
+                placeholder="Shoe EU (42)"
+                className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+              />
+              <button
+                type="button"
+                disabled={(!shirtSize.trim() && !shoeSize.trim()) || saveSizeProfile.isPending}
+                onClick={() => saveSizeProfile.mutate()}
+                className="rounded bg-sky-500 px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Size
+              </button>
+            </div>
           </div>
         </div>
       </section>

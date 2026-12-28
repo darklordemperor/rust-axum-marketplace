@@ -471,6 +471,51 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const healthDigest = useQuery({
+    queryKey: ['admin-health-digest', token],
+    queryFn: () =>
+      apiRequest<{ status: string; availability_pct: number; outbox_pending: number }>(
+        '/api/v1/admin/infra/health-digest',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const migHistory = useQuery({
+    queryKey: ['admin-db-mig-history', token],
+    queryFn: () =>
+      apiRequest<{ version: number; description: string; execution_time_ms: number }[]>(
+        '/api/v1/admin/db/migration-history',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const roleDist = useQuery({
+    queryKey: ['admin-role-dist', token],
+    queryFn: () =>
+      apiRequest<{ roles: { role: string; count: number }[]; role_changes_30d: number }>(
+        '/api/v1/admin/security/role-distribution',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const resetRouteStats = useMutation({
+    mutationFn: () =>
+      apiRequest<{ cleared_routes: number }>('/api/v1/admin/infra/reset-route-stats', {
+        method: 'POST',
+        token,
+      }),
+    onSuccess: (res) => {
+      notifyToast({ title: 'Route Stats Reset', subtitle: `Cleared ${res.cleared_routes} route(s)` })
+      void queryClient.invalidateQueries({ queryKey: ['admin-route-stats'] })
+    },
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -1064,6 +1109,30 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                   Tokens: {refreshSummary.data.active_tokens} active ·{' '}
                   {refreshSummary.data.revoked_tokens} revoked
                 </span>
+              )}
+              {healthDigest.data && (
+                <span className="font-mono text-emerald-300">
+                  SRE Digest: {healthDigest.data.status.toUpperCase()} ({healthDigest.data.availability_pct}%)
+                </span>
+              )}
+              {migHistory.data && migHistory.data.length > 0 && (
+                <span className="font-mono text-slate-300">
+                  Latest Migration: v{migHistory.data[0].version} ({migHistory.data[0].execution_time_ms}ms)
+                </span>
+              )}
+              {roleDist.data && (
+                <span className="font-mono text-violet-300">
+                  Roles: {roleDist.data.roles.map((r) => `${r.role}:${r.count}`).join(' / ')}
+                </span>
+              )}
+              {isSellerOrAdmin && (
+                <button
+                  type="button"
+                  onClick={() => resetRouteStats.mutate()}
+                  className="rounded border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-amber-300 hover:bg-slate-800"
+                >
+                  Reset Route Stats
+                </button>
               )}
               {isSellerOrAdmin && (
                 <span className="inline-flex items-center gap-1">

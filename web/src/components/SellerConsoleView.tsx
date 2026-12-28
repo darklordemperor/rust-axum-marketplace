@@ -745,6 +745,58 @@ export function SellerConsoleView({ token }: Props) {
     onError: (e: Error) => notifyToast({ title: 'SLA Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const dayOfWeekSales = useQuery({
+    queryKey: ['seller-dow-sales', token],
+    queryFn: () =>
+      apiRequest<{ day_of_week: number; order_count: number; gmv_cents: number }[]>(
+        '/api/v1/seller/analytics/day-of-week',
+        { token },
+      ),
+  })
+
+  const topShopsGmv = useQuery({
+    queryKey: ['admin-top-shops-gmv', token],
+    queryFn: () =>
+      apiRequest<{ shop_id: string; shop_name: string; order_count: number; gmv_30d_cents: number }[]>(
+        '/api/v1/admin/analytics/top-shops-gmv',
+        { token },
+      ),
+  })
+
+  const [restockEtaDate, setRestockEtaDate] = useState('')
+  const saveRestockEta = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/restock-eta`, {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({ restock_eta_date: restockEtaDate || null }),
+      }),
+    onSuccess: () => {
+      setRestockEtaDate('')
+      notifyToast({ title: 'Restock ETA Updated' })
+    },
+  })
+
+  const [returnAddr, setReturnAddr] = useState('')
+  const [returnPhone, setReturnPhone] = useState('')
+  const saveReturnAddress = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/seller/shop/return-address', {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({
+          shop_id: activeShopId,
+          return_address_line: returnAddr.trim(),
+          return_contact_phone: returnPhone.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      setReturnAddr('')
+      setReturnPhone('')
+      notifyToast({ title: 'RMA Return Warehouse Saved' })
+    },
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2577,6 +2629,69 @@ export function SellerConsoleView({ token }: Props) {
                 className="rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950"
               >
                 Save SLA
+              </button>
+            </div>
+          )}
+          {dayOfWeekSales.data && dayOfWeekSales.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-indigo-300">
+              {dayOfWeekSales.data.map((d) => (
+                <span key={d.day_of_week} className="rounded bg-indigo-950/30 px-2 py-0.5">
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.day_of_week] ?? d.day_of_week}
+                  : {d.order_count} ord
+                </span>
+              ))}
+            </div>
+          )}
+          {topShopsGmv.data && topShopsGmv.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-emerald-300">
+              {topShopsGmv.data.slice(0, 4).map((s, i) => (
+                <span key={s.shop_id} className="rounded bg-emerald-950/30 px-2 py-0.5">
+                  #{i + 1} {s.shop_name}: {(s.gmv_30d_cents / 100).toLocaleString()} THB
+                </span>
+              ))}
+            </div>
+          )}
+          {activeTargetProductId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Restock ETA:</span>
+              <input
+                type="date"
+                value={restockEtaDate}
+                onChange={(e) => setRestockEtaDate(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!restockEtaDate || saveRestockEta.isPending}
+                onClick={() => saveRestockEta.mutate()}
+                className="rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Set ETA
+              </button>
+            </div>
+          )}
+          {activeShopId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">RMA Return Warehouse:</span>
+              <input
+                value={returnAddr}
+                onChange={(e) => setReturnAddr(e.target.value)}
+                placeholder="Return warehouse address..."
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={returnPhone}
+                onChange={(e) => setReturnPhone(e.target.value)}
+                placeholder="Phone"
+                className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!returnAddr.trim() || saveReturnAddress.isPending}
+                onClick={() => saveReturnAddress.mutate()}
+                className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save RMA Addr
               </button>
             </div>
           )}

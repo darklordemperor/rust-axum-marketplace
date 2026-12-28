@@ -228,6 +228,36 @@ export function ProductDetailModal({
       ),
   })
 
+  const restockEta = useQuery({
+    queryKey: ['product-restock-eta', product.id],
+    queryFn: () =>
+      apiRequest<{ product_id: string; restock_eta_date: string | null }>(
+        `/api/v1/products/${product.id}/restock-eta`,
+      ),
+  })
+
+  const buyerNote = useQuery({
+    queryKey: ['product-buyer-note', product.id, token],
+    queryFn: () =>
+      apiRequest<{ note: string } | null>(`/api/v1/products/${product.id}/notes`, { token }),
+    enabled: Boolean(token),
+  })
+
+  const [noteDraft, setNoteDraft] = useState('')
+  const saveBuyerNote = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/products/${product.id}/notes`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({ note: noteDraft.trim() }),
+      }),
+    onSuccess: () => {
+      setNoteDraft('')
+      notifyToast({ title: 'Private Note Saved', tone: 'info' })
+      void queryClient.invalidateQueries({ queryKey: ['product-buyer-note', product.id] })
+    },
+  })
+
   const upvoteQuestion = useMutation({
     mutationFn: (questionId: string) =>
       apiRequest<{ upvotes: number }>(
@@ -400,6 +430,36 @@ export function ProductDetailModal({
           <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
             <p className="mb-1 font-semibold text-emerald-300">Care &amp; Usage Guide</p>
             <p className="text-[11px] text-slate-300">{careGuide.data.care_instructions}</p>
+          </div>
+        )}
+
+        {displayStock === 0 && restockEta.data?.restock_eta_date && (
+          <p className="mb-3 rounded-lg border border-amber-800/50 bg-amber-950/20 px-3 py-1.5 font-mono text-xs text-amber-300">
+            Estimated Restock Date: {restockEta.data.restock_eta_date}
+          </p>
+        )}
+
+        {token && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs space-y-1.5">
+            <p className="font-semibold text-slate-300">
+              My Private Note {buyerNote.data?.note ? `— ${buyerNote.data.note}` : ''}
+            </p>
+            <div className="flex gap-2">
+              <input
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder="Personal measurement / room fit note..."
+                className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs"
+              />
+              <button
+                type="button"
+                disabled={!noteDraft.trim() || saveBuyerNote.isPending}
+                onClick={() => saveBuyerNote.mutate()}
+                className="rounded bg-slate-700 px-2.5 py-1 text-xs font-semibold text-slate-100 disabled:opacity-40"
+              >
+                Save
+              </button>
+            </div>
           </div>
         )}
 
