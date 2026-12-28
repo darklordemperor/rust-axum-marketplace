@@ -601,6 +601,32 @@ export function SellerConsoleView({ token }: Props) {
     onError: (e: Error) => notifyToast({ title: 'FAQ Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const geoSales = useQuery({
+    queryKey: ['admin-geo-sales', token],
+    queryFn: () =>
+      apiRequest<{ city: string; order_count: number; gmv_cents: number }[]>(
+        '/api/v1/admin/analytics/geo-sales',
+        { token },
+      ),
+  })
+
+  const [seoTitle, setSeoTitle] = useState('')
+  const [seoDesc, setSeoDesc] = useState('')
+  const saveProductSeo = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/seo`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ seo_title: seoTitle.trim(), seo_description: seoDesc.trim() }),
+      }),
+    onSuccess: () => {
+      setSeoTitle('')
+      setSeoDesc('')
+      notifyToast({ title: 'Product SEO Saved' })
+    },
+    onError: (e: Error) => notifyToast({ title: 'SEO Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2351,6 +2377,40 @@ export function SellerConsoleView({ token }: Props) {
               {deliveryRating.data.total_feedback} ratings · {deliveryRating.data.five_star_pct}%
               5★)
             </p>
+          )}
+          {geoSales.data && geoSales.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-sky-300">
+              {geoSales.data.slice(0, 5).map((g) => (
+                <span key={g.city} className="rounded bg-sky-950/30 px-2 py-0.5">
+                  {g.city}: {(g.gmv_cents / 100).toLocaleString()} THB ({g.order_count} ord)
+                </span>
+              ))}
+            </div>
+          )}
+          {activeTargetProductId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Product SEO:</span>
+              <input
+                value={seoTitle}
+                onChange={(e) => setSeoTitle(e.target.value)}
+                placeholder="SEO title..."
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={seoDesc}
+                onChange={(e) => setSeoDesc(e.target.value)}
+                placeholder="Meta description..."
+                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!seoTitle.trim() || saveProductSeo.isPending}
+                onClick={() => saveProductSeo.mutate()}
+                className="rounded bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+              >
+                Save SEO
+              </button>
+            </div>
           )}
           {activeShopId && (
             <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">

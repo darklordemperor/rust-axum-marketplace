@@ -168,6 +168,23 @@ export function OrdersAddressesView({ token }: Props) {
       notifyToast({ title: 'Rating Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const reorderToCart = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<{ added_count: number; skipped_count: number }>(
+        `/api/v1/orders/${orderId}/reorder`,
+        { method: 'POST', token },
+      ),
+    onSuccess: (res) => {
+      notifyToast({
+        title: 'Reordered to Cart!',
+        subtitle: `Added ${res.added_count} item(s)${res.skipped_count > 0 ? ` (${res.skipped_count} unavailable)` : ''}`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['cart'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Reorder Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const billingMethods = useQuery({
     queryKey: ['billing-methods', token],
     queryFn: () =>
@@ -496,6 +513,14 @@ export function OrdersAddressesView({ token }: Props) {
                         Confirm Receipt (+20 pts)
                       </button>
                     )}
+                    <button
+                      type="button"
+                      disabled={reorderToCart.isPending}
+                      onClick={() => reorderToCart.mutate(order.id)}
+                      className="inline-flex items-center gap-1 rounded bg-indigo-500/20 px-2 py-1 text-xs text-indigo-300 hover:bg-indigo-500/30"
+                    >
+                      Reorder
+                    </button>
                     {order.status === 'delivered' && (
                       <button
                         type="button"

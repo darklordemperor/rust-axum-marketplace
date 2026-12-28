@@ -309,6 +309,30 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const sloStatus = useQuery({
+    queryKey: ['admin-slo-status', token],
+    queryFn: () =>
+      apiRequest<{
+        target_availability_pct: number
+        availability_pct: number
+        error_budget_remaining_pct: number
+        slo_breached: boolean
+      }>('/api/v1/admin/infra/slo-status', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const lockSummary = useQuery({
+    queryKey: ['admin-db-lock-summary', token],
+    queryFn: () =>
+      apiRequest<{ mode: string; granted: boolean; count: number }[]>(
+        '/api/v1/admin/db/lock-summary',
+        { token },
+      ),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -814,6 +838,22 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                 <span className="font-mono text-emerald-300">
                   Latest AOV ({aovTrend.data[0].month}):{' '}
                   {(aovTrend.data[0].aov_cents / 100).toLocaleString()} THB
+                </span>
+              )}
+              {sloStatus.data && (
+                <span
+                  className={`font-mono ${
+                    sloStatus.data.slo_breached ? 'text-rose-400' : 'text-emerald-300'
+                  }`}
+                >
+                  SLO {sloStatus.data.target_availability_pct}%: {sloStatus.data.availability_pct}%
+                  (Budget {sloStatus.data.error_budget_remaining_pct}%)
+                </span>
+              )}
+              {lockSummary.data && lockSummary.data.length > 0 && (
+                <span className="font-mono text-slate-300">
+                  PG Locks: {lockSummary.data.reduce((s, l) => s + l.count, 0)} (waiting:{' '}
+                  {lockSummary.data.filter((l) => !l.granted).reduce((s, l) => s + l.count, 0)})
                 </span>
               )}
               {isSellerOrAdmin && (
