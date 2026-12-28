@@ -52,6 +52,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/orders/{id}/reorder", post(reorder_to_cart))
         .route("/api/v1/orders/{id}/po-number", patch(update_order_po_number))
         .route("/api/v1/orders/{id}/courier-pref", patch(update_order_courier_pref))
+        .route("/api/v1/orders/{id}/handling-flags", patch(update_order_handling_flags))
+        .route(
+            "/api/v1/orders/{id}/invoice-recipient",
+            patch(update_order_invoice_recipient),
+        )
         .route("/api/v1/orders/{id}/cancel", post(cancel_my_order))
         .route("/api/v1/orders/{id}/return", post(request_return))
         .route("/api/v1/returns", get(list_returns))
@@ -3810,5 +3815,127 @@ pub async fn update_order_courier_pref(
     Ok(Json(CourierPrefResponse {
         order_id,
         preferred_courier: courier,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateHandlingFlagsRequest {
+    pub leave_at_door: bool,
+    pub call_before_delivery: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HandlingFlagsResponse {
+    pub order_id: Uuid,
+    pub leave_at_door: bool,
+    pub call_before_delivery: bool,
+}
+
+pub async fn update_order_handling_flags(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<UpdateHandlingFlagsRequest>,
+) -> Result<Json<HandlingFlagsResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let info: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT buyer_id, status FROM orders WHERE id = $1")
+            .bind(order_id)
+            .fetch_optional(pool)
+            .await?;
+    let (buyer_id, status) =
+        info.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only update your own order".to_string(),
+        ));
+    }
+    if !matches!(status.as_str(), "pending_payment" | "paid" | "processing") {
+        return Err(AppError::BadRequest(format!(
+            "cannot update handling flags once order is '{status}'"
+        )));
+    }
+
+    sqlx::query(
+        "UPDATE orders SET leave_at_door = $1, call_before_delivery = $2, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(payload.leave_at_door)
+    .bind(payload.call_before_delivery)
+    .bind(order_id)
+    .execute(pool)
+    .await?;
+
+    Ok(Json(HandlingFlagsResponse {
+        order_id,
+        leave_at_door: payload.leave_at_door,
+        call_before_delivery: payload.call_before_delivery,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateInvoiceRecipientRequest {
+    pub invoice_recipient_name: String,
+    #[serde(default)]
+    pub invoice_tax_id: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InvoiceRecipientResponse {
+    pub order_id: Uuid,
+    pub invoice_recipient_name: String,
+    pub invoice_tax_id: String,
+}
+
+pub async fn update_order_invoice_recipient(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<UpdateInvoiceRecipientRequest>,
+) -> Result<Json<InvoiceRecipientResponse>, AppError> {
+    let name = payload
+        .invoice_recipient_name
+        .trim()
+        .chars()
+        .take(120)
+        .collect::<String>();
+    let tax_id = payload
+        .invoice_tax_id
+        .trim()
+        .chars()
+        .take(32)
+        .collect::<String>();
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT buyer_id FROM orders WHERE id = $1")
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?;
+    let buyer_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only update your own order".to_string(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE orders SET invoice_recipient_name = $1, invoice_tax_id = $2, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(&name)
+    .bind(&tax_id)
+    .bind(order_id)
+    .execute(pool)
+    .await?;
+
+    Ok(Json(InvoiceRecipientResponse {
+        order_id,
+        invoice_recipient_name: name,
+        invoice_tax_id: tax_id,
     }))
 }

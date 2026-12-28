@@ -311,6 +311,24 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/analytics/stockout-risk",
             get(get_category_stockout_risk),
         )
+        // Batch 37: Webhooks TLS Audit & New vs Returning Buyer Revenue Split
+        .route(
+            "/api/v1/admin/security/webhooks-audit",
+            get(admin_webhooks_audit),
+        )
+        .route(
+            "/api/v1/admin/analytics/revenue-split",
+            get(get_revenue_split_analytics),
+        )
+        // Batch 38: Refresh Tokens Summary & Order Status Funnel
+        .route(
+            "/api/v1/admin/security/refresh-tokens-summary",
+            get(admin_refresh_tokens_summary),
+        )
+        .route(
+            "/api/v1/admin/analytics/order-status-funnel",
+            get(get_order_status_funnel),
+        )
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -6970,6 +6988,192 @@ pub async fn get_category_stockout_risk(
         LIMIT 15
         "#,
     )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WebhooksAuditDto {
+    pub total_webhooks: i64,
+    pub active_webhooks: i64,
+    pub disabled_webhooks: i64,
+    pub non_https_webhooks: i64,
+}
+
+pub async fn admin_webhooks_audit(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<WebhooksAuditDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (total_webhooks, active_webhooks, disabled_webhooks, non_https_webhooks): (
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*)::BIGINT,
+            COUNT(*) FILTER (WHERE is_active = TRUE)::BIGINT,
+            COUNT(*) FILTER (WHERE is_active = FALSE)::BIGINT,
+            COUNT(*) FILTER (WHERE target_url NOT ILIKE 'https://%')::BIGINT
+        FROM shop_webhooks
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(WebhooksAuditDto {
+        total_webhooks,
+        active_webhooks,
+        disabled_webhooks,
+        non_https_webhooks,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevenueSplitDto {
+    pub new_buyer_orders_30d: i64,
+    pub new_buyer_gmv_30d_cents: i64,
+    pub returning_buyer_orders_30d: i64,
+    pub returning_buyer_gmv_30d_cents: i64,
+    pub returning_revenue_pct: f64,
+}
+
+pub async fn get_revenue_split_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<RevenueSplitDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (
+        new_buyer_orders_30d,
+        new_buyer_gmv_30d_cents,
+        returning_buyer_orders_30d,
+        returning_buyer_gmv_30d_cents,
+    ): (i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        WITH first_orders AS (
+            SELECT buyer_id, MIN(created_at) AS first_at
+            FROM orders
+            WHERE status IN ('paid', 'processing', 'shipped', 'delivered')
+            GROUP BY buyer_id
+        ),
+        recent AS (
+            SELECT
+                o.subtotal_cents,
+                (o.created_at = f.first_at) AS is_first
+            FROM orders o
+            JOIN first_orders f ON f.buyer_id = o.buyer_id
+            WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+              AND o.created_at >= NOW() - INTERVAL '30 days'
+        )
+        SELECT
+            COUNT(*) FILTER (WHERE is_first)::BIGINT,
+            COALESCE(SUM(subtotal_cents) FILTER (WHERE is_first), 0)::BIGINT,
+            COUNT(*) FILTER (WHERE NOT is_first)::BIGINT,
+            COALESCE(SUM(subtotal_cents) FILTER (WHERE NOT is_first), 0)::BIGINT
+        FROM recent
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let total_gmv = new_buyer_gmv_30d_cents + returning_buyer_gmv_30d_cents;
+    let returning_revenue_pct = if total_gmv > 0 {
+        (((returning_buyer_gmv_30d_cents as f64 / total_gmv as f64) * 10_000.0).round()) / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(RevenueSplitDto {
+        new_buyer_orders_30d,
+        new_buyer_gmv_30d_cents,
+        returning_buyer_orders_30d,
+        returning_buyer_gmv_30d_cents,
+        returning_revenue_pct,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefreshTokensSummaryDto {
+    pub active_tokens: i64,
+    pub revoked_tokens: i64,
+    pub expired_tokens: i64,
+}
+
+pub async fn admin_refresh_tokens_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<RefreshTokensSummaryDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (active_tokens, revoked_tokens, expired_tokens): (i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*) FILTER (WHERE revoked_at IS NULL AND expires_at > NOW())::BIGINT,
+            COUNT(*) FILTER (WHERE revoked_at IS NOT NULL)::BIGINT,
+            COUNT(*) FILTER (WHERE revoked_at IS NULL AND expires_at <= NOW())::BIGINT
+        FROM refresh_tokens
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(Json(RefreshTokensSummaryDto {
+        active_tokens,
+        revoked_tokens,
+        expired_tokens,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct OrderStatusFunnelItemDto {
+    pub status: String,
+    pub order_count: i64,
+    pub total_cents: i64,
+}
+
+pub async fn get_order_status_funnel(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<OrderStatusFunnelItemDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, OrderStatusFunnelItemDto>(
+        r#"
+        SELECT
+            o.status,
+            COUNT(*)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS total_cents
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        GROUP BY o.status
+        ORDER BY order_count DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
     .fetch_all(&pool)
     .await?;
 

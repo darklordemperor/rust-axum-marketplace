@@ -85,6 +85,14 @@ pub fn router() -> Router<AppState> {
             get(admin_pool_health),
         )
         .route(
+            "/api/v1/admin/infra/error-routes",
+            get(admin_error_routes),
+        )
+        .route(
+            "/api/v1/admin/infra/cache-efficiency",
+            get(admin_app_cache_efficiency),
+        )
+        .route(
             "/api/v1/admin/db/cache-efficiency",
             get(admin_db_cache_efficiency),
         )
@@ -111,6 +119,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/db/index-coverage",
             get(admin_db_index_coverage),
+        )
+        .route(
+            "/api/v1/admin/db/storage-summary",
+            get(admin_db_storage_summary),
+        )
+        .route(
+            "/api/v1/admin/db/top-bloat-candidates",
+            get(admin_db_top_bloat_candidates),
         )
         .route("/api/v1/admin/system/runtime", get(admin_runtime_info))
         .route(
@@ -2039,6 +2055,166 @@ pub async fn admin_db_index_coverage(
         WHERE (seq_scan + idx_scan) > 0
         ORDER BY index_usage_pct ASC, n_live_tup DESC
         LIMIT 12
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorRouteDto {
+    pub route: String,
+    pub requests: u64,
+    pub errors_4xx: u64,
+    pub errors_5xx: u64,
+    pub error_rate_pct: f64,
+}
+
+pub async fn admin_error_routes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ErrorRouteDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let mut rows: Vec<ErrorRouteDto> = state
+        .metrics
+        .top_route_stats(100)
+        .into_iter()
+        .filter(|r| r.errors_4xx > 0 || r.errors_5xx > 0)
+        .map(|r| {
+            let errs = r.errors_4xx + r.errors_5xx;
+            let error_rate_pct = if r.requests > 0 {
+                (((errs as f64 / r.requests as f64) * 10_000.0).round()) / 100.0
+            } else {
+                0.0
+            };
+            ErrorRouteDto {
+                route: r.route,
+                requests: r.requests,
+                errors_4xx: r.errors_4xx,
+                errors_5xx: r.errors_5xx,
+                error_rate_pct,
+            }
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.errors_5xx * 1000 + r.errors_4xx));
+    rows.truncate(15);
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DbStorageSummaryDto {
+    pub total_db_mb: f64,
+    pub tables_mb: f64,
+    pub indexes_mb: f64,
+    pub index_to_table_pct: f64,
+}
+
+pub async fn admin_db_storage_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<DbStorageSummaryDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (total_bytes, tables_bytes, indexes_bytes): (i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            pg_database_size(current_database())::BIGINT,
+            COALESCE(SUM(pg_table_size(relid)), 0)::BIGINT,
+            COALESCE(SUM(pg_indexes_size(relid)), 0)::BIGINT
+        FROM pg_stat_user_tables
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    let to_mb = |b: i64| ((b as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let index_to_table_pct = if tables_bytes > 0 {
+        (((indexes_bytes as f64 / tables_bytes as f64) * 10_000.0).round()) / 100.0
+    } else {
+        0.0
+    };
+
+    Ok(Json(DbStorageSummaryDto {
+        total_db_mb: to_mb(total_bytes),
+        tables_mb: to_mb(tables_bytes),
+        indexes_mb: to_mb(indexes_bytes),
+        index_to_table_pct,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AppCacheEfficiencyDto {
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub cache_coalesced: u64,
+    pub hit_rate_pct: f64,
+}
+
+pub async fn admin_app_cache_efficiency(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<AppCacheEfficiencyDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let hits = state.metrics.cache_hits.load(std::sync::atomic::Ordering::Relaxed);
+    let misses = state.metrics.cache_misses.load(std::sync::atomic::Ordering::Relaxed);
+    let coalesced = state.metrics.cache_coalesced.load(std::sync::atomic::Ordering::Relaxed);
+    let total = hits + misses;
+    let hit_rate_pct = if total > 0 {
+        (((hits as f64 / total as f64) * 10_000.0).round()) / 100.0
+    } else {
+        0.0
+    };
+    Ok(Json(AppCacheEfficiencyDto {
+        cache_hits: hits,
+        cache_misses: misses,
+        cache_coalesced: coalesced,
+        hit_rate_pct,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct BloatCandidateDto {
+    pub table_name: String,
+    pub live_tuples: i64,
+    pub dead_tuples: i64,
+    pub dead_ratio_pct: f64,
+}
+
+pub async fn admin_db_top_bloat_candidates(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<BloatCandidateDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, BloatCandidateDto>(
+        r#"
+        SELECT
+            relname::text AS table_name,
+            COALESCE(n_live_tup, 0)::BIGINT AS live_tuples,
+            COALESCE(n_dead_tup, 0)::BIGINT AS dead_tuples,
+            COALESCE(
+                ROUND(100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0), 2)::FLOAT8,
+                0.0
+            ) AS dead_ratio_pct
+        FROM pg_stat_user_tables
+        ORDER BY dead_ratio_pct DESC, n_dead_tup DESC
+        LIMIT 10
         "#,
     )
     .fetch_all(&pool)

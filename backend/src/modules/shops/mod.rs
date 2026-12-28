@@ -70,6 +70,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/shop/brand-profile",
             patch(upsert_shop_brand_profile),
         )
+        .route(
+            "/api/v1/seller/shop/shipping-sla",
+            get(get_shop_shipping_sla).put(upsert_shop_shipping_sla),
+        )
         .route("/api/v1/seller/shop/policies", patch(update_shop_policies))
         .route(
             "/api/v1/seller/analytics/conversion-opportunities",
@@ -3002,6 +3006,82 @@ pub async fn upsert_shop_brand_profile(
     .bind(payload.website_url.trim())
     .bind(payload.line_oa_handle.trim())
     .bind(payload.instagram_handle.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopShippingSlaDto {
+    pub shop_id: Uuid,
+    pub dispatch_sla_hours: i32,
+    pub cutoff_hour_local: i16,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertShopShippingSlaRequest {
+    pub shop_id: Uuid,
+    pub dispatch_sla_hours: i32,
+    pub cutoff_hour_local: i16,
+}
+
+pub async fn get_shop_shipping_sla(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopShippingSlaDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopShippingSlaDto>(
+        "SELECT id AS shop_id, dispatch_sla_hours, cutoff_hour_local FROM shops WHERE owner_id = $1 OR $2 = 'admin' ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_shop_shipping_sla(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpsertShopShippingSlaRequest>,
+) -> Result<Json<ShopShippingSlaDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if !(1..=168).contains(&payload.dispatch_sla_hours) {
+        return Err(AppError::BadRequest(
+            "dispatch_sla_hours must be 1..=168".to_string(),
+        ));
+    }
+    if !(0..=23).contains(&payload.cutoff_hour_local) {
+        return Err(AppError::BadRequest(
+            "cutoff_hour_local must be 0..=23".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShopShippingSlaDto>(
+        "UPDATE shops SET dispatch_sla_hours = $1, cutoff_hour_local = $2, updated_at = NOW() WHERE id = $3 RETURNING id AS shop_id, dispatch_sla_hours, cutoff_hour_local",
+    )
+    .bind(payload.dispatch_sla_hours)
+    .bind(payload.cutoff_hour_local)
+    .bind(payload.shop_id)
     .fetch_one(pool)
     .await?;
 

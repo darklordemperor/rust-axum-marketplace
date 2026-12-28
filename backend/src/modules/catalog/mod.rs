@@ -65,6 +65,15 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/questions/{question_id}",
             delete(delete_product_question),
         )
+        .route(
+            "/api/v1/products/{id}/questions/{question_id}/upvote",
+            post(upvote_product_question),
+        )
+        .route("/api/v1/products/{id}/care-guide", get(get_product_care_guide))
+        .route(
+            "/api/v1/seller/products/{id}/care-guide",
+            axum::routing::put(upsert_product_care_guide),
+        )
         .route("/api/v1/seller/questions", get(list_seller_questions))
         .route(
             "/api/v1/seller/questions/{id}/answer",
@@ -4172,4 +4181,133 @@ pub async fn get_product_availability(
         shop_vacation_mode,
         upcoming_holidays_count,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct QuestionUpvoteResponse {
+    pub question_id: Uuid,
+    pub upvotes: i32,
+}
+
+pub async fn upvote_product_question(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((product_id, question_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<QuestionUpvoteResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM product_questions WHERE id = $1 AND product_id = $2)",
+    )
+    .bind(question_id)
+    .bind(product_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !exists {
+        return Err(AppError::NotFound("question not found".to_string()));
+    }
+
+    let inserted = sqlx::query(
+        "INSERT INTO product_question_votes (question_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(question_id)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let upvotes: i32 = if inserted.rows_affected() > 0 {
+        sqlx::query_scalar(
+            "UPDATE product_questions SET upvotes = upvotes + 1 WHERE id = $1 RETURNING upvotes",
+        )
+        .bind(question_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar("SELECT upvotes FROM product_questions WHERE id = $1")
+            .bind(question_id)
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+
+    Ok(Json(QuestionUpvoteResponse {
+        question_id,
+        upvotes,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductCareGuideDto {
+    pub product_id: Uuid,
+    pub care_instructions: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertCareGuideRequest {
+    pub care_instructions: String,
+}
+
+pub async fn get_product_care_guide(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<ProductCareGuideDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, ProductCareGuideDto>(
+        "SELECT id AS product_id, care_instructions FROM products WHERE id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    Ok(Json(dto))
+}
+
+pub async fn upsert_product_care_guide(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertCareGuideRequest>,
+) -> Result<Json<ProductCareGuideDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let care = payload
+        .care_instructions
+        .trim()
+        .chars()
+        .take(2000)
+        .collect::<String>();
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductCareGuideDto>(
+        "UPDATE products SET care_instructions = $1, updated_at = NOW() WHERE id = $2 RETURNING id AS product_id, care_instructions",
+    )
+    .bind(&care)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

@@ -55,6 +55,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/auth/me/digest-prefs",
             get(get_digest_prefs).put(upsert_digest_prefs),
         )
+        .route(
+            "/api/v1/auth/me/bookmarks",
+            get(list_shop_bookmarks).post(add_shop_bookmark),
+        )
+        .route(
+            "/api/v1/auth/me/bookmarks/{shop_id}",
+            delete(remove_shop_bookmark),
+        )
         .route("/api/v1/auth/login-history", get(list_login_history))
         .route("/api/v1/auth/security-checkup", get(get_security_checkup))
         .route("/api/v1/referrals/me", get(get_my_referrals))
@@ -1826,4 +1834,82 @@ pub async fn upsert_digest_prefs(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopBookmarkDto {
+    pub shop_id: Uuid,
+    pub shop_name: String,
+    pub shop_slug: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddShopBookmarkRequest {
+    pub shop_id: Uuid,
+}
+
+pub async fn list_shop_bookmarks(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopBookmarkDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopBookmarkDto>(
+        r#"
+        SELECT b.shop_id, s.name AS shop_name, s.slug AS shop_slug, b.created_at
+        FROM user_shop_bookmarks b
+        JOIN shops s ON s.id = b.shop_id
+        WHERE b.user_id = $1
+        ORDER BY b.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn add_shop_bookmark(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<AddShopBookmarkRequest>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO user_shop_bookmarks (user_id, shop_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .bind(payload.shop_id)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn remove_shop_bookmark(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM user_shop_bookmarks WHERE user_id = $1 AND shop_id = $2")
+        .bind(auth.user_id)
+        .bind(shop_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
