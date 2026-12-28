@@ -97,19 +97,46 @@ export function ProductDetailModal({
     onError: (e: Error) => notifyToast({ title: 'Question Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const restockStatus = useQuery({
+    queryKey: ['restock-status', product.id, token],
+    queryFn: () =>
+      apiRequest<{ product_id: string; subscribed: boolean; subscriber_count: number }>(
+        `/api/v1/products/${product.id}/notify-stock`,
+        { token },
+      ),
+    enabled: Boolean(token) && product.stock === 0,
+  })
+
   const notifyStock = useMutation({
     mutationFn: () =>
       apiRequest<void>(`/api/v1/products/${product.id}/notify-stock`, {
-        method: 'POST',
+        method: restockStatus.data?.subscribed ? 'DELETE' : 'POST',
         token,
       }),
     onSuccess: () => {
+      const wasSub = restockStatus.data?.subscribed
       notifyToast({
-        title: 'Waitlist Subscribed',
-        subtitle: 'We will notify you when back in stock!',
+        title: wasSub ? 'Waitlist Removed' : 'Waitlist Subscribed',
+        subtitle: wasSub
+          ? 'You will no longer receive restock alerts for this item.'
+          : 'We will notify you when back in stock!',
       })
+      void queryClient.invalidateQueries({ queryKey: ['restock-status', product.id] })
     },
     onError: (e: Error) => notifyToast({ title: 'Waitlist Error', subtitle: e.message, tone: 'error' }),
+  })
+
+  const deleteQuestion = useMutation({
+    mutationFn: (questionId: string) =>
+      apiRequest<void>(`/api/v1/products/${product.id}/questions/${questionId}`, {
+        method: 'DELETE',
+        token,
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Question Deleted', tone: 'info' })
+      void queryClient.invalidateQueries({ queryKey: ['product-questions', product.id] })
+    },
+    onError: (e: Error) => notifyToast({ title: 'Delete Failed', subtitle: e.message, tone: 'error' }),
   })
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null)
   const [activeImageUrl, setActiveImageUrl] = useState<string | null>(null)
@@ -490,7 +517,9 @@ export function ProductDetailModal({
               disabled={notifyStock.isPending}
               className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-sm font-semibold text-amber-300 hover:bg-amber-500/25"
             >
-              Notify Me When Available
+              {restockStatus.data?.subscribed
+                ? `✓ Alert Armed (${restockStatus.data.subscriber_count} waiting)`
+                : 'Notify Me When Available'}
             </button>
           ) : (
             <button
@@ -673,9 +702,20 @@ export function ProductDetailModal({
                   key={q.id}
                   className="rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 space-y-1"
                 >
-                  <p className="font-medium text-slate-200">
-                    Q ({q.buyer_name}): {q.question}
-                  </p>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-medium text-slate-200">
+                      Q ({q.buyer_name}): {q.question}
+                    </p>
+                    {token && (
+                      <button
+                        type="button"
+                        onClick={() => deleteQuestion.mutate(q.id)}
+                        className="shrink-0 text-[10px] text-slate-500 hover:text-rose-400"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
                   {q.answer ? (
                     <p className="text-emerald-300">A (Merchant): {q.answer}</p>
                   ) : (

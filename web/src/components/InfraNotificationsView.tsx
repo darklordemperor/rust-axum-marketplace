@@ -187,6 +187,44 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const slowEndpoints = useQuery({
+    queryKey: ['admin-slow-endpoints', token],
+    queryFn: () =>
+      apiRequest<{
+        budget_ms: number
+        total_slow_requests: number
+        recent: { method: string; path: string; status: number; elapsed_ms: number }[]
+      }>('/api/v1/admin/infra/slow-endpoints', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const cacheEfficiency = useQuery({
+    queryKey: ['admin-db-cache-efficiency', token],
+    queryFn: () =>
+      apiRequest<{
+        table_cache_hit_pct: number
+        index_cache_hit_pct: number
+        top_seq_scan_tables: { table_name: string; seq_scan: number; idx_scan: number }[]
+      }>('/api/v1/admin/db/cache-efficiency', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
+  const repeatBuyers = useQuery({
+    queryKey: ['admin-repeat-buyers', token],
+    queryFn: () =>
+      apiRequest<{
+        total_buyers: number
+        repeat_buyers: number
+        repeat_buyer_rate_pct: number
+        repeat_revenue_share_pct: number
+        avg_days_between_orders: number
+      }>('/api/v1/admin/analytics/repeat-buyers', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetCircuitBreaker = useMutation({
     mutationFn: (name: 'kafka' | 'storage' | 'mailer') =>
       apiRequest(`/api/v1/admin/infra/circuit-breakers/${name}/reset`, {
@@ -629,6 +667,25 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
               {dbConns.data && dbConns.data.length > 0 && (
                 <span className="font-mono text-slate-300">
                   PG Conns: {dbConns.data.map((c) => `${c.state}:${c.count}`).join(' · ')}
+                </span>
+              )}
+              {cacheEfficiency.data && (
+                <span className="font-mono text-emerald-300">
+                  PG Buffer Hit: {cacheEfficiency.data.table_cache_hit_pct}% tbl /{' '}
+                  {cacheEfficiency.data.index_cache_hit_pct}% idx
+                </span>
+              )}
+              {slowEndpoints.data && (
+                <span className="font-mono text-amber-300">
+                  Slow (&gt;{slowEndpoints.data.budget_ms}ms):{' '}
+                  {slowEndpoints.data.total_slow_requests} ({slowEndpoints.data.recent.length} recent)
+                </span>
+              )}
+              {repeatBuyers.data && (
+                <span className="font-mono text-violet-300">
+                  Repeat Buyers: {repeatBuyers.data.repeat_buyer_rate_pct}% ({repeatBuyers.data.repeat_buyers}/
+                  {repeatBuyers.data.total_buyers}) · Rev Share:{' '}
+                  {repeatBuyers.data.repeat_revenue_share_pct}%
                 </span>
               )}
               {isSellerOrAdmin && (

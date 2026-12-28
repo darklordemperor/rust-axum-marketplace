@@ -470,6 +470,35 @@ export function SellerConsoleView({ token }: Props) {
       ),
   })
 
+  const lowStock = useQuery({
+    queryKey: ['seller-low-stock', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          product_id: string
+          title: string
+          stock: number
+          min_stock_threshold: number
+          price_cents: number
+        }[]
+      >('/api/v1/seller/inventory/low-stock', { token }),
+  })
+
+  const updateLowStockThreshold = useMutation({
+    mutationFn: ({ id, threshold }: { id: string; threshold: number }) =>
+      apiRequest(`/api/v1/seller/products/${id}/threshold`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ min_stock_threshold: threshold }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Low-Stock Threshold Updated' })
+      void queryClient.invalidateQueries({ queryKey: ['seller-low-stock'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Threshold Update Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2139,6 +2168,35 @@ export function SellerConsoleView({ token }: Props) {
               ).toLocaleString()}{' '}
               THB
             </p>
+          )}
+          {lowStock.data && lowStock.data.length > 0 && (
+            <div className="mt-2 space-y-1 border-t border-slate-800 pt-2">
+              <p className="font-mono text-[11px] font-semibold text-amber-300">
+                Low-Stock Reorder Alerts ({lowStock.data.length} SKUs ≤ threshold)
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {lowStock.data.slice(0, 5).map((item) => (
+                  <span
+                    key={item.product_id}
+                    className="inline-flex items-center gap-1.5 rounded bg-amber-950/30 px-2 py-0.5 font-mono text-[10px] text-amber-200"
+                  >
+                    {item.title} ({item.stock}/{item.min_stock_threshold})
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateLowStockThreshold.mutate({
+                          id: item.product_id,
+                          threshold: item.min_stock_threshold + 5,
+                        })
+                      }
+                      className="rounded bg-amber-500/20 px-1 text-[9px] text-amber-300 hover:bg-amber-500/30"
+                    >
+                      +5 th
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
           )}
         </section>
       )}
