@@ -797,6 +797,66 @@ export function SellerConsoleView({ token }: Props) {
     },
   })
 
+  const productHealth = useQuery({
+    queryKey: ['seller-product-health', token],
+    queryFn: () =>
+      apiRequest<{ product_id: string; title: string; quality_score: number }[]>(
+        '/api/v1/seller/analytics/product-health',
+        { token },
+      ),
+  })
+
+  const [highlightDraft, setHighlightDraft] = useState('')
+  const [brandDraft, setBrandDraft] = useState('')
+  const [warrantyMonthsDraft, setWarrantyMonthsDraft] = useState('12')
+  const [maxQtyDraft, setMaxQtyDraft] = useState('5')
+
+  const saveHighlights = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/highlights`, {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({
+          highlights: highlightDraft
+            .split('|')
+            .map((s) => s.trim())
+            .filter(Boolean),
+        }),
+      }),
+    onSuccess: () => {
+      setHighlightDraft('')
+      notifyToast({ title: 'Product Highlights Saved' })
+      void queryClient.invalidateQueries({ queryKey: ['seller-product-health'] })
+    },
+  })
+
+  const saveCompliance = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/compliance`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({
+          brand_name: brandDraft.trim(),
+          country_of_origin: 'Thailand',
+          warranty_months: Number(warrantyMonthsDraft) || 0,
+        }),
+      }),
+    onSuccess: () => {
+      setBrandDraft('')
+      notifyToast({ title: 'Brand & Warranty Saved' })
+    },
+  })
+
+  const saveOrderLimit = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/order-limits`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({ max_qty_per_order: Number(maxQtyDraft) || null }),
+      }),
+    onSuccess: () => notifyToast({ title: 'Max Order Qty Updated', subtitle: `Max ${maxQtyDraft}/order` }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2667,6 +2727,72 @@ export function SellerConsoleView({ token }: Props) {
                 className="rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
               >
                 Set ETA
+              </button>
+            </div>
+          )}
+          {productHealth.data && productHealth.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-amber-300">
+              <span>Lowest Listing Quality:</span>
+              {productHealth.data.slice(0, 4).map((h) => (
+                <span key={h.product_id} className="rounded bg-amber-950/30 px-2 py-0.5">
+                  {h.title}: {h.quality_score}/100
+                </span>
+              ))}
+            </div>
+          )}
+          {activeTargetProductId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <input
+                value={highlightDraft}
+                onChange={(e) => setHighlightDraft(e.target.value)}
+                placeholder="Highlights (separate with | )..."
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!highlightDraft.trim() || saveHighlights.isPending}
+                onClick={() => saveHighlights.mutate()}
+                className="rounded bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Highlights
+              </button>
+              <input
+                value={brandDraft}
+                onChange={(e) => setBrandDraft(e.target.value)}
+                placeholder="Brand"
+                className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={warrantyMonthsDraft}
+                onChange={(e) => setWarrantyMonthsDraft(e.target.value)}
+                className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!brandDraft.trim() || saveCompliance.isPending}
+                onClick={() => saveCompliance.mutate()}
+                className="rounded bg-sky-500 px-2 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Brand
+              </button>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={maxQtyDraft}
+                onChange={(e) => setMaxQtyDraft(e.target.value)}
+                className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={saveOrderLimit.isPending}
+                onClick={() => saveOrderLimit.mutate()}
+                className="rounded bg-amber-500 px-2 py-1 text-[11px] font-semibold text-slate-950"
+              >
+                Max Qty
               </button>
             </div>
           )}

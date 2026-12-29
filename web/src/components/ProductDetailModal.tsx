@@ -243,6 +243,53 @@ export function ProductDetailModal({
     enabled: Boolean(token),
   })
 
+  const highlights = useQuery({
+    queryKey: ['product-highlights', product.id],
+    queryFn: () =>
+      apiRequest<{ id: string; bullet_text: string }[]>(
+        `/api/v1/products/${product.id}/highlights`,
+      ),
+  })
+
+  const boxContents = useQuery({
+    queryKey: ['product-box-contents', product.id],
+    queryFn: () =>
+      apiRequest<{ item_name: string; quantity: number }[]>(
+        `/api/v1/products/${product.id}/box-contents`,
+      ),
+  })
+
+  const compliance = useQuery({
+    queryKey: ['product-compliance', product.id],
+    queryFn: () =>
+      apiRequest<{
+        brand_name: string
+        country_of_origin: string
+        warranty_months: number
+        max_qty_per_order: number | null
+      }>(`/api/v1/products/${product.id}/compliance`),
+  })
+
+  const reportListingIssue = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/products/${product.id}/report-listing`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          issue_kind: 'inaccurate_description',
+          details: 'Flagged from product detail modal for merchant review',
+        }),
+      }),
+    onSuccess: () =>
+      notifyToast({
+        title: 'Listing Issue Reported',
+        subtitle: 'Merchant has been notified to review this product.',
+        tone: 'info',
+      }),
+    onError: (e: Error) =>
+      notifyToast({ title: 'Report Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [noteDraft, setNoteDraft] = useState('')
   const saveBuyerNote = useMutation({
     mutationFn: () =>
@@ -430,6 +477,72 @@ export function ProductDetailModal({
           <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
             <p className="mb-1 font-semibold text-emerald-300">Care &amp; Usage Guide</p>
             <p className="text-[11px] text-slate-300">{careGuide.data.care_instructions}</p>
+          </div>
+        )}
+
+        {compliance.data &&
+          (compliance.data.brand_name ||
+            compliance.data.country_of_origin ||
+            compliance.data.warranty_months > 0 ||
+            compliance.data.max_qty_per_order) && (
+            <div className="mb-4 flex flex-wrap gap-2 text-[11px] font-mono">
+              {compliance.data.brand_name && (
+                <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-200">
+                  Brand: {compliance.data.brand_name}
+                </span>
+              )}
+              {compliance.data.country_of_origin && (
+                <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">
+                  Origin: {compliance.data.country_of_origin}
+                </span>
+              )}
+              {compliance.data.warranty_months > 0 && (
+                <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
+                  Warranty: {compliance.data.warranty_months} mo
+                </span>
+              )}
+              {compliance.data.max_qty_per_order && (
+                <span className="rounded bg-amber-500/15 px-2 py-0.5 text-amber-300">
+                  Limit: {compliance.data.max_qty_per_order}/order
+                </span>
+              )}
+            </div>
+          )}
+
+        {highlights.data && highlights.data.length > 0 && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-1.5 font-semibold text-slate-200">Key Highlights</p>
+            <ul className="list-disc space-y-1 pl-4 text-slate-300">
+              {highlights.data.map((h) => (
+                <li key={h.id}>{h.bullet_text}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {boxContents.data && boxContents.data.length > 0 && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-1.5 font-semibold text-sky-300">What&apos;s in the Box</p>
+            <ul className="flex flex-wrap gap-1.5 font-mono text-[11px] text-slate-300">
+              {boxContents.data.map((b) => (
+                <li key={b.item_name} className="rounded bg-slate-900 px-2 py-0.5">
+                  {b.quantity}× {b.item_name}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {token && (
+          <div className="mb-3 flex justify-end">
+            <button
+              type="button"
+              disabled={reportListingIssue.isPending}
+              onClick={() => reportListingIssue.mutate()}
+              className="text-[11px] text-slate-500 underline hover:text-rose-400"
+            >
+              Report inaccurate product info
+            </button>
           </div>
         )}
 
