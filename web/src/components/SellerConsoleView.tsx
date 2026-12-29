@@ -972,6 +972,63 @@ export function SellerConsoleView({ token }: Props) {
       notifyToast({ title: 'Pickup Point Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const reorderPlan = useQuery({
+    queryKey: ['seller-reorder-plan', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          product_id: string
+          title: string
+          current_stock: number
+          suggested_reorder_qty: number
+          urgency: string
+        }[]
+      >('/api/v1/seller/analytics/reorder-plan', { token }),
+  })
+
+  const [certCodeDraft, setCertCodeDraft] = useState('')
+  const [certIssuerDraft, setCertIssuerDraft] = useState('TISI')
+  const saveCerts = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/certifications`, {
+        method: 'PUT',
+        token,
+        body: JSON.stringify({
+          certifications: [
+            { cert_code: certCodeDraft.trim(), issuer: certIssuerDraft.trim() },
+          ],
+        }),
+      }),
+    onSuccess: () => {
+      setCertCodeDraft('')
+      notifyToast({ title: 'Product Certification Saved' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Certification Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const [docTitleDraft, setDocTitleDraft] = useState('')
+  const [docUrlDraft, setDocUrlDraft] = useState('')
+  const addProductDoc = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/documents`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          doc_type: 'manual',
+          title: docTitleDraft.trim(),
+          file_url: docUrlDraft.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      setDocTitleDraft('')
+      setDocUrlDraft('')
+      notifyToast({ title: 'Product Document Attached' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Document Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -3060,6 +3117,64 @@ export function SellerConsoleView({ token }: Props) {
                 className="rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
               >
                 Add Branch
+              </button>
+            </div>
+          )}
+          {reorderPlan.data && reorderPlan.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-amber-300">
+              <span>Reorder Plan (30d):</span>
+              {reorderPlan.data
+                .filter((r) => r.suggested_reorder_qty > 0)
+                .slice(0, 4)
+                .map((r) => (
+                  <span key={r.product_id} className="rounded bg-amber-950/40 px-2 py-0.5">
+                    [{r.urgency}] {r.title}: +{r.suggested_reorder_qty}
+                  </span>
+                ))}
+            </div>
+          )}
+          {activeTargetProductId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Cert &amp; Manual:</span>
+              <input
+                value={certCodeDraft}
+                onChange={(e) => setCertCodeDraft(e.target.value)}
+                placeholder="Cert (e.g. TISI-1985)"
+                className="w-32 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={certIssuerDraft}
+                onChange={(e) => setCertIssuerDraft(e.target.value)}
+                placeholder="Issuer"
+                className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!certCodeDraft.trim() || saveCerts.isPending}
+                onClick={() => saveCerts.mutate()}
+                className="rounded bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Cert
+              </button>
+              <input
+                value={docTitleDraft}
+                onChange={(e) => setDocTitleDraft(e.target.value)}
+                placeholder="Manual title"
+                className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={docUrlDraft}
+                onChange={(e) => setDocUrlDraft(e.target.value)}
+                placeholder="https://...pdf"
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!docTitleDraft.trim() || !docUrlDraft.trim() || addProductDoc.isPending}
+                onClick={() => addProductDoc.mutate()}
+                className="rounded bg-sky-500 px-2 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Attach PDF
               </button>
             </div>
           )}

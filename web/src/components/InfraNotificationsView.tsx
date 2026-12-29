@@ -520,6 +520,22 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const seqScanAudit = useQuery({
+    queryKey: ['admin-db-seq-scan-audit', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          table_name: string
+          seq_scan: number
+          idx_scan: number
+          seq_scan_pct: number
+          seq_tup_read: number
+        }[]
+      >('/api/v1/admin/infra/db-seq-scan-audit', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetRouteStats = useMutation({
     mutationFn: () =>
       apiRequest<{ cleared_routes: number }>('/api/v1/admin/infra/reset-route-stats', {
@@ -1146,6 +1162,12 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
                   Autovacuum Top: {autovacuumPressure.data[0].table_name} (dead{' '}
                   {autovacuumPressure.data[0].n_dead_tup} / {autovacuumPressure.data[0].dead_tuple_pct}
                   %)
+                </span>
+              )}
+              {seqScanAudit.data && seqScanAudit.data.length > 0 && (
+                <span className="font-mono text-sky-300">
+                  Seq-Scan Top: {seqScanAudit.data[0].table_name} ({seqScanAudit.data[0].seq_scan}{' '}
+                  scans / {seqScanAudit.data[0].seq_scan_pct}%)
                 </span>
               )}
               {isSellerOrAdmin && (

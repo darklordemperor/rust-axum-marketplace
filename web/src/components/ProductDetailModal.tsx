@@ -329,6 +329,28 @@ export function ProductDetailModal({
       } | null>(`/api/v1/products/${product.id}/safety-notice`),
   })
 
+  const certifications = useQuery({
+    queryKey: ['product-certifications', product.id],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          cert_code: string
+          issuer: string
+          certificate_number: string
+          verified_until: string | null
+        }[]
+      >(`/api/v1/products/${product.id}/certifications`),
+  })
+
+  const documents = useQuery({
+    queryKey: ['product-documents', product.id],
+    queryFn: () =>
+      apiRequest<
+        { id: string; doc_type: string; title: string; file_url: string }[]
+      >(`/api/v1/products/${product.id}/documents`),
+  })
+
   const reportListingIssue = useMutation({
     mutationFn: () =>
       apiRequest(`/api/v1/products/${product.id}/report-listing`, {
@@ -635,6 +657,40 @@ export function ProductDetailModal({
                 </li>
               ))}
             </ul>
+          </div>
+        )}
+
+        {certifications.data && certifications.data.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-900/50 bg-emerald-950/20 p-3 text-[11px]">
+            <span className="font-semibold text-emerald-300">Certifications:</span>
+            {certifications.data.map((c) => (
+              <span
+                key={c.id}
+                className="rounded border border-emerald-700/40 bg-slate-950 px-2 py-0.5 font-mono text-emerald-200"
+              >
+                ✓ {c.cert_code}
+                {c.issuer ? ` (${c.issuer})` : ''}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {documents.data && documents.data.length > 0 && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-1.5 font-semibold text-slate-200">Manuals &amp; Spec Sheets</p>
+            <div className="flex flex-wrap gap-2">
+              {documents.data.map((doc) => (
+                <a
+                  key={doc.id}
+                  href={doc.file_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-500"
+                >
+                  [{doc.doc_type}] {doc.title} ↗
+                </a>
+              ))}
+            </div>
           </div>
         )}
 

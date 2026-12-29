@@ -207,6 +207,66 @@ export function OrdersAddressesView({ token }: Props) {
     },
   })
 
+  const checkQcMedia = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<{
+        order_id: string
+        media_url: string
+        media_kind: string
+        inspector_note: string
+      } | null>(`/api/v1/orders/${orderId}/qc-media`, { token }),
+    onSuccess: (qc) => {
+      if (!qc) {
+        notifyToast({ title: 'No Pre-Shipment QC Media', subtitle: 'Seller has not attached QC proof yet.', tone: 'info' })
+      } else {
+        notifyToast({
+          title: `Pre-Shipment QC (${qc.media_kind})`,
+          subtitle: `${qc.inspector_note || 'Passed inspection'} · ${qc.media_url}`,
+        })
+      }
+    },
+  })
+
+  const [spaceLabel, setSpaceLabel] = useState('')
+  const [spaceW, setSpaceW] = useState('120')
+  const [spaceD, setSpaceD] = useState('60')
+  const spacePresets = useQuery({
+    queryKey: ['buyer-space-presets', token],
+    queryFn: () =>
+      apiRequest<
+        { id: string; label: string; width_cm: number; depth_cm: number; height_cm: number }[]
+      >('/api/v1/account/space-presets', { token }),
+  })
+
+  const addSpacePreset = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/account/space-presets', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          label: spaceLabel.trim(),
+          width_cm: Number(spaceW) || 0,
+          depth_cm: Number(spaceD) || 0,
+          height_cm: 0,
+        }),
+      }),
+    onSuccess: () => {
+      setSpaceLabel('')
+      notifyToast({ title: 'Space / Room Preset Saved' })
+      void queryClient.invalidateQueries({ queryKey: ['buyer-space-presets'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Save Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const deleteSpacePreset = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<void>(`/api/v1/account/space-presets/${id}`, { method: 'DELETE', token }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['buyer-space-presets'] })
+    },
+  })
+
   const saveGiftMessage = useMutation({
     mutationFn: ({ orderId, message }: { orderId: string; message: string }) =>
       apiRequest(`/api/v1/orders/${orderId}/gift-message`, {
@@ -879,6 +939,13 @@ export function OrdersAddressesView({ token }: Props) {
                     </button>
                     <button
                       type="button"
+                      onClick={() => checkQcMedia.mutate(order.id)}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-emerald-300 hover:border-emerald-500"
+                    >
+                      QC Media
+                    </button>
+                    <button
+                      type="button"
                       onClick={() =>
                         submitReturn.mutate({
                           orderId: order.id,
@@ -1069,6 +1136,63 @@ export function OrdersAddressesView({ token }: Props) {
                 className="rounded bg-pink-500 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
               >
                 Save
+              </button>
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs space-y-2">
+            <p className="font-semibold text-indigo-300">
+              Saved Space / Room Fit Presets ({spacePresets.data?.length ?? 0})
+            </p>
+            {spacePresets.data && spacePresets.data.length > 0 && (
+              <ul className="space-y-1">
+                {spacePresets.data.map((sp) => (
+                  <li
+                    key={sp.id}
+                    className="flex items-center justify-between rounded bg-slate-900 px-2.5 py-1 font-mono text-[11px]"
+                  >
+                    <span>
+                      <strong className="font-sans text-slate-200">{sp.label}</strong> —{' '}
+                      {sp.width_cm} × {sp.depth_cm} cm
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => deleteSpacePreset.mutate(sp.id)}
+                      className="font-sans text-slate-500 hover:text-rose-400"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-wrap gap-1.5">
+              <input
+                value={spaceLabel}
+                onChange={(e) => setSpaceLabel(e.target.value)}
+                placeholder="e.g. Home Desk"
+                className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px]"
+              />
+              <input
+                type="number"
+                value={spaceW}
+                onChange={(e) => setSpaceW(e.target.value)}
+                placeholder="W cm"
+                className="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px]"
+              />
+              <input
+                type="number"
+                value={spaceD}
+                onChange={(e) => setSpaceD(e.target.value)}
+                placeholder="D cm"
+                className="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={spaceLabel.trim().length < 2 || addSpacePreset.isPending}
+                onClick={() => addSpacePreset.mutate()}
+                className="rounded bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+              >
+                Save Space
               </button>
             </div>
           </div>
