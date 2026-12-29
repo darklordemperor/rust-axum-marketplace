@@ -89,6 +89,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/orders/{id}/delivery-proof",
             get(get_order_delivery_proof),
         )
+        .route(
+            "/api/v1/seller/orders/{id}/qc-media",
+            post(record_order_qc_media),
+        )
+        .route(
+            "/api/v1/orders/{id}/qc-media",
+            get(get_order_qc_media),
+        )
         .route("/api/v1/seller/returns/{id}", patch(resolve_return_request))
 }
 
@@ -4191,4 +4199,122 @@ pub async fn get_order_delivery_proof(
     .await?;
 
     Ok(Json(proof))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RecordOrderQcMediaRequest {
+    pub media_url: String,
+    #[serde(default = "default_qc_kind")]
+    pub media_kind: String,
+    #[serde(default)]
+    pub inspector_note: String,
+}
+
+fn default_qc_kind() -> String {
+    "photo".to_string()
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct OrderQcMediaDto {
+    pub order_id: Uuid,
+    pub media_url: String,
+    pub media_kind: String,
+    pub inspector_note: String,
+    pub recorded_at: DateTime<Utc>,
+}
+
+pub async fn record_order_qc_media(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<RecordOrderQcMediaRequest>,
+) -> Result<(StatusCode, Json<OrderQcMediaDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let url = payload.media_url.trim().to_string();
+    let kind = payload.media_kind.trim().to_lowercase();
+    if !matches!(kind.as_str(), "photo" | "video_link") {
+        return Err(AppError::BadRequest(
+            "media_kind must be photo or video_link".to_string(),
+        ));
+    }
+    if url.is_empty()
+        || (!url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with('/'))
+    {
+        return Err(AppError::BadRequest(
+            "media_url must be a valid http(s) or relative URL".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this order".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, OrderQcMediaDto>(
+        r#"
+        INSERT INTO order_qc_media (order_id, media_url, media_kind, inspector_note, recorded_by, recorded_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (order_id)
+        DO UPDATE SET media_url = EXCLUDED.media_url,
+                      media_kind = EXCLUDED.media_kind,
+                      inspector_note = EXCLUDED.inspector_note,
+                      recorded_by = EXCLUDED.recorded_by,
+                      recorded_at = NOW()
+        RETURNING order_id, media_url, media_kind, inspector_note, recorded_at
+        "#,
+    )
+    .bind(order_id)
+    .bind(&url)
+    .bind(&kind)
+    .bind(payload.inspector_note.trim().chars().take(240).collect::<String>())
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn get_order_qc_media(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<Option<OrderQcMediaDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let access: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT o.buyer_id, s.owner_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?;
+    let (buyer_id, shop_owner_id) =
+        access.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && shop_owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "not authorized to view QC media for this order".to_string(),
+        ));
+    }
+
+    let media = sqlx::query_as::<_, OrderQcMediaDto>(
+        "SELECT order_id, media_url, media_kind, inspector_note, recorded_at FROM order_qc_media WHERE order_id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(Json(media))
 }

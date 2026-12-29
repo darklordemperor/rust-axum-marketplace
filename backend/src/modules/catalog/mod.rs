@@ -260,6 +260,27 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/products/{id}/safety-notice",
             axum::routing::put(upsert_product_safety_notice),
         )
+        // Batch 45: Product Documents & Certifications
+        .route(
+            "/api/v1/products/{id}/documents",
+            get(list_product_documents),
+        )
+        .route(
+            "/api/v1/seller/products/{id}/documents",
+            post(add_product_document),
+        )
+        .route(
+            "/api/v1/seller/products/{id}/documents/{doc_id}",
+            delete(delete_product_document),
+        )
+        .route(
+            "/api/v1/products/{id}/certifications",
+            get(list_product_certifications),
+        )
+        .route(
+            "/api/v1/seller/products/{id}/certifications",
+            axum::routing::put(upsert_product_certifications),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -288,6 +309,8 @@ pub struct ProductListQuery {
     pub has_highlights: Option<bool>,
     pub min_stock: Option<i32>,
     pub exclude_fragile: Option<bool>,
+    pub has_certifications: Option<bool>,
+    pub has_documents: Option<bool>,
     pub sort: Option<String>,
 }
 
@@ -525,6 +548,8 @@ pub async fn list_products(
         .map(|s| s.to_lowercase());
     let has_highlights_only = query.has_highlights.unwrap_or(false);
     let exclude_fragile_only = query.exclude_fragile.unwrap_or(false);
+    let has_certs_only = query.has_certifications.unwrap_or(false);
+    let has_docs_only = query.has_documents.unwrap_or(false);
     let is_default_query = page == 1
         && page_size == 20
         && query.cursor.is_none()
@@ -542,6 +567,8 @@ pub async fn list_products(
         && !has_highlights_only
         && query.min_stock.is_none()
         && !exclude_fragile_only
+        && !has_certs_only
+        && !has_docs_only
         && sort == "newest";
 
     if is_default_query {
@@ -667,8 +694,10 @@ pub async fn list_products(
           AND ($14::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_highlights h WHERE h.product_id = products.id))
           AND ($15::int IS NULL OR stock >= $15)
           AND ($16::bool IS NOT TRUE OR is_fragile = FALSE)
+          AND ($17::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_certifications pc WHERE pc.product_id = products.id))
+          AND ($18::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_documents pd WHERE pd.product_id = products.id))
         ORDER BY {order_clause}
-        LIMIT $17 OFFSET $18
+        LIMIT $19 OFFSET $20
         "#
     );
 
@@ -690,6 +719,8 @@ pub async fn list_products(
         .bind(has_highlights_only)
         .bind(query.min_stock)
         .bind(exclude_fragile_only)
+        .bind(has_certs_only)
+        .bind(has_docs_only)
         .bind(page_size + 1)
         .bind(effective_offset)
         .fetch_all(pool)
@@ -725,6 +756,8 @@ pub async fn list_products(
           AND ($13::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_highlights h WHERE h.product_id = products.id))
           AND ($14::int IS NULL OR stock >= $14)
           AND ($15::bool IS NOT TRUE OR is_fragile = FALSE)
+          AND ($16::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_certifications pc WHERE pc.product_id = products.id))
+          AND ($17::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_documents pd WHERE pd.product_id = products.id))
         "#,
     )
     .bind(&raw_q)
@@ -742,6 +775,8 @@ pub async fn list_products(
     .bind(has_highlights_only)
     .bind(query.min_stock)
     .bind(exclude_fragile_only)
+    .bind(has_certs_only)
+    .bind(has_docs_only)
     .fetch_one(pool)
     .await?;
 
@@ -5693,4 +5728,236 @@ pub async fn upsert_product_safety_notice(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductDocumentDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub doc_type: String,
+    pub title: String,
+    pub file_url: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddProductDocumentRequest {
+    #[serde(default = "default_doc_type")]
+    pub doc_type: String,
+    pub title: String,
+    pub file_url: String,
+}
+
+fn default_doc_type() -> String {
+    "manual".to_string()
+}
+
+pub async fn list_product_documents(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductDocumentDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductDocumentDto>(
+        "SELECT id, product_id, doc_type, title, file_url, created_at FROM product_documents WHERE product_id = $1 ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn add_product_document(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<AddProductDocumentRequest>,
+) -> Result<(StatusCode, Json<ProductDocumentDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let doc_type = payload.doc_type.trim().to_lowercase();
+    if !matches!(
+        doc_type.as_str(),
+        "manual" | "spec_sheet" | "warranty_card" | "safety_sheet"
+    ) {
+        return Err(AppError::BadRequest(
+            "doc_type must be manual, spec_sheet, warranty_card, or safety_sheet".to_string(),
+        ));
+    }
+    let title = payload.title.trim();
+    let url = payload.file_url.trim();
+    if title.len() < 2
+        || (!url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with('/'))
+    {
+        return Err(AppError::BadRequest(
+            "valid title and http(s)/relative file_url required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductDocumentDto>(
+        "INSERT INTO product_documents (id, product_id, doc_type, title, file_url) VALUES ($1, $2, $3, $4, $5) RETURNING id, product_id, doc_type, title, file_url, created_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(product_id)
+    .bind(&doc_type)
+    .bind(title.chars().take(120).collect::<String>())
+    .bind(url)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_product_document(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((product_id, doc_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    sqlx::query("DELETE FROM product_documents WHERE id = $1 AND product_id = $2")
+        .bind(doc_id)
+        .bind(product_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductCertificationDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub cert_code: String,
+    pub issuer: String,
+    pub certificate_number: String,
+    pub verified_until: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CertificationInput {
+    pub cert_code: String,
+    #[serde(default)]
+    pub issuer: String,
+    #[serde(default)]
+    pub certificate_number: String,
+    pub verified_until: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertCertificationsRequest {
+    pub certifications: Vec<CertificationInput>,
+}
+
+pub async fn list_product_certifications(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductCertificationDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductCertificationDto>(
+        "SELECT id, product_id, cert_code, issuer, certificate_number, TO_CHAR(verified_until, 'YYYY-MM-DD') AS verified_until FROM product_certifications WHERE product_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_product_certifications(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertCertificationsRequest>,
+) -> Result<Json<Vec<ProductCertificationDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM product_certifications WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+
+    for item in payload.certifications.iter().take(12) {
+        let code = item.cert_code.trim();
+        if code.is_empty() {
+            continue;
+        }
+        let parsed_date = item
+            .verified_until
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        sqlx::query(
+            "INSERT INTO product_certifications (id, product_id, cert_code, issuer, certificate_number, verified_until) VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(product_id)
+        .bind(code.chars().take(40).collect::<String>())
+        .bind(item.issuer.trim().chars().take(80).collect::<String>())
+        .bind(item.certificate_number.trim().chars().take(80).collect::<String>())
+        .bind(parsed_date)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    list_product_certifications(State(state), Path(product_id)).await
 }

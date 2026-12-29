@@ -85,6 +85,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/account/gift-recipients/{id}",
             delete(delete_gift_recipient),
         )
+        .route(
+            "/api/v1/account/space-presets",
+            get(list_space_presets).post(create_space_preset),
+        )
+        .route(
+            "/api/v1/account/space-presets/{id}",
+            delete(delete_space_preset),
+        )
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -2098,6 +2106,101 @@ pub async fn delete_gift_recipient(
 
     sqlx::query("DELETE FROM buyer_gift_recipients WHERE id = $1 AND user_id = $2")
         .bind(recipient_id)
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SpacePresetDto {
+    pub id: Uuid,
+    pub label: String,
+    pub width_cm: f64,
+    pub depth_cm: f64,
+    pub height_cm: f64,
+    pub notes: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateSpacePresetRequest {
+    pub label: String,
+    pub width_cm: f64,
+    pub depth_cm: f64,
+    #[serde(default)]
+    pub height_cm: f64,
+    #[serde(default)]
+    pub notes: String,
+}
+
+pub async fn list_space_presets(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SpacePresetDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SpacePresetDto>(
+        "SELECT id, label, width_cm, depth_cm, height_cm, notes, created_at FROM buyer_space_presets WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_space_preset(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateSpacePresetRequest>,
+) -> Result<(StatusCode, Json<SpacePresetDto>), AppError> {
+    let label = payload.label.trim();
+    if label.len() < 2 || payload.width_cm < 0.0 || payload.depth_cm < 0.0 || payload.height_cm < 0.0 {
+        return Err(AppError::BadRequest(
+            "label (>= 2 chars) and non-negative cm dimensions required".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, SpacePresetDto>(
+        r#"
+        INSERT INTO buyer_space_presets (id, user_id, label, width_cm, depth_cm, height_cm, notes)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id, label, width_cm, depth_cm, height_cm, notes, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(label.chars().take(80).collect::<String>())
+    .bind(payload.width_cm)
+    .bind(payload.depth_cm)
+    .bind(payload.height_cm)
+    .bind(payload.notes.trim().chars().take(200).collect::<String>())
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_space_preset(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(preset_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM buyer_space_presets WHERE id = $1 AND user_id = $2")
+        .bind(preset_id)
         .bind(auth.user_id)
         .execute(pool)
         .await?;

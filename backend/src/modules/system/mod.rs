@@ -105,6 +105,10 @@ pub fn router() -> Router<AppState> {
             get(admin_db_autovacuum_pressure),
         )
         .route(
+            "/api/v1/admin/infra/db-seq-scan-audit",
+            get(admin_db_seq_scan_audit),
+        )
+        .route(
             "/api/v1/admin/security/rate-limit-policy",
             get(admin_rate_limit_policy),
         )
@@ -2492,6 +2496,47 @@ pub async fn admin_db_autovacuum_pressure(
             last_autovacuum
         FROM pg_stat_user_tables
         ORDER BY n_dead_tup DESC, n_live_tup DESC
+        LIMIT 20
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TableSeqScanAuditDto {
+    pub table_name: String,
+    pub seq_scan: i64,
+    pub idx_scan: i64,
+    pub seq_scan_pct: f64,
+    pub seq_tup_read: i64,
+    pub n_live_tup: i64,
+}
+
+pub async fn admin_db_seq_scan_audit(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TableSeqScanAuditDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TableSeqScanAuditDto>(
+        r#"
+        SELECT
+            relname::TEXT AS table_name,
+            COALESCE(seq_scan, 0)::BIGINT AS seq_scan,
+            COALESCE(idx_scan, 0)::BIGINT AS idx_scan,
+            COALESCE(ROUND(100.0 * seq_scan / NULLIF(seq_scan + idx_scan, 0), 2)::FLOAT8, 0.0) AS seq_scan_pct,
+            COALESCE(seq_tup_read, 0)::BIGINT AS seq_tup_read,
+            COALESCE(n_live_tup, 0)::BIGINT AS n_live_tup
+        FROM pg_stat_user_tables
+        ORDER BY seq_tup_read DESC, seq_scan DESC
         LIMIT 20
         "#,
     )

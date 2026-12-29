@@ -43,6 +43,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/cancellation-reasons",
             get(get_seller_cancellation_reasons),
         )
+        .route("/api/v1/shops/{id}/open-status", get(get_shop_open_status))
+        .route(
+            "/api/v1/seller/analytics/reorder-plan",
+            get(get_seller_reorder_plan),
+        )
         .route("/api/v1/shops/{id}/trust-score", get(get_shop_trust_score))
         .route("/api/v1/shops/{id}/posts", get(list_shop_posts).post(create_shop_post))
         .route("/api/v1/shops/{id}/reviews", get(list_shop_reviews).post(upsert_shop_review))
@@ -1734,6 +1739,129 @@ pub async fn get_seller_cancellation_reasons(
           AND (s.owner_id = $1 OR $2 = 'admin')
         GROUP BY 1
         ORDER BY order_count DESC, cancelled_gmv_cents DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ShopOpenStatusDto {
+    pub shop_id: Uuid,
+    pub is_open_now: bool,
+    pub status_reason: String,
+    pub today_holiday_label: Option<String>,
+    pub is_vacation_mode: bool,
+}
+
+pub async fn get_shop_open_status(
+    State(state): State<AppState>,
+    Path(shop_id): Path<Uuid>,
+) -> Result<Json<ShopOpenStatusDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let shop_row: Option<(bool, String)> =
+        sqlx::query_as("SELECT is_vacation_mode, status FROM shops WHERE id = $1")
+            .bind(shop_id)
+            .fetch_optional(&pool)
+            .await?;
+    let (is_vacation_mode, shop_status) =
+        shop_row.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    let holiday: Option<String> = sqlx::query_scalar(
+        "SELECT label FROM shop_holidays WHERE shop_id = $1 AND holiday_date = CURRENT_DATE LIMIT 1",
+    )
+    .bind(shop_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    let today_closed: Option<bool> = sqlx::query_scalar(
+        "SELECT is_closed FROM shop_operating_hours WHERE shop_id = $1 AND day_of_week = EXTRACT(DOW FROM NOW())::INT LIMIT 1",
+    )
+    .bind(shop_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    let (is_open_now, status_reason) = if shop_status != "active" {
+        (false, format!("shop_status_{shop_status}"))
+    } else if is_vacation_mode {
+        (false, "vacation_mode".to_string())
+    } else if holiday.is_some() {
+        (false, "shop_holiday".to_string())
+    } else if today_closed == Some(true) {
+        (false, "closed_today".to_string())
+    } else {
+        (true, "open".to_string())
+    };
+
+    Ok(Json(ShopOpenStatusDto {
+        shop_id,
+        is_open_now,
+        status_reason,
+        today_holiday_label: holiday,
+        is_vacation_mode,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ReorderPlanItemDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub current_stock: i32,
+    pub low_stock_threshold: i32,
+    pub units_sold_30d: i64,
+    pub daily_velocity: f64,
+    pub suggested_reorder_qty: i64,
+    pub urgency: String,
+}
+
+pub async fn get_seller_reorder_plan(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ReorderPlanItemDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ReorderPlanItemDto>(
+        r#"
+        WITH sales AS (
+            SELECT oi.product_id, COALESCE(SUM(oi.quantity), 0)::BIGINT AS units_30d
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE o.status IN ('paid', 'processing', 'shipped', 'delivered')
+              AND o.created_at >= NOW() - INTERVAL '30 days'
+            GROUP BY oi.product_id
+        )
+        SELECT
+            p.id AS product_id,
+            p.title,
+            p.stock AS current_stock,
+            p.low_stock_threshold,
+            COALESCE(sa.units_30d, 0)::BIGINT AS units_sold_30d,
+            ROUND((COALESCE(sa.units_30d, 0)::NUMERIC / 30.0), 2)::FLOAT8 AS daily_velocity,
+            GREATEST(0, GREATEST(COALESCE(sa.units_30d, 0), p.low_stock_threshold * 2) - p.stock)::BIGINT AS suggested_reorder_qty,
+            CASE
+                WHEN p.stock <= 0 THEN 'critical'
+                WHEN p.stock <= p.low_stock_threshold THEN 'soon'
+                ELSE 'healthy'
+            END AS urgency
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        LEFT JOIN sales sa ON sa.product_id = p.id
+        WHERE p.is_active = TRUE
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        ORDER BY
+            CASE WHEN p.stock <= 0 THEN 0 WHEN p.stock <= p.low_stock_threshold THEN 1 ELSE 2 END ASC,
+            suggested_reorder_qty DESC
+        LIMIT 30
         "#,
     )
     .bind(auth.user_id)
