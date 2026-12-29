@@ -139,6 +139,73 @@ export function OrdersAddressesView({ token }: Props) {
   })
 
   const [giftDrafts, setGiftDrafts] = useState<Record<string, string>>({})
+  const [giftRecName, setGiftRecName] = useState('')
+  const [giftRecRel, setGiftRecRel] = useState('')
+  const [giftRecOccasion, setGiftRecOccasion] = useState('')
+
+  const giftRecipients = useQuery({
+    queryKey: ['buyer-gift-recipients', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          id: string
+          recipient_name: string
+          relationship: string
+          occasion_label: string
+          default_note: string
+        }[]
+      >('/api/v1/account/gift-recipients', { token }),
+  })
+
+  const addGiftRecipient = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/account/gift-recipients', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          recipient_name: giftRecName.trim(),
+          relationship: giftRecRel.trim(),
+          occasion_label: giftRecOccasion.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      setGiftRecName('')
+      setGiftRecRel('')
+      setGiftRecOccasion('')
+      notifyToast({ title: 'Gift Recipient Saved' })
+      void queryClient.invalidateQueries({ queryKey: ['buyer-gift-recipients'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Save Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const deleteGiftRecipient = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<void>(`/api/v1/account/gift-recipients/${id}`, { method: 'DELETE', token }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['buyer-gift-recipients'] })
+    },
+  })
+
+  const checkDeliveryProof = useMutation({
+    mutationFn: (orderId: string) =>
+      apiRequest<{
+        order_id: string
+        photo_url: string
+        recipient_name: string
+        delivered_note: string
+      } | null>(`/api/v1/orders/${orderId}/delivery-proof`, { token }),
+    onSuccess: (proof) => {
+      if (!proof) {
+        notifyToast({ title: 'No Delivery Proof Yet', subtitle: 'Courier has not uploaded a photo.', tone: 'info' })
+      } else {
+        notifyToast({
+          title: `Delivered to ${proof.recipient_name || 'Recipient'}`,
+          subtitle: `${proof.delivered_note || 'Parcel verified'} · ${proof.photo_url}`,
+        })
+      }
+    },
+  })
 
   const saveGiftMessage = useMutation({
     mutationFn: ({ orderId, message }: { orderId: string; message: string }) =>
@@ -805,6 +872,13 @@ export function OrdersAddressesView({ token }: Props) {
                     />
                     <button
                       type="button"
+                      onClick={() => checkDeliveryProof.mutate(order.id)}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-sky-300 hover:border-sky-500"
+                    >
+                      Delivery Proof
+                    </button>
+                    <button
+                      type="button"
                       onClick={() =>
                         submitReturn.mutate({
                           orderId: order.id,
@@ -942,6 +1016,62 @@ export function OrdersAddressesView({ token }: Props) {
         </form>
 
         <div className="mt-6 space-y-3 border-t border-slate-800 pt-5">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs space-y-2">
+            <p className="font-semibold text-pink-300">
+              Saved Gift Recipients ({giftRecipients.data?.length ?? 0})
+            </p>
+            {giftRecipients.data && giftRecipients.data.length > 0 && (
+              <ul className="space-y-1">
+                {giftRecipients.data.map((g) => (
+                  <li
+                    key={g.id}
+                    className="flex items-center justify-between rounded bg-slate-900 px-2.5 py-1"
+                  >
+                    <span>
+                      <strong className="text-slate-200">{g.recipient_name}</strong>
+                      {g.relationship ? ` (${g.relationship})` : ''}
+                      {g.occasion_label ? ` · ${g.occasion_label}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => deleteGiftRecipient.mutate(g.id)}
+                      className="text-[11px] text-slate-500 hover:text-rose-400"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-wrap gap-1.5">
+              <input
+                value={giftRecName}
+                onChange={(e) => setGiftRecName(e.target.value)}
+                placeholder="Recipient name"
+                className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={giftRecRel}
+                onChange={(e) => setGiftRecRel(e.target.value)}
+                placeholder="Relationship"
+                className="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={giftRecOccasion}
+                onChange={(e) => setGiftRecOccasion(e.target.value)}
+                placeholder="Occasion"
+                className="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={giftRecName.trim().length < 2 || addGiftRecipient.isPending}
+                onClick={() => addGiftRecipient.mutate()}
+                className="rounded bg-pink-500 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+              >
+                Save
+              </button>
+            </div>
+          </div>
           {buyAgain.data && buyAgain.data.length > 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs space-y-2">
               <p className="font-semibold text-sky-300">

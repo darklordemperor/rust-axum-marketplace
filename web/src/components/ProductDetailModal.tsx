@@ -306,6 +306,29 @@ export function ProductDetailModal({
       ),
   })
 
+  const shippingAttrs = useQuery({
+    queryKey: ['product-shipping-attrs', product.id],
+    queryFn: () =>
+      apiRequest<{
+        product_id: string
+        is_fragile: boolean
+        requires_cold_chain: boolean
+        max_stack_units: number
+        handling_notes: string
+      }>(`/api/v1/products/${product.id}/shipping-attributes`),
+  })
+
+  const safetyNotice = useQuery({
+    queryKey: ['product-safety-notice', product.id],
+    queryFn: () =>
+      apiRequest<{
+        product_id: string
+        severity: 'info' | 'warning' | 'recall'
+        headline: string
+        details: string
+      } | null>(`/api/v1/products/${product.id}/safety-notice`),
+  })
+
   const reportListingIssue = useMutation({
     mutationFn: () =>
       apiRequest(`/api/v1/products/${product.id}/report-listing`, {
@@ -555,6 +578,52 @@ export function ProductDetailModal({
             </ul>
           </div>
         )}
+
+        {safetyNotice.data && (
+          <div
+            className={`mb-4 rounded-xl border p-3 text-xs ${
+              safetyNotice.data.severity === 'recall'
+                ? 'border-rose-500/60 bg-rose-950/50 text-rose-200'
+                : safetyNotice.data.severity === 'warning'
+                  ? 'border-amber-500/60 bg-amber-950/40 text-amber-200'
+                  : 'border-sky-500/50 bg-sky-950/40 text-sky-200'
+            }`}
+          >
+            <p className="font-semibold uppercase tracking-wide">
+              Safety Notice ({safetyNotice.data.severity}): {safetyNotice.data.headline}
+            </p>
+            {safetyNotice.data.details && (
+              <p className="mt-1 opacity-90">{safetyNotice.data.details}</p>
+            )}
+          </div>
+        )}
+
+        {shippingAttrs.data &&
+          (shippingAttrs.data.is_fragile ||
+            shippingAttrs.data.requires_cold_chain ||
+            shippingAttrs.data.handling_notes) && (
+            <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 font-mono text-[11px]">
+              <span className="font-sans font-semibold text-slate-300">Fulfillment Care:</span>
+              {shippingAttrs.data.is_fragile && (
+                <span className="rounded bg-amber-500/20 px-2 py-0.5 text-amber-300">
+                  ⚠ Fragile
+                </span>
+              )}
+              {shippingAttrs.data.requires_cold_chain && (
+                <span className="rounded bg-sky-500/20 px-2 py-0.5 text-sky-300">
+                  ❄ Cold-Chain Required
+                </span>
+              )}
+              <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">
+                Max Stack: {shippingAttrs.data.max_stack_units}
+              </span>
+              {shippingAttrs.data.handling_notes && (
+                <span className="font-sans text-slate-400">
+                  {shippingAttrs.data.handling_notes}
+                </span>
+              )}
+            </div>
+          )}
 
         {boxContents.data && boxContents.data.length > 0 && (
           <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">

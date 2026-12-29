@@ -917,6 +917,61 @@ export function SellerConsoleView({ token }: Props) {
       notifyToast({ title: 'Duplicate Failed', subtitle: e.message, tone: 'error' }),
   })
 
+  const cancelReasons = useQuery({
+    queryKey: ['seller-cancel-reasons', token],
+    queryFn: () =>
+      apiRequest<{ reason_code: string; order_count: number; cancelled_gmv_cents: number }[]>(
+        '/api/v1/seller/analytics/cancellation-reasons',
+        { token },
+      ),
+  })
+
+  const [isFragileDraft, setIsFragileDraft] = useState(false)
+  const [coldChainDraft, setColdChainDraft] = useState(false)
+  const [handlingNoteDraft, setHandlingNoteDraft] = useState('')
+  const saveShippingAttrs = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/shipping-attributes`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({
+          is_fragile: isFragileDraft,
+          requires_cold_chain: coldChainDraft,
+          max_stack_units: isFragileDraft ? 3 : 10,
+          handling_notes: handlingNoteDraft.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      notifyToast({ title: 'Shipping Care Attributes Saved' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Shipping Attrs Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const [pickupBranch, setPickupBranch] = useState('')
+  const [pickupAddr, setPickupAddr] = useState('')
+  const [pickupPhone, setPickupPhone] = useState('')
+  const addPickupPoint = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/shops/${activeShopId}/pickup-points`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          branch_name: pickupBranch.trim(),
+          address: pickupAddr.trim(),
+          contact_phone: pickupPhone.trim(),
+        }),
+      }),
+    onSuccess: () => {
+      setPickupBranch('')
+      setPickupAddr('')
+      setPickupPhone('')
+      notifyToast({ title: 'Self-Pickup Branch Added' })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Pickup Point Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2929,6 +2984,82 @@ export function SellerConsoleView({ token }: Props) {
                 className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
               >
                 Save Dimensions
+              </button>
+            </div>
+          )}
+          {cancelReasons.data && cancelReasons.data.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-rose-300">
+              <span>30d Cancellations:</span>
+              {cancelReasons.data.slice(0, 4).map((c) => (
+                <span key={c.reason_code} className="rounded bg-rose-950/40 px-2 py-0.5">
+                  {c.reason_code}: {c.order_count} ({(c.cancelled_gmv_cents / 100).toLocaleString()} THB)
+                </span>
+              ))}
+            </div>
+          )}
+          {activeTargetProductId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Fulfillment Care:</span>
+              <label className="flex items-center gap-1 text-[11px] text-amber-300">
+                <input
+                  type="checkbox"
+                  checked={isFragileDraft}
+                  onChange={(e) => setIsFragileDraft(e.target.checked)}
+                />
+                Fragile
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-sky-300">
+                <input
+                  type="checkbox"
+                  checked={coldChainDraft}
+                  onChange={(e) => setColdChainDraft(e.target.checked)}
+                />
+                Cold-Chain
+              </label>
+              <input
+                value={handlingNoteDraft}
+                onChange={(e) => setHandlingNoteDraft(e.target.value)}
+                placeholder="Handling note..."
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={saveShippingAttrs.isPending}
+                onClick={() => saveShippingAttrs.mutate()}
+                className="rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950"
+              >
+                Save Care
+              </button>
+            </div>
+          )}
+          {activeShopId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Add Pickup Point:</span>
+              <input
+                value={pickupBranch}
+                onChange={(e) => setPickupBranch(e.target.value)}
+                placeholder="Branch name"
+                className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={pickupAddr}
+                onChange={(e) => setPickupAddr(e.target.value)}
+                placeholder="Branch address..."
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px]"
+              />
+              <input
+                value={pickupPhone}
+                onChange={(e) => setPickupPhone(e.target.value)}
+                placeholder="Phone"
+                className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!pickupBranch.trim() || !pickupAddr.trim() || addPickupPoint.isPending}
+                onClick={() => addPickupPoint.mutate()}
+                className="rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Add Branch
               </button>
             </div>
           )}

@@ -504,6 +504,22 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
     retry: false,
   })
 
+  const autovacuumPressure = useQuery({
+    queryKey: ['admin-db-autovacuum-pressure', token],
+    queryFn: () =>
+      apiRequest<
+        {
+          table_name: string
+          n_live_tup: number
+          n_dead_tup: number
+          dead_tuple_pct: number
+          autovacuum_count: number
+        }[]
+      >('/api/v1/admin/infra/db-autovacuum-pressure', { token }),
+    enabled: Boolean(token) && isSellerOrAdmin,
+    retry: false,
+  })
+
   const resetRouteStats = useMutation({
     mutationFn: () =>
       apiRequest<{ cleared_routes: number }>('/api/v1/admin/infra/reset-route-stats', {
@@ -1123,6 +1139,13 @@ export function InfraNotificationsView({ token, isSellerOrAdmin, health }: Props
               {roleDist.data && (
                 <span className="font-mono text-violet-300">
                   Roles: {roleDist.data.roles.map((r) => `${r.role}:${r.count}`).join(' / ')}
+                </span>
+              )}
+              {autovacuumPressure.data && autovacuumPressure.data.length > 0 && (
+                <span className="font-mono text-amber-300">
+                  Autovacuum Top: {autovacuumPressure.data[0].table_name} (dead{' '}
+                  {autovacuumPressure.data[0].n_dead_tup} / {autovacuumPressure.data[0].dead_tuple_pct}
+                  %)
                 </span>
               )}
               {isSellerOrAdmin && (
