@@ -22,6 +22,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/products/{id}/reviews",
             get(list_product_reviews).post(upsert_product_review),
         )
+        .route(
+            "/api/v1/products/{id}/reviews/photos",
+            get(list_product_review_photos),
+        )
+        .route("/api/v1/reviews/{id}/photos", post(add_review_photo))
         .route("/api/v1/seller/reviews", get(list_seller_reviews))
         .route("/api/v1/seller/reviews/{id}/reply", post(reply_to_review))
         .route(
@@ -456,4 +461,86 @@ pub async fn pin_review(
     .await?;
 
     Ok(Json(review))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddReviewPhotoRequest {
+    pub image_url: String,
+    #[serde(default)]
+    pub caption: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ReviewPhotoDto {
+    pub id: Uuid,
+    pub review_id: Uuid,
+    pub image_url: String,
+    pub caption: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn add_review_photo(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(review_id): Path<Uuid>,
+    Json(payload): Json<AddReviewPhotoRequest>,
+) -> Result<(StatusCode, Json<ReviewPhotoDto>), AppError> {
+    let url = payload.image_url.trim().to_string();
+    if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with('/')) {
+        return Err(AppError::BadRequest(
+            "image_url must be a valid http(s) or relative path".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let buyer_id: Option<Uuid> = sqlx::query_scalar("SELECT buyer_id FROM reviews WHERE id = $1")
+        .bind(review_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner = buyer_id.ok_or_else(|| AppError::NotFound("review not found".to_string()))?;
+    if owner != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you can only add photos to your own review".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ReviewPhotoDto>(
+        "INSERT INTO review_photos (id, review_id, image_url, caption) VALUES ($1, $2, $3, $4) RETURNING id, review_id, image_url, caption, created_at",
+    )
+    .bind(Uuid::now_v7())
+    .bind(review_id)
+    .bind(&url)
+    .bind(payload.caption.trim().chars().take(160).collect::<String>())
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn list_product_review_photos(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ReviewPhotoDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ReviewPhotoDto>(
+        r#"
+        SELECT rp.id, rp.review_id, rp.image_url, rp.caption, rp.created_at
+        FROM review_photos rp
+        JOIN reviews r ON r.id = rp.review_id
+        WHERE r.product_id = $1
+        ORDER BY rp.created_at DESC
+        LIMIT 24
+        "#,
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
