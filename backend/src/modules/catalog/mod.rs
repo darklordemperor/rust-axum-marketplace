@@ -243,6 +243,23 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/analytics/catalog-coverage",
             get(get_seller_catalog_coverage),
         )
+        // Batch 44: Shipping & Handling Attributes + Product Safety Notice
+        .route(
+            "/api/v1/products/{id}/shipping-attributes",
+            get(get_product_shipping_attributes),
+        )
+        .route(
+            "/api/v1/seller/products/{id}/shipping-attributes",
+            patch(update_product_shipping_attributes),
+        )
+        .route(
+            "/api/v1/products/{id}/safety-notice",
+            get(get_product_safety_notice),
+        )
+        .route(
+            "/api/v1/admin/products/{id}/safety-notice",
+            axum::routing::put(upsert_product_safety_notice),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -269,6 +286,8 @@ pub struct ProductListQuery {
     pub brand: Option<String>,
     pub min_warranty_months: Option<i32>,
     pub has_highlights: Option<bool>,
+    pub min_stock: Option<i32>,
+    pub exclude_fragile: Option<bool>,
     pub sort: Option<String>,
 }
 
@@ -505,6 +524,7 @@ pub async fn list_products(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase());
     let has_highlights_only = query.has_highlights.unwrap_or(false);
+    let exclude_fragile_only = query.exclude_fragile.unwrap_or(false);
     let is_default_query = page == 1
         && page_size == 20
         && query.cursor.is_none()
@@ -520,6 +540,8 @@ pub async fn list_products(
         && clean_brand.is_none()
         && query.min_warranty_months.is_none()
         && !has_highlights_only
+        && query.min_stock.is_none()
+        && !exclude_fragile_only
         && sort == "newest";
 
     if is_default_query {
@@ -643,8 +665,10 @@ pub async fn list_products(
           AND ($12::text IS NULL OR LOWER(brand_name) = $12)
           AND ($13::int IS NULL OR warranty_months >= $13)
           AND ($14::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_highlights h WHERE h.product_id = products.id))
+          AND ($15::int IS NULL OR stock >= $15)
+          AND ($16::bool IS NOT TRUE OR is_fragile = FALSE)
         ORDER BY {order_clause}
-        LIMIT $15 OFFSET $16
+        LIMIT $17 OFFSET $18
         "#
     );
 
@@ -664,6 +688,8 @@ pub async fn list_products(
         .bind(&clean_brand)
         .bind(query.min_warranty_months)
         .bind(has_highlights_only)
+        .bind(query.min_stock)
+        .bind(exclude_fragile_only)
         .bind(page_size + 1)
         .bind(effective_offset)
         .fetch_all(pool)
@@ -697,6 +723,8 @@ pub async fn list_products(
           AND ($11::text IS NULL OR LOWER(brand_name) = $11)
           AND ($12::int IS NULL OR warranty_months >= $12)
           AND ($13::bool IS NOT TRUE OR EXISTS (SELECT 1 FROM product_highlights h WHERE h.product_id = products.id))
+          AND ($14::int IS NULL OR stock >= $14)
+          AND ($15::bool IS NOT TRUE OR is_fragile = FALSE)
         "#,
     )
     .bind(&raw_q)
@@ -712,6 +740,8 @@ pub async fn list_products(
     .bind(&clean_brand)
     .bind(query.min_warranty_months)
     .bind(has_highlights_only)
+    .bind(query.min_stock)
+    .bind(exclude_fragile_only)
     .fetch_one(pool)
     .await?;
 
@@ -5465,4 +5495,202 @@ pub async fn get_seller_catalog_coverage(
         highlights_pct,
         accessories_pct,
     }))
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ProductShippingAttributesDto {
+    pub product_id: Uuid,
+    pub is_fragile: bool,
+    pub requires_cold_chain: bool,
+    pub max_stack_units: i32,
+    pub handling_notes: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateShippingAttributesRequest {
+    pub is_fragile: bool,
+    pub requires_cold_chain: bool,
+    #[serde(default = "default_max_stack")]
+    pub max_stack_units: i32,
+    #[serde(default)]
+    pub handling_notes: String,
+}
+
+fn default_max_stack() -> i32 {
+    10
+}
+
+pub async fn get_product_shipping_attributes(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<ProductShippingAttributesDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, ProductShippingAttributesDto>(
+        "SELECT id AS product_id, is_fragile, requires_cold_chain, max_stack_units, handling_notes FROM products WHERE id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    Ok(Json(row))
+}
+
+pub async fn update_product_shipping_attributes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpdateShippingAttributesRequest>,
+) -> Result<Json<ProductShippingAttributesDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.max_stack_units < 1 || payload.max_stack_units > 500 {
+        return Err(AppError::BadRequest(
+            "max_stack_units must be between 1 and 500".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductShippingAttributesDto>(
+        r#"
+        UPDATE products
+        SET is_fragile = $1,
+            requires_cold_chain = $2,
+            max_stack_units = $3,
+            handling_notes = $4,
+            updated_at = NOW()
+        WHERE id = $5
+        RETURNING id AS product_id, is_fragile, requires_cold_chain, max_stack_units, handling_notes
+        "#,
+    )
+    .bind(payload.is_fragile)
+    .bind(payload.requires_cold_chain)
+    .bind(payload.max_stack_units)
+    .bind(payload.handling_notes.trim().chars().take(240).collect::<String>())
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ProductSafetyNoticeDto {
+    pub product_id: Uuid,
+    pub severity: String,
+    pub headline: String,
+    pub details: String,
+    pub is_active: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertSafetyNoticeRequest {
+    pub severity: String,
+    pub headline: String,
+    #[serde(default)]
+    pub details: String,
+    #[serde(default = "default_active_true")]
+    pub is_active: bool,
+}
+
+fn default_active_true() -> bool {
+    true
+}
+
+pub async fn get_product_safety_notice(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Option<ProductSafetyNoticeDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, ProductSafetyNoticeDto>(
+        "SELECT product_id, severity, headline, details, is_active, updated_at FROM product_safety_notices WHERE product_id = $1 AND is_active = TRUE",
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(Json(row))
+}
+
+pub async fn upsert_product_safety_notice(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertSafetyNoticeRequest>,
+) -> Result<Json<ProductSafetyNoticeDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let sev = payload.severity.trim().to_lowercase();
+    if !matches!(sev.as_str(), "info" | "warning" | "recall") {
+        return Err(AppError::BadRequest(
+            "severity must be info, warning, or recall".to_string(),
+        ));
+    }
+    let headline = payload.headline.trim();
+    if headline.len() < 4 {
+        return Err(AppError::BadRequest(
+            "headline must be at least 4 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductSafetyNoticeDto>(
+        r#"
+        INSERT INTO product_safety_notices (product_id, severity, headline, details, is_active, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (product_id)
+        DO UPDATE SET severity = EXCLUDED.severity,
+                      headline = EXCLUDED.headline,
+                      details = EXCLUDED.details,
+                      is_active = EXCLUDED.is_active,
+                      updated_at = NOW()
+        RETURNING product_id, severity, headline, details, is_active, updated_at
+        "#,
+    )
+    .bind(product_id)
+    .bind(&sev)
+    .bind(headline.chars().take(160).collect::<String>())
+    .bind(payload.details.trim().chars().take(500).collect::<String>())
+    .bind(payload.is_active)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
 }

@@ -77,6 +77,14 @@ pub fn router() -> Router<AppState> {
             get(list_addresses).post(create_address),
         )
         .route("/api/v1/addresses/{id}", delete(delete_address))
+        .route(
+            "/api/v1/account/gift-recipients",
+            get(list_gift_recipients).post(create_gift_recipient),
+        )
+        .route(
+            "/api/v1/account/gift-recipients/{id}",
+            delete(delete_gift_recipient),
+        )
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1997,6 +2005,99 @@ pub async fn delete_size_profile(
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     sqlx::query("DELETE FROM user_size_profiles WHERE user_id = $1")
+        .bind(auth.user_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct GiftRecipientDto {
+    pub id: Uuid,
+    pub recipient_name: String,
+    pub relationship: String,
+    pub occasion_label: String,
+    pub default_note: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateGiftRecipientRequest {
+    pub recipient_name: String,
+    #[serde(default)]
+    pub relationship: String,
+    #[serde(default)]
+    pub occasion_label: String,
+    #[serde(default)]
+    pub default_note: String,
+}
+
+pub async fn list_gift_recipients(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<GiftRecipientDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, GiftRecipientDto>(
+        "SELECT id, recipient_name, relationship, occasion_label, default_note, created_at FROM buyer_gift_recipients WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_gift_recipient(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateGiftRecipientRequest>,
+) -> Result<(StatusCode, Json<GiftRecipientDto>), AppError> {
+    let name = payload.recipient_name.trim();
+    if name.len() < 2 {
+        return Err(AppError::BadRequest(
+            "recipient_name must be at least 2 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let dto = sqlx::query_as::<_, GiftRecipientDto>(
+        r#"
+        INSERT INTO buyer_gift_recipients (id, user_id, recipient_name, relationship, occasion_label, default_note)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id, recipient_name, relationship, occasion_label, default_note, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(name.chars().take(100).collect::<String>())
+    .bind(payload.relationship.trim().chars().take(60).collect::<String>())
+    .bind(payload.occasion_label.trim().chars().take(60).collect::<String>())
+    .bind(payload.default_note.trim().chars().take(200).collect::<String>())
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_gift_recipient(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(recipient_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM buyer_gift_recipients WHERE id = $1 AND user_id = $2")
+        .bind(recipient_id)
         .bind(auth.user_id)
         .execute(pool)
         .await?;

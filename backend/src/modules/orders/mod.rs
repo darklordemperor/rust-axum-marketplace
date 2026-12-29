@@ -81,6 +81,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/seller/orders/{id}/packing-check",
             get(get_packing_check).put(upsert_packing_check),
         )
+        .route(
+            "/api/v1/seller/orders/{id}/delivery-proof",
+            post(record_delivery_proof),
+        )
+        .route(
+            "/api/v1/orders/{id}/delivery-proof",
+            get(get_order_delivery_proof),
+        )
         .route("/api/v1/seller/returns/{id}", patch(resolve_return_request))
 }
 
@@ -2117,6 +2125,11 @@ pub async fn update_seller_order_note(
     }))
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CancelOrderRequest {
+    pub reason_code: Option<String>,
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/orders/{id}/cancel",
@@ -2128,7 +2141,18 @@ pub async fn cancel_my_order(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(order_id): Path<Uuid>,
+    payload: Option<Json<CancelOrderRequest>>,
 ) -> Result<Json<OrderDto>, AppError> {
+    let cancel_reason_code = payload
+        .and_then(|Json(p)| p.reason_code)
+        .map(|s| s.trim().to_lowercase())
+        .filter(|code| {
+            matches!(
+                code.as_str(),
+                "changed_mind" | "wrong_address" | "out_of_stock" | "delivery_delay" | "other"
+            )
+        })
+        .unwrap_or_default();
     let pool = state
         .db
         .as_ref()
@@ -2186,8 +2210,9 @@ pub async fn cancel_my_order(
         .await?;
     }
 
-    sqlx::query("UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1")
+    sqlx::query("UPDATE orders SET status = 'cancelled', cancel_reason_code = $2, updated_at = NOW() WHERE id = $1")
         .bind(order_id)
+        .bind(&cancel_reason_code)
         .execute(&mut *tx)
         .await?;
 
@@ -4058,4 +4083,112 @@ pub async fn get_buyer_summary_stats(
         total_reviews,
         wishlist_count,
     }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RecordDeliveryProofRequest {
+    pub photo_url: String,
+    #[serde(default)]
+    pub recipient_name: String,
+    #[serde(default)]
+    pub delivered_note: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DeliveryProofDto {
+    pub order_id: Uuid,
+    pub photo_url: String,
+    pub recipient_name: String,
+    pub delivered_note: String,
+    pub recorded_at: DateTime<Utc>,
+}
+
+pub async fn record_delivery_proof(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<RecordDeliveryProofRequest>,
+) -> Result<(StatusCode, Json<DeliveryProofDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let url = payload.photo_url.trim().to_string();
+    if url.is_empty()
+        || (!url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with('/'))
+    {
+        return Err(AppError::BadRequest(
+            "photo_url must be a valid http(s) or relative URL".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own the shop for this order".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, DeliveryProofDto>(
+        r#"
+        INSERT INTO order_delivery_proofs (order_id, photo_url, recipient_name, delivered_note, recorded_by, recorded_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (order_id)
+        DO UPDATE SET photo_url = EXCLUDED.photo_url,
+                      recipient_name = EXCLUDED.recipient_name,
+                      delivered_note = EXCLUDED.delivered_note,
+                      recorded_by = EXCLUDED.recorded_by,
+                      recorded_at = NOW()
+        RETURNING order_id, photo_url, recipient_name, delivered_note, recorded_at
+        "#,
+    )
+    .bind(order_id)
+    .bind(&url)
+    .bind(payload.recipient_name.trim().chars().take(120).collect::<String>())
+    .bind(payload.delivered_note.trim().chars().take(240).collect::<String>())
+    .bind(auth.user_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn get_order_delivery_proof(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<Option<DeliveryProofDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let access: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT o.buyer_id, s.owner_id FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?;
+    let (buyer_id, shop_owner_id) =
+        access.ok_or_else(|| AppError::NotFound("order not found".to_string()))?;
+    if buyer_id != auth.user_id && shop_owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "not authorized to view delivery proof for this order".to_string(),
+        ));
+    }
+
+    let proof = sqlx::query_as::<_, DeliveryProofDto>(
+        "SELECT order_id, photo_url, recipient_name, delivered_note, recorded_at FROM order_delivery_proofs WHERE order_id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(Json(proof))
 }

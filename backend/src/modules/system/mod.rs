@@ -101,6 +101,10 @@ pub fn router() -> Router<AppState> {
             get(admin_infra_health_digest),
         )
         .route(
+            "/api/v1/admin/infra/db-autovacuum-pressure",
+            get(admin_db_autovacuum_pressure),
+        )
+        .route(
             "/api/v1/admin/security/rate-limit-policy",
             get(admin_rate_limit_policy),
         )
@@ -2454,4 +2458,45 @@ pub async fn admin_rate_limit_policy(
         login_lockout_window_secs: 900,
         webhook_replay_window_secs: 600,
     }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TableAutovacuumPressureDto {
+    pub table_name: String,
+    pub n_live_tup: i64,
+    pub n_dead_tup: i64,
+    pub dead_tuple_pct: f64,
+    pub autovacuum_count: i64,
+    pub last_autovacuum: Option<DateTime<Utc>>,
+}
+
+pub async fn admin_db_autovacuum_pressure(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TableAutovacuumPressureDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TableAutovacuumPressureDto>(
+        r#"
+        SELECT
+            relname::TEXT AS table_name,
+            COALESCE(n_live_tup, 0)::BIGINT AS n_live_tup,
+            COALESCE(n_dead_tup, 0)::BIGINT AS n_dead_tup,
+            COALESCE(ROUND(100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0), 2)::FLOAT8, 0.0) AS dead_tuple_pct,
+            COALESCE(autovacuum_count, 0)::BIGINT AS autovacuum_count,
+            last_autovacuum
+        FROM pg_stat_user_tables
+        ORDER BY n_dead_tup DESC, n_live_tup DESC
+        LIMIT 20
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

@@ -31,6 +31,18 @@ pub fn router() -> Router<AppState> {
             get(list_shop_hours).put(upsert_shop_hours),
         )
         .route("/api/v1/shops/{id}/pickup-points", get(list_pickup_points).post(create_pickup_point))
+        .route(
+            "/api/v1/seller/shops/{id}/pickup-points",
+            post(create_pickup_point),
+        )
+        .route(
+            "/api/v1/seller/shops/{id}/pickup-points/{point_id}",
+            axum::routing::delete(delete_pickup_point),
+        )
+        .route(
+            "/api/v1/seller/analytics/cancellation-reasons",
+            get(get_seller_cancellation_reasons),
+        )
         .route("/api/v1/shops/{id}/trust-score", get(get_shop_trust_score))
         .route("/api/v1/shops/{id}/posts", get(list_shop_posts).post(create_shop_post))
         .route("/api/v1/shops/{id}/reviews", get(list_shop_reviews).post(upsert_shop_review))
@@ -1593,6 +1605,7 @@ pub struct PickupPointDto {
     pub branch_name: String,
     pub address: String,
     pub opening_hours: String,
+    pub contact_phone: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1601,6 +1614,8 @@ pub struct CreatePickupPointRequest {
     pub address: String,
     #[serde(default = "default_pickup_hours")]
     pub opening_hours: String,
+    #[serde(default)]
+    pub contact_phone: String,
 }
 
 fn default_pickup_hours() -> String {
@@ -1616,7 +1631,7 @@ pub async fn list_pickup_points(
         .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
 
     let rows = sqlx::query_as::<_, PickupPointDto>(
-        "SELECT id, shop_id, branch_name, address, opening_hours FROM shop_pickup_points WHERE shop_id = $1 ORDER BY created_at DESC",
+        "SELECT id, shop_id, branch_name, address, opening_hours, contact_phone FROM shop_pickup_points WHERE shop_id = $1 ORDER BY created_at DESC",
     )
     .bind(shop_id)
     .fetch_all(&pool)
@@ -1647,17 +1662,86 @@ pub async fn create_pickup_point(
     }
 
     let dto = sqlx::query_as::<_, PickupPointDto>(
-        "INSERT INTO shop_pickup_points (id, shop_id, branch_name, address, opening_hours) VALUES ($1, $2, $3, $4, $5) RETURNING id, shop_id, branch_name, address, opening_hours",
+        "INSERT INTO shop_pickup_points (id, shop_id, branch_name, address, opening_hours, contact_phone) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, shop_id, branch_name, address, opening_hours, contact_phone",
     )
     .bind(Uuid::now_v7())
     .bind(shop_id)
     .bind(payload.branch_name.trim())
     .bind(payload.address.trim())
     .bind(payload.opening_hours.trim())
+    .bind(payload.contact_phone.trim().chars().take(40).collect::<String>())
     .fetch_one(pool)
     .await?;
 
     Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_pickup_point(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((shop_id, point_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    sqlx::query("DELETE FROM shop_pickup_points WHERE id = $1 AND shop_id = $2")
+        .bind(point_id)
+        .bind(shop_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct CancellationReasonStatDto {
+    pub reason_code: String,
+    pub order_count: i64,
+    pub cancelled_gmv_cents: i64,
+}
+
+pub async fn get_seller_cancellation_reasons(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<CancellationReasonStatDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, CancellationReasonStatDto>(
+        r#"
+        SELECT
+            CASE WHEN COALESCE(TRIM(o.cancel_reason_code), '') = '' THEN 'unspecified' ELSE o.cancel_reason_code END AS reason_code,
+            COUNT(*)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS cancelled_gmv_cents
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status = 'cancelled'
+          AND o.created_at >= NOW() - INTERVAL '30 days'
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY 1
+        ORDER BY order_count DESC, cancelled_gmv_cents DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
