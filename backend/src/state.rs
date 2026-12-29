@@ -6,7 +6,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use sqlx::PgPool;
 use tokio::sync::broadcast;
@@ -105,6 +105,33 @@ pub struct RouteStatDto {
     pub avg_ms: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderLabConfig {
+    pub categories: String,
+    pub product_detail: String,
+    pub shop_storefront: String,
+    pub catalog_search: String,
+    pub flash_sales: String,
+    pub orders_console: String,
+    pub isr_ttl_secs: u64,
+    pub stream_chunk_delay_ms: u64,
+}
+
+impl Default for RenderLabConfig {
+    fn default() -> Self {
+        Self {
+            categories: "isr".to_string(),
+            product_detail: "ssr".to_string(),
+            shop_storefront: "ssr".to_string(),
+            catalog_search: "html_fragment".to_string(),
+            flash_sales: "islands".to_string(),
+            orders_console: "csr".to_string(),
+            isr_ttl_secs: 60,
+            stream_chunk_delay_ms: 120,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct RuntimeMetrics {
     pub started_at: Instant,
@@ -143,6 +170,8 @@ pub struct RuntimeMetrics {
     pub webhook_nonces: RwLock<HashMap<String, Instant>>,
     pub slow_endpoints: RwLock<VecDeque<SlowEndpointSample>>,
     pub route_stats: RwLock<HashMap<String, RouteStatEntry>>,
+    pub render_lab_config: RwLock<RenderLabConfig>,
+    pub isr_html_cache: RwLock<HashMap<String, (String, String, Instant)>>,
 }
 
 impl RuntimeMetrics {
@@ -191,6 +220,8 @@ impl RuntimeMetrics {
             webhook_nonces: RwLock::new(HashMap::new()),
             slow_endpoints: RwLock::new(VecDeque::with_capacity(50)),
             route_stats: RwLock::new(HashMap::new()),
+            render_lab_config: RwLock::new(RenderLabConfig::default()),
+            isr_html_cache: RwLock::new(HashMap::new()),
         }
     }
 

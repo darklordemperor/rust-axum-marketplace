@@ -5,6 +5,7 @@ pub mod commerce;
 pub mod coupons;
 pub mod notifications;
 pub mod orders;
+pub mod render_lab;
 pub mod reviews;
 pub mod shops;
 pub mod system;
@@ -25,4 +26,5 @@ pub fn router() -> Router<AppState> {
         .merge(notifications::router())
         .merge(chat::router())
         .merge(commerce::router())
+        .merge(render_lab::router())
 }

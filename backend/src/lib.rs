@@ -151,13 +151,17 @@ async fn track_metrics(State(state): State<AppState>, req: Request, next: Next) 
 }
 
 async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let is_render_sandbox = req.uri().path().starts_with("/render/");
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(if is_render_sandbox { "SAMEORIGIN" } else { "DENY" }),
+    );
     headers.insert(
         HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("strict-origin-when-cross-origin"),
@@ -168,9 +172,11 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
     );
     headers.insert(
         HeaderName::from_static("content-security-policy"),
-        HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data: http: https:; connect-src 'self' ws: wss: http: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
-        ),
+        HeaderValue::from_static(if is_render_sandbox {
+            "default-src 'self'; img-src 'self' data: http: https:; connect-src 'self' ws: wss: http: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'self'"
+        } else {
+            "default-src 'self'; img-src 'self' data: http: https:; connect-src 'self' ws: wss: http: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+        }),
     );
     res
 }
@@ -198,6 +204,8 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
         HeaderName::from_static("x-next-cursor"),
         HeaderName::from_static("server-timing"),
         HeaderName::from_static("x-request-budget-exceeded"),
+        HeaderName::from_static("x-render-mode"),
+        HeaderName::from_static("x-cache"),
     ];
 
     if allowed_origins.iter().any(|o| o == "*") {
