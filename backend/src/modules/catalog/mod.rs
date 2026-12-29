@@ -190,6 +190,36 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/saved-searches/{id}", delete(delete_saved_search))
         .route("/api/v1/tags/popular", get(list_popular_tags))
+        // Batch 42: Product Highlights, Box Contents, Compliance, Brands, Order Limits, Listing Issues & Health Score
+        .route("/api/v1/brands", get(list_brands))
+        .route("/api/v1/products/{id}/highlights", get(list_product_highlights))
+        .route(
+            "/api/v1/seller/products/{id}/highlights",
+            axum::routing::put(upsert_product_highlights),
+        )
+        .route("/api/v1/products/{id}/box-contents", get(list_product_box_contents))
+        .route(
+            "/api/v1/seller/products/{id}/box-contents",
+            axum::routing::put(upsert_product_box_contents),
+        )
+        .route("/api/v1/products/{id}/compliance", get(get_product_compliance))
+        .route(
+            "/api/v1/seller/products/{id}/compliance",
+            patch(update_product_compliance),
+        )
+        .route(
+            "/api/v1/seller/products/{id}/order-limits",
+            patch(update_product_order_limits),
+        )
+        .route(
+            "/api/v1/products/{id}/report-listing",
+            post(report_product_listing_issue),
+        )
+        .route("/api/v1/seller/listing-issues", get(list_seller_listing_issues))
+        .route(
+            "/api/v1/seller/analytics/product-health",
+            get(get_seller_product_health),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
@@ -213,6 +243,7 @@ pub struct ProductListQuery {
     pub featured: Option<bool>,
     pub preorder: Option<bool>,
     pub tag: Option<String>,
+    pub brand: Option<String>,
     pub sort: Option<String>,
 }
 
@@ -442,6 +473,12 @@ pub async fn list_products(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase());
+    let clean_brand = query
+        .brand
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase());
     let is_default_query = page == 1
         && page_size == 20
         && query.cursor.is_none()
@@ -454,6 +491,7 @@ pub async fn list_products(
         && !featured_only
         && !preorder_only
         && clean_tag.is_none()
+        && clean_brand.is_none()
         && sort == "newest";
 
     if is_default_query {
@@ -574,8 +612,9 @@ pub async fn list_products(
           AND ($9::bool IS NOT TRUE OR is_featured = TRUE)
           AND ($10::text IS NULL OR EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = products.id AND pt.tag = $10))
           AND ($11::bool IS NOT TRUE OR is_preorder = TRUE)
+          AND ($12::text IS NULL OR LOWER(brand_name) = $12)
         ORDER BY {order_clause}
-        LIMIT $12 OFFSET $13
+        LIMIT $13 OFFSET $14
         "#
     );
 
@@ -592,6 +631,7 @@ pub async fn list_products(
         .bind(featured_only)
         .bind(&clean_tag)
         .bind(preorder_only)
+        .bind(&clean_brand)
         .bind(page_size + 1)
         .bind(effective_offset)
         .fetch_all(pool)
@@ -622,6 +662,7 @@ pub async fn list_products(
           AND ($8::bool IS NOT TRUE OR is_featured = TRUE)
           AND ($9::text IS NULL OR EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = products.id AND pt.tag = $9))
           AND ($10::bool IS NOT TRUE OR is_preorder = TRUE)
+          AND ($11::text IS NULL OR LOWER(brand_name) = $11)
         "#,
     )
     .bind(&raw_q)
@@ -634,6 +675,7 @@ pub async fn list_products(
     .bind(featured_only)
     .bind(&clean_tag)
     .bind(preorder_only)
+    .bind(&clean_brand)
     .fetch_one(pool)
     .await?;
 
@@ -4478,4 +4520,487 @@ pub async fn upsert_product_restock_eta(
     .await?;
 
     Ok(Json(dto))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct BrandSummaryDto {
+    pub brand_name: String,
+    pub product_count: i64,
+}
+
+pub async fn list_brands(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<BrandSummaryDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, BrandSummaryDto>(
+        r#"
+        SELECT brand_name, COUNT(*)::BIGINT AS product_count
+        FROM products
+        WHERE is_active = TRUE AND brand_name <> ''
+        GROUP BY brand_name
+        ORDER BY product_count DESC, brand_name ASC
+        LIMIT 50
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductHighlightDto {
+    pub id: Uuid,
+    pub bullet_text: String,
+    pub position: i32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertHighlightsRequest {
+    pub highlights: Vec<String>,
+}
+
+pub async fn list_product_highlights(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductHighlightDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductHighlightDto>(
+        "SELECT id, bullet_text, position FROM product_highlights WHERE product_id = $1 ORDER BY position ASC",
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_product_highlights(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertHighlightsRequest>,
+) -> Result<Json<Vec<ProductHighlightDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM product_highlights WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+
+    for (idx, raw) in payload.highlights.iter().take(8).enumerate() {
+        let text = raw.trim().chars().take(200).collect::<String>();
+        if text.len() < 2 {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO product_highlights (id, product_id, bullet_text, position) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(product_id)
+        .bind(&text)
+        .bind(idx as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    list_product_highlights(State(state), Path(product_id)).await
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ProductBoxItemDto {
+    pub item_name: String,
+    pub quantity: i32,
+    #[serde(default)]
+    pub position: i32,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertBoxContentsRequest {
+    pub items: Vec<ProductBoxItemDto>,
+}
+
+pub async fn list_product_box_contents(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductBoxItemDto>>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductBoxItemDto>(
+        "SELECT item_name, quantity, position FROM product_box_contents WHERE product_id = $1 ORDER BY position ASC",
+    )
+    .bind(product_id)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn upsert_product_box_contents(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpsertBoxContentsRequest>,
+) -> Result<Json<Vec<ProductBoxItemDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM product_box_contents WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&mut *tx)
+        .await?;
+
+    for (idx, it) in payload.items.iter().take(15).enumerate() {
+        let name = it.item_name.trim().chars().take(120).collect::<String>();
+        if name.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO product_box_contents (id, product_id, item_name, quantity, position) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(product_id)
+        .bind(&name)
+        .bind(it.quantity.max(1))
+        .bind(idx as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    list_product_box_contents(State(state), Path(product_id)).await
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductComplianceDto {
+    pub product_id: Uuid,
+    pub brand_name: String,
+    pub country_of_origin: String,
+    pub warranty_months: i32,
+    pub max_qty_per_order: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProductComplianceRequest {
+    #[serde(default)]
+    pub brand_name: String,
+    #[serde(default)]
+    pub country_of_origin: String,
+    #[serde(default)]
+    pub warranty_months: i32,
+}
+
+pub async fn get_product_compliance(
+    State(state): State<AppState>,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<ProductComplianceDto>, AppError> {
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, ProductComplianceDto>(
+        "SELECT id AS product_id, brand_name, country_of_origin, warranty_months, max_qty_per_order FROM products WHERE id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    Ok(Json(row))
+}
+
+pub async fn update_product_compliance(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpdateProductComplianceRequest>,
+) -> Result<Json<ProductComplianceDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if !(0..=120).contains(&payload.warranty_months) {
+        return Err(AppError::BadRequest(
+            "warranty_months must be 0..=120".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductComplianceDto>(
+        r#"
+        UPDATE products
+        SET brand_name = $1, country_of_origin = $2, warranty_months = $3, updated_at = NOW()
+        WHERE id = $4
+        RETURNING id AS product_id, brand_name, country_of_origin, warranty_months, max_qty_per_order
+        "#,
+    )
+    .bind(payload.brand_name.trim().chars().take(80).collect::<String>())
+    .bind(payload.country_of_origin.trim().chars().take(60).collect::<String>())
+    .bind(payload.warranty_months)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateOrderLimitsRequest {
+    pub max_qty_per_order: Option<i32>,
+}
+
+pub async fn update_product_order_limits(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<UpdateOrderLimitsRequest>,
+) -> Result<Json<ProductComplianceDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if let Some(m) = payload.max_qty_per_order
+        && !(1..=1000).contains(&m)
+    {
+        return Err(AppError::BadRequest(
+            "max_qty_per_order must be 1..=1000".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT s.owner_id FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+
+    let dto = sqlx::query_as::<_, ProductComplianceDto>(
+        "UPDATE products SET max_qty_per_order = $1, updated_at = NOW() WHERE id = $2 RETURNING id AS product_id, brand_name, country_of_origin, warranty_months, max_qty_per_order",
+    )
+    .bind(payload.max_qty_per_order)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ReportListingIssueRequest {
+    pub issue_kind: String,
+    #[serde(default)]
+    pub details: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductListingIssueDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub product_title: String,
+    pub issue_kind: String,
+    pub details: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn report_product_listing_issue(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(product_id): Path<Uuid>,
+    Json(payload): Json<ReportListingIssueRequest>,
+) -> Result<(StatusCode, Json<ProductListingIssueDto>), AppError> {
+    let kind = payload.issue_kind.trim().to_lowercase();
+    if !matches!(
+        kind.as_str(),
+        "wrong_image" | "wrong_category" | "missing_specs" | "inaccurate_description" | "other"
+    ) {
+        return Err(AppError::BadRequest(
+            "issue_kind must be wrong_image, wrong_category, missing_specs, inaccurate_description, or other"
+                .to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let title: Option<String> = sqlx::query_scalar("SELECT title FROM products WHERE id = $1")
+        .bind(product_id)
+        .fetch_optional(pool)
+        .await?;
+    let product_title =
+        title.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+
+    let id = Uuid::now_v7();
+    let created_at: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO product_listing_issues (id, product_id, reporter_id, issue_kind, details) VALUES ($1, $2, $3, $4, $5) RETURNING created_at",
+    )
+    .bind(id)
+    .bind(product_id)
+    .bind(auth.user_id)
+    .bind(&kind)
+    .bind(payload.details.trim().chars().take(500).collect::<String>())
+    .fetch_one(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ProductListingIssueDto {
+            id,
+            product_id,
+            product_title,
+            issue_kind: kind,
+            details: payload.details.trim().to_string(),
+            status: "open".to_string(),
+            created_at,
+        }),
+    ))
+}
+
+pub async fn list_seller_listing_issues(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ProductListingIssueDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductListingIssueDto>(
+        r#"
+        SELECT i.id, i.product_id, p.title AS product_title, i.issue_kind, i.details, i.status, i.created_at
+        FROM product_listing_issues i
+        JOIN products p ON p.id = i.product_id
+        JOIN shops s ON s.id = p.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY i.created_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductHealthScoreDto {
+    pub product_id: Uuid,
+    pub title: String,
+    pub quality_score: i32,
+    pub has_image: bool,
+    pub has_highlights: bool,
+    pub has_specs: bool,
+    pub has_care_guide: bool,
+    pub has_seo: bool,
+}
+
+pub async fn get_seller_product_health(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ProductHealthScoreDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ProductHealthScoreDto>(
+        r#"
+        SELECT
+            p.id AS product_id,
+            p.title,
+            (
+                (CASE WHEN COALESCE(p.image_url, '') <> '' THEN 20 ELSE 0 END)
+                + (CASE WHEN LENGTH(COALESCE(p.description, '')) >= 20 THEN 15 ELSE 0 END)
+                + (CASE WHEN p.stock > 0 THEN 15 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM product_highlights h WHERE h.product_id = p.id) THEN 15 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM product_specs sp WHERE sp.product_id = p.id) THEN 15 ELSE 0 END)
+                + (CASE WHEN COALESCE(p.care_instructions, '') <> '' THEN 10 ELSE 0 END)
+                + (CASE WHEN COALESCE(p.seo_title, '') <> '' THEN 10 ELSE 0 END)
+            )::INT AS quality_score,
+            (COALESCE(p.image_url, '') <> '') AS has_image,
+            EXISTS (SELECT 1 FROM product_highlights h WHERE h.product_id = p.id) AS has_highlights,
+            EXISTS (SELECT 1 FROM product_specs sp WHERE sp.product_id = p.id) AS has_specs,
+            (COALESCE(p.care_instructions, '') <> '') AS has_care_guide,
+            (COALESCE(p.seo_title, '') <> '') AS has_seo
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.is_active = TRUE
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        ORDER BY quality_score ASC, p.created_at DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
 }

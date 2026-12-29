@@ -316,6 +316,7 @@ struct LockedProductRow {
     stock: i32,
     low_stock_threshold: i32,
     is_active: bool,
+    max_qty_per_order: Option<i32>,
 }
 
 #[derive(FromRow)]
@@ -548,7 +549,7 @@ pub async fn create_checkout(
     let product_ids: Vec<Uuid> = qty_by_product.keys().copied().collect();
     let locked_products = sqlx::query_as::<_, LockedProductRow>(
         r#"
-        SELECT id, shop_id, title, price_cents, TRIM(currency) AS currency, stock, low_stock_threshold, is_active
+        SELECT id, shop_id, title, price_cents, TRIM(currency) AS currency, stock, low_stock_threshold, is_active, max_qty_per_order
         FROM products
         WHERE id = ANY($1)
         ORDER BY id ASC
@@ -585,6 +586,14 @@ pub async fn create_checkout(
 
     for prod in &locked_products {
         let qty = qty_by_product[&prod.id];
+        if let Some(max_q) = prod.max_qty_per_order
+            && qty > max_q
+        {
+            return Err(AppError::BadRequest(format!(
+                "maximum order quantity for '{}' is {} per checkout",
+                prod.title, max_q
+            )));
+        }
         if let Some(vid) = variant_by_product.get(&prod.id) {
             let vrow: Option<(String, i64, i32)> = sqlx::query_as(
                 "SELECT label, price_cents, stock FROM product_variants WHERE id = $1 AND product_id = $2 FOR UPDATE",
