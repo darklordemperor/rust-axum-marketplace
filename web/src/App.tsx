@@ -4,6 +4,7 @@ import {
   Bell,
   CheckCircle2,
   Heart,
+  Layers,
   LogOut,
   Moon,
   Package,
@@ -41,6 +42,11 @@ const OrdersAddressesView = lazy(() =>
 const SellerConsoleView = lazy(() =>
   import('./components/SellerConsoleView').then((m) => ({
     default: m.SellerConsoleView,
+  })),
+)
+const RenderLabView = lazy(() =>
+  import('./components/RenderLabView').then((m) => ({
+    default: m.RenderLabView,
   })),
 )
 
@@ -593,6 +599,11 @@ export default function App() {
               label: `${t.infra}${unreadCount > 0 ? ` (${unreadCount})` : ''}`,
               icon: Bell,
             },
+            {
+              id: 'render-lab',
+              label: 'Render Lab',
+              icon: Layers,
+            },
           ].map((tab) => {
             const Icon = tab.icon
             const active = activeTab === tab.id
@@ -878,6 +889,8 @@ export default function App() {
               health={health.data}
             />
           )}
+
+          {activeTab === 'render-lab' && <RenderLabView />}
         </Suspense>
       </main>
 

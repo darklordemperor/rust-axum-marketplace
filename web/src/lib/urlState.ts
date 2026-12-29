@@ -6,6 +6,7 @@ export type AppTab =
   | 'commerce'
   | 'seller'
   | 'infra'
+  | 'render-lab'
 
 const VALID_TABS: ReadonlySet<string> = new Set([
   'catalog',
@@ -15,6 +16,7 @@ const VALID_TABS: ReadonlySet<string> = new Set([
   'commerce',
   'seller',
   'infra',
+  'render-lab',
 ])
 
 export interface UrlAppState {

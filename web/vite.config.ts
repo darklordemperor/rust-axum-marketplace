@@ -19,6 +19,10 @@ export default defineConfig({
         target: 'http://localhost:8090',
         changeOrigin: true,
       },
+      '/render': {
+        target: 'http://localhost:8090',
+        changeOrigin: true,
+      },
       '/api-docs': {
         target: 'http://localhost:8090',
         changeOrigin: true,
