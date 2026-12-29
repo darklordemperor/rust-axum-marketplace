@@ -270,6 +270,42 @@ export function ProductDetailModal({
       }>(`/api/v1/products/${product.id}/compliance`),
   })
 
+  const dimensions = useQuery({
+    queryKey: ['product-dimensions', product.id],
+    queryFn: () =>
+      apiRequest<{
+        product_id: string
+        weight_grams: number
+        length_cm: number
+        width_cm: number
+        height_cm: number
+      }>(`/api/v1/products/${product.id}/dimensions`),
+  })
+
+  const accessories = useQuery({
+    queryKey: ['product-accessories', product.id],
+    queryFn: () =>
+      apiRequest<
+        {
+          accessory_product_id: string
+          title: string
+          slug: string
+          price_cents: number
+          currency: string
+          stock: number
+          note: string
+        }[]
+      >(`/api/v1/products/${product.id}/accessories`),
+  })
+
+  const reviewPhotos = useQuery({
+    queryKey: ['product-review-photos', product.id],
+    queryFn: () =>
+      apiRequest<{ id: string; review_id: string; image_url: string; caption: string }[]>(
+        `/api/v1/products/${product.id}/reviews/photos`,
+      ),
+  })
+
   const reportListingIssue = useMutation({
     mutationFn: () =>
       apiRequest(`/api/v1/products/${product.id}/report-listing`, {
@@ -530,6 +566,74 @@ export function ProductDetailModal({
                 </li>
               ))}
             </ul>
+          </div>
+        )}
+
+        {dimensions.data &&
+          (dimensions.data.weight_grams > 0 ||
+            dimensions.data.length_cm > 0 ||
+            dimensions.data.width_cm > 0 ||
+            dimensions.data.height_cm > 0) && (
+            <div className="mb-4 flex flex-wrap gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 font-mono text-[11px] text-slate-300">
+              <span className="font-sans font-semibold text-slate-200">Dimensions &amp; Weight:</span>
+              {dimensions.data.weight_grams > 0 && (
+                <span className="rounded bg-slate-900 px-2 py-0.5">
+                  {dimensions.data.weight_grams} g
+                </span>
+              )}
+              {(dimensions.data.length_cm > 0 ||
+                dimensions.data.width_cm > 0 ||
+                dimensions.data.height_cm > 0) && (
+                <span className="rounded bg-slate-900 px-2 py-0.5">
+                  {dimensions.data.length_cm} × {dimensions.data.width_cm} ×{' '}
+                  {dimensions.data.height_cm} cm
+                </span>
+              )}
+            </div>
+          )}
+
+        {accessories.data && accessories.data.length > 0 && (
+          <div className="mb-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            <p className="mb-2 font-semibold text-emerald-300">Compatible Accessories</p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {accessories.data.map((acc) => (
+                <div
+                  key={acc.accessory_product_id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-slate-200">{acc.title}</p>
+                    <p className="font-mono text-[11px] text-emerald-400">
+                      {(acc.price_cents / 100).toLocaleString()} {acc.currency}
+                      {acc.note ? ` · ${acc.note}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={acc.stock === 0}
+                    onClick={() =>
+                      onAddToCart({
+                        id: acc.accessory_product_id,
+                        shop_id: product.shop_id,
+                        category_id: product.category_id,
+                        title: acc.title,
+                        slug: acc.slug,
+                        description: acc.note,
+                        image_url: null,
+                        price_cents: acc.price_cents,
+                        currency: acc.currency,
+                        stock: acc.stock,
+                        is_active: true,
+                        created_at: product.created_at,
+                      })
+                    }
+                    className="shrink-0 rounded bg-emerald-500/20 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50"
+                  >
+                    + Cart
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -817,6 +921,32 @@ export function ProductDetailModal({
             <p className="rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-400">
               Only verified buyers who have purchased this product can submit a review.
             </p>
+          )}
+
+          {reviewPhotos.data && reviewPhotos.data.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+              <p className="mb-2 text-xs font-semibold text-slate-300">
+                Customer Review Photos ({reviewPhotos.data.length})
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {reviewPhotos.data.slice(0, 8).map((ph) => (
+                  <a
+                    key={ph.id}
+                    href={ph.image_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="group relative h-14 w-14 overflow-hidden rounded-lg border border-slate-700 bg-slate-900"
+                    title={ph.caption || 'Review photo'}
+                  >
+                    <img
+                      src={ph.image_url}
+                      alt={ph.caption || 'Customer review'}
+                      className="h-full w-full object-cover transition group-hover:scale-105"
+                    />
+                  </a>
+                ))}
+              </div>
+            </div>
           )}
 
           {reviews.isLoading ? (

@@ -857,6 +857,66 @@ export function SellerConsoleView({ token }: Props) {
     onSuccess: () => notifyToast({ title: 'Max Order Qty Updated', subtitle: `Max ${maxQtyDraft}/order` }),
   })
 
+  const catalogCoverage = useQuery({
+    queryKey: ['seller-catalog-coverage', token],
+    queryFn: () =>
+      apiRequest<{
+        total_active_products: number
+        brand_pct: number
+        warranty_pct: number
+        dimensions_pct: number
+        highlights_pct: number
+        accessories_pct: number
+      }>('/api/v1/seller/analytics/catalog-coverage', { token }),
+  })
+
+  const [weightGramsDraft, setWeightGramsDraft] = useState('500')
+  const [lengthCmDraft, setLengthCmDraft] = useState('30')
+  const [widthCmDraft, setWidthCmDraft] = useState('15')
+  const [heightCmDraft, setHeightCmDraft] = useState('5')
+
+  const saveDimensions = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/v1/seller/products/${activeTargetProductId}/dimensions`, {
+        method: 'PATCH',
+        token,
+        body: JSON.stringify({
+          weight_grams: Math.max(0, Number(weightGramsDraft) || 0),
+          length_cm: Math.max(0, Number(lengthCmDraft) || 0),
+          width_cm: Math.max(0, Number(widthCmDraft) || 0),
+          height_cm: Math.max(0, Number(heightCmDraft) || 0),
+        }),
+      }),
+    onSuccess: () => {
+      notifyToast({
+        title: 'Dimensions & Weight Saved',
+        subtitle: `${weightGramsDraft}g · ${lengthCmDraft}×${widthCmDraft}×${heightCmDraft} cm`,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['seller-catalog-coverage'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Dimensions Failed', subtitle: e.message, tone: 'error' }),
+  })
+
+  const duplicateSku = useMutation({
+    mutationFn: () =>
+      apiRequest<{ id: string; title: string }>(
+        `/api/v1/seller/products/${activeTargetProductId}/duplicate`,
+        { method: 'POST', token },
+      ),
+    onSuccess: (cloned) => {
+      notifyToast({
+        title: 'SKU Duplicated (Stock = 0)',
+        subtitle: cloned.title,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['seller-products-picker'] })
+      void queryClient.invalidateQueries({ queryKey: ['products'] })
+      void queryClient.invalidateQueries({ queryKey: ['seller-catalog-coverage'] })
+    },
+    onError: (e: Error) =>
+      notifyToast({ title: 'Duplicate Failed', subtitle: e.message, tone: 'error' }),
+  })
+
   const [vacationMode, setVacationMode] = useState(false)
   const [shopAnnouncement, setShopAnnouncement] = useState('')
 
@@ -2793,6 +2853,82 @@ export function SellerConsoleView({ token }: Props) {
                 className="rounded bg-amber-500 px-2 py-1 text-[11px] font-semibold text-slate-950"
               >
                 Max Qty
+              </button>
+              <button
+                type="button"
+                disabled={duplicateSku.isPending}
+                onClick={() => duplicateSku.mutate()}
+                className="rounded bg-indigo-500 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+              >
+                Duplicate SKU
+              </button>
+            </div>
+          )}
+          {catalogCoverage.data && (
+            <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-sky-300">
+              <span>Catalog Coverage ({catalogCoverage.data.total_active_products} SKUs):</span>
+              <span className="rounded bg-sky-950/40 px-2 py-0.5">
+                Brand {catalogCoverage.data.brand_pct}%
+              </span>
+              <span className="rounded bg-sky-950/40 px-2 py-0.5">
+                Warranty {catalogCoverage.data.warranty_pct}%
+              </span>
+              <span className="rounded bg-sky-950/40 px-2 py-0.5">
+                Dimensions {catalogCoverage.data.dimensions_pct}%
+              </span>
+              <span className="rounded bg-sky-950/40 px-2 py-0.5">
+                Highlights {catalogCoverage.data.highlights_pct}%
+              </span>
+              <span className="rounded bg-sky-950/40 px-2 py-0.5">
+                Accessories {catalogCoverage.data.accessories_pct}%
+              </span>
+            </div>
+          )}
+          {activeTargetProductId && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2">
+              <span className="text-[11px] text-slate-400">Dimensions (g / L×W×H cm):</span>
+              <input
+                type="number"
+                min={0}
+                value={weightGramsDraft}
+                onChange={(e) => setWeightGramsDraft(e.target.value)}
+                className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+                placeholder="g"
+              />
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                value={lengthCmDraft}
+                onChange={(e) => setLengthCmDraft(e.target.value)}
+                className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+                placeholder="L"
+              />
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                value={widthCmDraft}
+                onChange={(e) => setWidthCmDraft(e.target.value)}
+                className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+                placeholder="W"
+              />
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                value={heightCmDraft}
+                onChange={(e) => setHeightCmDraft(e.target.value)}
+                className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
+                placeholder="H"
+              />
+              <button
+                type="button"
+                disabled={saveDimensions.isPending}
+                onClick={() => saveDimensions.mutate()}
+                className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 disabled:opacity-40"
+              >
+                Save Dimensions
               </button>
             </div>
           )}
