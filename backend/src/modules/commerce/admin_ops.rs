@@ -1,0 +1,1332 @@
+//! `commerce::admin_ops` — modular handlers and DTOs.
+
+use super::*;
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct AdminUsersQuery {
+    pub q: Option<String>,
+    pub role: Option<String>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AdminUserDto {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub email_verified: bool,
+    pub totp_enabled: bool,
+    pub is_suspended: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminUserListResponse {
+    pub items: Vec<AdminUserDto>,
+    pub page: i64,
+    pub page_size: i64,
+    pub total: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateUserRoleRequest {
+    pub role: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateUserSuspensionRequest {
+    pub is_suspended: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VerifyShopRequest {
+    pub is_verified: bool,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AuditLogDto {
+    pub id: Uuid,
+    pub actor_id: Uuid,
+    pub actor_role: String,
+    pub action: String,
+    pub resource_type: String,
+    pub resource_id: Option<Uuid>,
+    pub metadata: serde_json::Value,
+    pub request_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn record_audit_log(
+    pool: &sqlx::PgPool,
+    actor_id: Uuid,
+    actor_role: &str,
+    action: &str,
+    resource_type: &str,
+    resource_id: Option<Uuid>,
+    metadata: serde_json::Value,
+    request_id: Option<&str>,
+) {
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO audit_logs (id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(actor_id)
+    .bind(actor_role)
+    .bind(action)
+    .bind(resource_type)
+    .bind(resource_id)
+    .bind(metadata)
+    .bind(request_id)
+    .execute(pool)
+    .await;
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AdminShopDto {
+    pub id: Uuid,
+    pub owner_id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub status: String,
+    pub is_verified: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateShopStatusRequest {
+    pub status: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct FlashSaleDto {
+    pub id: Uuid,
+    pub product_id: Uuid,
+    pub product_title: String,
+    pub original_price_cents: i64,
+    pub sale_price_cents: i64,
+    pub max_qty: i32,
+    pub sold_qty: i32,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateFlashSaleRequest {
+    pub product_id: Uuid,
+    pub sale_price_cents: i64,
+    pub max_qty: i32,
+    pub duration_hours: Option<i64>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WalletLedgerDto {
+    pub id: Uuid,
+    pub delta_cents: i64,
+    pub delta_points: i32,
+    pub reason: String,
+    pub reference_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WalletResponse {
+    pub balance_cents: i64,
+    pub points: i32,
+    pub ledger: Vec<WalletLedgerDto>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct WalletTopupRequest {
+    pub amount_cents: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CsvImportRequest {
+    pub shop_id: Uuid,
+    pub csv_text: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CsvImportResponse {
+    pub imported: usize,
+    pub skipped: usize,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShipmentDto {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub carrier: String,
+    pub tracking_number: String,
+    pub stage: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct SettlementDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub shop_name: String,
+    pub order_id: Uuid,
+    pub kind: String,
+    pub gross_cents: i64,
+    pub platform_fee_cents: i64,
+    pub net_payout_cents: i64,
+    pub status: String,
+    pub payout_reference: Option<String>,
+    pub approved_at: Option<DateTime<Utc>>,
+    pub paid_out_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateSettlementStatusRequest {
+    pub status: String,
+    pub payout_reference: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/shops",
+    tag = "Commerce",
+    responses((status = 200, description = "All shops for admin moderation", body = [AdminShopDto]))
+)]
+pub async fn admin_list_shops(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<AdminShopDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, AdminShopDto>(
+        "SELECT id, owner_id, name, slug, status, is_verified, created_at FROM shops ORDER BY created_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/shops/{id}/status",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    request_body = UpdateShopStatusRequest,
+    responses((status = 200, description = "Shop moderation status updated", body = AdminShopDto))
+)]
+pub async fn admin_update_shop_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+    Json(payload): Json<UpdateShopStatusRequest>,
+) -> Result<Json<AdminShopDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let status = payload.status.trim().to_lowercase();
+    if status != "pending" && status != "active" && status != "suspended" {
+        return Err(AppError::BadRequest(
+            "status must be pending, active, or suspended".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, AdminShopDto>(
+        r#"
+        UPDATE shops SET status = $1, updated_at = NOW()
+        WHERE id = $2
+        RETURNING id, owner_id, name, slug, status, is_verified, created_at
+        "#,
+    )
+    .bind(&status)
+    .bind(shop_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "shop.status_updated",
+        "shop",
+        Some(shop_id),
+        serde_json::json!({ "status": status }),
+        None,
+    )
+    .await;
+
+    Ok(Json(row))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/flash-sales",
+    tag = "Commerce",
+    responses((status = 200, description = "Active time-boxed flash sales", body = [FlashSaleDto]))
+)]
+pub async fn list_flash_sales(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<FlashSaleDto>>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, FlashSaleDto>(
+        r#"
+        SELECT f.id, f.product_id, p.title AS product_title, p.price_cents AS original_price_cents,
+               f.sale_price_cents, f.max_qty, f.sold_qty, f.starts_at, f.ends_at
+        FROM flash_sales f
+        JOIN products p ON p.id = f.product_id
+        WHERE f.is_active = TRUE AND f.ends_at > NOW() AND f.sold_qty < f.max_qty
+        ORDER BY f.ends_at ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/flash-sales",
+    tag = "Commerce",
+    request_body = CreateFlashSaleRequest,
+    responses((status = 201, description = "Flash sale created", body = FlashSaleDto))
+)]
+pub async fn create_flash_sale(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateFlashSaleRequest>,
+) -> Result<(StatusCode, Json<FlashSaleDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let info: Option<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT s.owner_id, p.title, p.price_cents FROM products p JOIN shops s ON s.id = p.shop_id WHERE p.id = $1",
+    )
+    .bind(payload.product_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let (owner_id, product_title, original_price_cents) =
+        info.ok_or_else(|| AppError::NotFound("product not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this product".to_string(),
+        ));
+    }
+    if payload.sale_price_cents < 0 || payload.max_qty <= 0 {
+        return Err(AppError::BadRequest(
+            "sale_price_cents >= 0 and max_qty > 0 required".to_string(),
+        ));
+    }
+
+    let id = Uuid::now_v7();
+    let starts_at = Utc::now();
+    let ends_at =
+        starts_at + chrono::Duration::hours(payload.duration_hours.unwrap_or(24).clamp(1, 168));
+
+    sqlx::query(
+        r#"
+        INSERT INTO flash_sales (id, product_id, sale_price_cents, max_qty, starts_at, ends_at)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        "#,
+    )
+    .bind(id)
+    .bind(payload.product_id)
+    .bind(payload.sale_price_cents)
+    .bind(payload.max_qty)
+    .bind(starts_at)
+    .bind(ends_at)
+    .execute(pool)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(FlashSaleDto {
+            id,
+            product_id: payload.product_id,
+            product_title,
+            original_price_cents,
+            sale_price_cents: payload.sale_price_cents,
+            max_qty: payload.max_qty,
+            sold_qty: 0,
+            starts_at,
+            ends_at,
+        }),
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/wallet",
+    tag = "Commerce",
+    responses((status = 200, description = "Buyer loyalty points and wallet credits", body = WalletResponse))
+)]
+pub async fn get_my_wallet(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<WalletResponse>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO wallet_accounts (user_id, balance_cents, points) VALUES ($1, 0, 0) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .execute(pool)
+    .await?;
+
+    let (balance_cents, points): (i64, i32) =
+        sqlx::query_as("SELECT balance_cents, points FROM wallet_accounts WHERE user_id = $1")
+            .bind(auth.user_id)
+            .fetch_one(pool)
+            .await?;
+
+    let ledger = sqlx::query_as::<_, WalletLedgerDto>(
+        r#"
+        SELECT id, delta_cents, delta_points, reason, reference_id, created_at
+        FROM wallet_ledger
+        WHERE user_id = $1
+        ORDER BY created_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(WalletResponse {
+        balance_cents,
+        points,
+        ledger,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/wallet/topup",
+    tag = "Commerce",
+    request_body = WalletTopupRequest,
+    responses((status = 200, description = "Simulated wallet top-up", body = WalletResponse))
+)]
+pub async fn topup_wallet_dev(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<WalletTopupRequest>,
+) -> Result<Json<WalletResponse>, AppError> {
+    if state.config.is_production() {
+        return Err(AppError::Forbidden(
+            "dev wallet top-up is disabled in production".to_string(),
+        ));
+    }
+    if payload.amount_cents <= 0 || payload.amount_cents > 10_000_000 {
+        return Err(AppError::BadRequest(
+            "amount_cents must be between 1 and 10,000,000".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        r#"
+        INSERT INTO wallet_accounts (user_id, balance_cents, points)
+        VALUES ($1, $2, 0)
+        ON CONFLICT (user_id) DO UPDATE
+        SET balance_cents = wallet_accounts.balance_cents + EXCLUDED.balance_cents, updated_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(payload.amount_cents)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason) VALUES ($1, $2, $3, 0, 'simulated_topup')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(payload.amount_cents)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    get_my_wallet(State(state), auth).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/seller/products/import-csv",
+    tag = "Commerce",
+    request_body = CsvImportRequest,
+    responses((status = 200, description = "Bulk CSV product import summary", body = CsvImportResponse))
+)]
+pub async fn import_products_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CsvImportRequest>,
+) -> Result<Json<CsvImportResponse>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner_id: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    match owner_id {
+        None => return Err(AppError::NotFound("shop not found".to_string())),
+        Some(owner) if owner != auth.user_id && auth.role != "admin" => {
+            return Err(AppError::Forbidden("you do not own this shop".to_string()));
+        }
+        _ => {}
+    }
+
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    // Format: title,slug,price_cents,stock,description
+    for (idx, line) in payload.csv_text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || (idx == 0 && trimmed.to_lowercase().starts_with("title,")) {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        if cols.len() < 4 {
+            skipped += 1;
+            continue;
+        }
+        let Ok(price_cents) = cols[2].parse::<i64>() else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(stock) = cols[3].parse::<i32>() else {
+            skipped += 1;
+            continue;
+        };
+        let desc = cols.get(4).copied().unwrap_or("");
+        let res = sqlx::query(
+            r#"
+            INSERT INTO products (id, shop_id, title, slug, description, price_cents, currency, stock)
+            VALUES ($1, $2, $3, $4, $5, $6, 'THB', $7)
+            ON CONFLICT (shop_id, slug) DO UPDATE
+            SET title = EXCLUDED.title, price_cents = EXCLUDED.price_cents, stock = EXCLUDED.stock, updated_at = NOW()
+            "#,
+        )
+        .bind(Uuid::now_v7())
+        .bind(payload.shop_id)
+        .bind(cols[0])
+        .bind(cols[1].to_lowercase())
+        .bind(desc)
+        .bind(price_cents)
+        .bind(stock)
+        .execute(pool)
+        .await;
+
+        if res.is_ok() {
+            imported += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+
+    if let Some(redis) = &state.redis {
+        redis.invalidate_prefix("catalog:products:default").await;
+    }
+
+    Ok(Json(CsvImportResponse { imported, skipped }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/orders/export-csv",
+    tag = "Commerce",
+    responses((status = 200, description = "CSV export of seller orders"))
+)]
+pub async fn export_orders_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows: Vec<(Uuid, String, i64, String, String, DateTime<Utc>)> = sqlx::query_as(
+        r#"
+        SELECT o.id, s.name, o.subtotal_cents, TRIM(o.currency), o.status, o.created_at
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY o.created_at DESC
+        LIMIT 500
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    let mut csv = String::from("order_id,shop_name,subtotal_cents,currency,status,created_at\n");
+    for (id, shop, sub, cur, st, dt) in rows {
+        csv.push_str(&format!(
+            "{id},{},{sub},{},{},{}\n",
+            crate::modules::catalog::escape_csv_cell(&shop),
+            crate::modules::catalog::escape_csv_cell(&cur),
+            crate::modules::catalog::escape_csv_cell(&st),
+            dt.to_rfc3339()
+        ));
+    }
+
+    Ok(([(CONTENT_TYPE, "text/csv; charset=utf-8")], csv))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders/{id}/shipment",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "Order ID")),
+    responses((status = 200, description = "Order parcel tracking shipment", body = ShipmentDto))
+)]
+pub async fn get_order_shipment(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<ShipmentDto>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, ShipmentDto>(
+        "SELECT id, order_id, carrier, tracking_number, stage, updated_at FROM shipments WHERE order_id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("shipment not created yet (ship order first)".to_string()))?;
+
+    Ok(Json(row))
+}
+
+pub fn next_parcel_stage(stage: &str) -> Option<&'static str> {
+    match stage {
+        "packed" => Some("in_transit"),
+        "in_transit" => Some("out_for_delivery"),
+        "out_for_delivery" => Some("delivered"),
+        _ => None,
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/seller/orders/{id}/shipment/advance",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "Order ID")),
+    responses((status = 200, description = "Simulated carrier moved parcel to next stage", body = ShipmentDto))
+)]
+pub async fn advance_order_shipment(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<ShipmentDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let mut tx = pool.begin().await?;
+    let current = sqlx::query_as::<_, ShipmentDto>(
+        "SELECT id, order_id, carrier, tracking_number, stage, updated_at FROM shipments WHERE order_id = $1 FOR UPDATE",
+    )
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("shipment not found".to_string()))?;
+
+    let Some(next) = next_parcel_stage(&current.stage) else {
+        return Ok(Json(current));
+    };
+
+    let updated = sqlx::query_as::<_, ShipmentDto>(
+        "UPDATE shipments SET stage = $1, updated_at = NOW() WHERE id = $2 RETURNING id, order_id, carrier, tracking_number, stage, updated_at",
+    )
+    .bind(next)
+    .bind(current.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if next == "delivered" {
+        sqlx::query("UPDATE orders SET status = 'delivered', updated_at = NOW() WHERE id = $1")
+            .bind(order_id)
+            .execute(&mut *tx)
+            .await?;
+
+        // Auto-create settlement (5% platform fee) + award buyer loyalty points (1 pt per 10 THB)
+        let order_info: (Uuid, Uuid, i64) =
+            sqlx::query_as("SELECT shop_id, buyer_id, subtotal_cents FROM orders WHERE id = $1")
+                .bind(order_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let fee = (order_info.2 * 5) / 100;
+        let net = order_info.2 - fee;
+
+        sqlx::query(
+            r#"
+            INSERT INTO settlements (id, shop_id, order_id, kind, gross_cents, platform_fee_cents, net_payout_cents, status)
+            VALUES ($1, $2, $3, 'order_payout', $4, $5, $6, 'pending')
+            ON CONFLICT (order_id, kind) DO NOTHING
+            "#,
+        )
+        .bind(Uuid::now_v7())
+        .bind(order_info.0)
+        .bind(order_id)
+        .bind(order_info.2)
+        .bind(fee)
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+
+        let earned_pts = ((order_info.2 / 1000) as i32).max(1);
+        sqlx::query(
+            r#"
+            INSERT INTO wallet_accounts (user_id, balance_cents, points)
+            VALUES ($1, 0, $2)
+            ON CONFLICT (user_id) DO UPDATE SET points = wallet_accounts.points + EXCLUDED.points, updated_at = NOW()
+            "#,
+        )
+        .bind(order_info.1)
+        .bind(earned_pts)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO wallet_ledger (id, user_id, delta_cents, delta_points, reason, reference_id) VALUES ($1, $2, 0, $3, 'order_delivered_points', $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(order_info.1)
+        .bind(earned_pts)
+        .bind(order_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/settlements",
+    tag = "Commerce",
+    responses((status = 200, description = "Seller payout settlements and platform commission ledger", body = [SettlementDto]))
+)]
+pub async fn list_seller_settlements(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SettlementDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SettlementDto>(
+        r#"
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
+        FROM settlements st
+        JOIN shops s ON s.id = st.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY st.created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/settlements/export-csv",
+    tag = "Commerce",
+    responses((status = 200, description = "Downloadable CSV payout statement for seller"))
+)]
+pub async fn export_settlements_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SettlementDto>(
+        r#"
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
+        FROM settlements st
+        JOIN shops s ON s.id = st.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY st.created_at DESC
+        LIMIT 500
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = String::from(
+        "settlement_id,shop_name,order_id,kind,gross_cents,platform_fee_cents,net_payout_cents,status,payout_reference,created_at\n",
+    );
+    for r in rows {
+        let shop = r.shop_name.replace(',', " ");
+        let pref = r.payout_reference.unwrap_or_default().replace(',', " ");
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            r.id,
+            shop,
+            r.order_id,
+            r.kind,
+            r.gross_cents,
+            r.platform_fee_cents,
+            r.net_payout_cents,
+            r.status,
+            pref,
+            r.created_at.to_rfc3339()
+        ));
+    }
+
+    Ok(([(CONTENT_TYPE, "text/csv; charset=utf-8")], out))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/settlements",
+    tag = "Commerce",
+    responses((status = 200, description = "All platform settlements for admin payout operations", body = [SettlementDto]))
+)]
+pub async fn admin_list_settlements(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<SettlementDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, SettlementDto>(
+        r#"
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
+        FROM settlements st
+        JOIN shops s ON s.id = st.shop_id
+        ORDER BY st.created_at DESC
+        LIMIT 200
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub fn is_valid_settlement_transition(current: &str, next: &str) -> bool {
+    matches!(
+        (current, next),
+        ("pending", "approved") | ("approved", "paid_out") | ("pending", "paid_out")
+    )
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/settlements/{id}/status",
+    tag = "Commerce",
+    params(("id" = Uuid, Path, description = "Settlement ID")),
+    request_body = UpdateSettlementStatusRequest,
+    responses((status = 200, description = "Settlement payout status updated", body = SettlementDto))
+)]
+pub async fn admin_update_settlement_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(settlement_id): Path<Uuid>,
+    Json(payload): Json<UpdateSettlementStatusRequest>,
+) -> Result<Json<SettlementDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let next_status = payload.status.trim().to_lowercase();
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT status FROM settlements WHERE id = $1")
+            .bind(settlement_id)
+            .fetch_optional(pool)
+            .await?;
+
+    let current_status =
+        current.ok_or_else(|| AppError::NotFound("settlement not found".to_string()))?;
+
+    if !is_valid_settlement_transition(&current_status, &next_status) {
+        return Err(AppError::BadRequest(format!(
+            "cannot transition settlement from '{current_status}' to '{next_status}'"
+        )));
+    }
+
+    let payout_ref = payload
+        .payout_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if next_status == "paid_out" {
+                Some(format!(
+                    "PAYOUT-{}",
+                    settlement_id.simple().to_string()[..10].to_uppercase()
+                ))
+            } else {
+                None
+            }
+        });
+
+    sqlx::query(
+        r#"
+        UPDATE settlements
+        SET status = $1,
+            payout_reference = COALESCE($2, payout_reference),
+            approved_at = CASE WHEN $1 = 'approved' THEN COALESCE(approved_at, NOW()) ELSE approved_at END,
+            paid_out_at = CASE WHEN $1 = 'paid_out' THEN COALESCE(paid_out_at, NOW()) ELSE paid_out_at END
+        WHERE id = $3
+        "#,
+    )
+    .bind(&next_status)
+    .bind(&payout_ref)
+    .bind(settlement_id)
+    .execute(pool)
+    .await?;
+
+    let dto = sqlx::query_as::<_, SettlementDto>(
+        r#"
+        SELECT st.id, st.shop_id, s.name AS shop_name, st.order_id, st.kind,
+               st.gross_cents, st.platform_fee_cents, st.net_payout_cents, st.status,
+               st.payout_reference, st.approved_at, st.paid_out_at, st.created_at
+        FROM settlements st
+        JOIN shops s ON s.id = st.shop_id
+        WHERE st.id = $1
+        "#,
+    )
+    .bind(settlement_id)
+    .fetch_one(pool)
+    .await?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "settlement.status_updated",
+        "settlement",
+        Some(settlement_id),
+        serde_json::json!({ "status": next_status, "payout_reference": payout_ref }),
+        None,
+    )
+    .await;
+
+    Ok(Json(dto))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuditLogsQuery {
+    pub action: Option<String>,
+    pub actor_role: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/audit-logs",
+    tag = "Commerce",
+    responses((status = 200, description = "Immutable admin and seller activity audit log", body = [AuditLogDto]))
+)]
+pub async fn admin_list_audit_logs(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<AuditLogsQuery>,
+) -> Result<Json<Vec<AuditLogDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let action_like = query
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let role_filter = query
+        .actor_role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
+    let rows = sqlx::query_as::<_, AuditLogDto>(
+        r#"
+        SELECT id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id, created_at
+        FROM audit_logs
+        WHERE ($1::text IS NULL OR action ILIKE $1)
+          AND ($2::text IS NULL OR actor_role = $2)
+        ORDER BY created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .bind(&action_like)
+    .bind(&role_filter)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn export_audit_logs_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, AuditLogDto>(
+        r#"
+        SELECT id, actor_id, actor_role, action, resource_type, resource_id, metadata, request_id, created_at
+        FROM audit_logs
+        ORDER BY created_at DESC
+        LIMIT 1000
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let mut csv = String::from("id,actor_id,actor_role,action,resource_type,resource_id,created_at\n");
+    for r in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            r.id,
+            r.actor_id,
+            crate::modules::catalog::escape_csv_cell(&r.actor_role),
+            crate::modules::catalog::escape_csv_cell(&r.action),
+            crate::modules::catalog::escape_csv_cell(&r.resource_type),
+            r.resource_id.map(|u| u.to_string()).unwrap_or_default(),
+            r.created_at.to_rfc3339()
+        ));
+    }
+
+    Ok((
+        [
+            (CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"audit-logs.csv\"",
+            ),
+        ],
+        csv,
+    ))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ShopWebhookDto {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub target_url: String,
+    pub events: Vec<String>,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateShopWebhookRequest {
+    pub shop_id: Uuid,
+    pub target_url: String,
+    pub signing_secret: String,
+    pub events: Option<Vec<String>>,
+}
+
+pub fn sign_outbound_webhook(secret: &str, body: &[u8]) -> String {
+    format!(
+        "sha256={}",
+        crate::modules::orders::compute_hmac_sha256_hex(secret.as_bytes(), body)
+    )
+}
+
+pub async fn list_shop_webhooks(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopWebhookDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, ShopWebhookDto>(
+        r#"
+        SELECT w.id, w.shop_id, w.target_url, w.events, w.is_active, w.created_at
+        FROM shop_webhooks w
+        JOIN shops s ON s.id = w.shop_id
+        WHERE s.owner_id = $1 OR $2 = 'admin'
+        ORDER BY w.created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn create_shop_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateShopWebhookRequest>,
+) -> Result<(StatusCode, Json<ShopWebhookDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let target_url = payload.target_url.trim().to_string();
+    if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
+        return Err(AppError::BadRequest(
+            "target_url must start with http:// or https://".to_string(),
+        ));
+    }
+    if payload.signing_secret.trim().len() < 12 {
+        return Err(AppError::BadRequest(
+            "signing_secret must be at least 12 characters".to_string(),
+        ));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let events = payload
+        .events
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| vec!["order.created".to_string(), "order.shipped".to_string()]);
+
+    let dto = sqlx::query_as::<_, ShopWebhookDto>(
+        r#"
+        INSERT INTO shop_webhooks (id, shop_id, target_url, signing_secret, events)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, shop_id, target_url, events, is_active, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(payload.shop_id)
+    .bind(&target_url)
+    .bind(payload.signing_secret.trim())
+    .bind(&events)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn delete_shop_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(webhook_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        r#"
+        DELETE FROM shop_webhooks w
+        USING shops s
+        WHERE w.shop_id = s.id
+          AND w.id = $1
+          AND (s.owner_id = $2 OR $3 = 'admin')
+        "#,
+    )
+    .bind(webhook_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct WebhookDeliveryDto {
+    pub id: Uuid,
+    pub webhook_id: Uuid,
+    pub event_type: String,
+    pub status_code: Option<i32>,
+    pub latency_ms: i32,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn list_webhook_deliveries(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(webhook_id): Path<Uuid>,
+) -> Result<Json<Vec<WebhookDeliveryDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, WebhookDeliveryDto>(
+        r#"
+        SELECT d.id, d.webhook_id, d.event_type, d.status_code, d.latency_ms, d.error_message, d.created_at
+        FROM webhook_deliveries d
+        JOIN shop_webhooks w ON w.id = d.webhook_id
+        JOIN shops s ON s.id = w.shop_id
+        WHERE d.webhook_id = $1 AND (s.owner_id = $2 OR $3 = 'admin')
+        ORDER BY d.created_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(webhook_id)
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+pub async fn test_shop_webhook(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(webhook_id): Path<Uuid>,
+) -> Result<Json<WebhookDeliveryDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT s.owner_id, w.target_url, w.signing_secret FROM shop_webhooks w JOIN shops s ON s.id = w.shop_id WHERE w.id = $1",
+    )
+    .bind(webhook_id)
+    .fetch_optional(pool)
+    .await?;
+    let (owner_id, target_url, secret) =
+        row.ok_or_else(|| AppError::NotFound("webhook not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden(
+            "you do not own this webhook".to_string(),
+        ));
+    }
+
+    let body = serde_json::json!({
+        "event": "webhook.test",
+        "webhook_id": webhook_id,
+        "timestamp": Utc::now().to_rfc3339()
+    })
+    .to_string();
+    let sig = sign_outbound_webhook(&secret, body.as_bytes());
+    let started = std::time::Instant::now();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap_or_default();
+
+    let (status_code, error_message) = match client
+        .post(&target_url)
+        .header("Content-Type", "application/json")
+        .header("X-Marketplace-Event", "webhook.test")
+        .header("X-Marketplace-Signature", sig)
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(resp) => (Some(i32::from(resp.status().as_u16())), None),
+        Err(err) => (None, Some(err.to_string())),
+    };
+    let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+
+    let delivery = sqlx::query_as::<_, WebhookDeliveryDto>(
+        r#"
+        INSERT INTO webhook_deliveries (id, webhook_id, event_type, status_code, latency_ms, error_message)
+        VALUES ($1, $2, 'webhook.test', $3, $4, $5)
+        RETURNING id, webhook_id, event_type, status_code, latency_ms, error_message, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(webhook_id)
+    .bind(status_code)
+    .bind(latency_ms)
+    .bind(&error_message)
+    .fetch_one(pool)
+    .await?;
+
+    let succeeded = status_code.is_some_and(|c| (200..300).contains(&c));
+    record_webhook_delivery_outcome(pool, webhook_id, succeeded).await;
+
+    Ok(Json(delivery))
+}
+

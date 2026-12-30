@@ -1,0 +1,701 @@
+//! `system::health` — modular handlers and DTOs.
+
+use super::*;
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CurrencyRatesResponse {
+    pub base: String,
+    pub rates: std::collections::BTreeMap<String, f64>,
+    pub cached: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub service: &'static str,
+    pub architecture: &'static str,
+    pub database: &'static str,
+    pub redis: &'static str,
+    pub kafka: &'static str,
+    pub storage: &'static str,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct MetricsResponse {
+    pub service: &'static str,
+    pub uptime_seconds: u64,
+    pub total_requests: u64,
+    pub outbox_published: u64,
+    pub outbox_retries: u64,
+    pub outbox_dead_letter: u64,
+    pub kafka_consumed: u64,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub cache_coalesced: u64,
+    pub load_shed_total: u64,
+    pub timeouts_total: u64,
+    pub slow_queries_total: u64,
+    pub outbox_pending: i64,
+    pub db_connected: bool,
+    pub db_pool_size: u32,
+    pub db_pool_idle: usize,
+    pub redis_connected: bool,
+    pub kafka_connected: bool,
+    pub kafka_circuit: &'static str,
+    pub storage_circuit: &'static str,
+    pub mailer_circuit: &'static str,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ProbeResponse {
+    pub status: &'static str,
+    pub database: &'static str,
+    pub draining: bool,
+    pub pool_size: u32,
+    pub pool_idle: usize,
+}
+
+pub async fn liveness_probe() -> (StatusCode, Json<ProbeResponse>) {
+    (
+        StatusCode::OK,
+        Json(ProbeResponse {
+            status: "alive",
+            database: "n/a",
+            draining: false,
+            pool_size: 0,
+            pool_idle: 0,
+        }),
+    )
+}
+
+pub async fn readiness_probe(State(state): State<AppState>) -> (StatusCode, Json<ProbeResponse>) {
+    let draining = state.metrics.is_draining();
+    let (pool_size, pool_idle, db_up) = match &state.db {
+        Some(pool) => {
+            let ok = sqlx::query_scalar::<_, i32>("SELECT 1")
+                .fetch_one(pool)
+                .await
+                .is_ok();
+            (pool.size(), pool.num_idle(), ok)
+        }
+        None => (0, 0, false),
+    };
+
+    if draining || !db_up {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ProbeResponse {
+                status: if draining { "draining" } else { "not_ready" },
+                database: if db_up { "up" } else { "down" },
+                draining,
+                pool_size,
+                pool_idle,
+            }),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(ProbeResponse {
+            status: "ready",
+            database: "up",
+            draining: false,
+            pool_size,
+            pool_idle,
+        }),
+    )
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct OutboxEventDto {
+    pub id: Uuid,
+    pub aggregate_type: String,
+    pub aggregate_id: Uuid,
+    pub topic: String,
+    pub event_type: String,
+    pub status: String,
+    pub attempts: i32,
+    pub created_at: DateTime<Utc>,
+    pub published_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct UploadResponse {
+    pub object_key: String,
+    pub url: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/health",
+    tag = "System",
+    responses((status = 200, description = "Modular monolith infrastructure health", body = HealthResponse))
+)]
+pub async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
+    let database = match &state.db {
+        Some(pool) => match sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(pool)
+            .await
+        {
+            Ok(_) => "up",
+            Err(_) => "down",
+        },
+        None => "disconnected",
+    };
+
+    let redis = match &state.redis {
+        Some(cache) if cache.ping().await => "up",
+        Some(_) => "down",
+        None => "disconnected",
+    };
+
+    let kafka = match &state.kafka {
+        Some(pub_client) if pub_client.ping().await => "up",
+        Some(_) => "down",
+        None => "disconnected",
+    };
+
+    let storage = if state.storage.ping().await {
+        "up"
+    } else {
+        "down"
+    };
+
+    Json(HealthResponse {
+        status: "ok",
+        service: "marketplace-api",
+        architecture: "modular-monolith",
+        database,
+        redis,
+        kafka,
+        storage,
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    tag = "System",
+    responses((status = 200, description = "Runtime service and outbox metrics", body = MetricsResponse))
+)]
+pub async fn runtime_metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
+    let (
+        uptime_seconds,
+        total_requests,
+        outbox_published,
+        kafka_consumed,
+        cache_hits,
+        cache_misses,
+    ) = state.metrics.snapshot();
+    let outbox_pending = match &state.db {
+        Some(pool) => sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM outbox_events WHERE status = 'pending'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0),
+        None => 0,
+    };
+
+    let (db_pool_size, db_pool_idle) = match &state.db {
+        Some(pool) => (pool.size(), pool.num_idle()),
+        None => (0, 0),
+    };
+    let ord = std::sync::atomic::Ordering::Relaxed;
+
+    Json(MetricsResponse {
+        service: "marketplace-api",
+        uptime_seconds,
+        total_requests,
+        outbox_published,
+        outbox_retries: state.metrics.outbox_retries.load(ord),
+        outbox_dead_letter: state.metrics.outbox_dead_letter.load(ord),
+        kafka_consumed,
+        cache_hits,
+        cache_misses,
+        cache_coalesced: state.metrics.cache_coalesced.load(ord),
+        load_shed_total: state.metrics.load_shed_total.load(ord),
+        timeouts_total: state.metrics.timeouts_total.load(ord),
+        slow_queries_total: state.metrics.slow_queries_total.load(ord),
+        outbox_pending,
+        db_connected: state.db.is_some(),
+        db_pool_size,
+        db_pool_idle,
+        redis_connected: state.redis.is_some(),
+        kafka_connected: state.kafka.is_some(),
+        kafka_circuit: state.metrics.kafka_cb.state_label(),
+        storage_circuit: state.metrics.storage_cb.state_label(),
+        mailer_circuit: state.metrics.mailer_cb.state_label(),
+    })
+}
+
+pub async fn prometheus_metrics(State(state): State<AppState>) -> impl IntoResponse {
+    let (uptime, requests, outbox_pub, kafka_cons, hits, misses) = state.metrics.snapshot();
+    let (s2xx, s4xx, s5xx, buckets, latency_sum, latency_count) = state.metrics.http_snapshot();
+    let ord = std::sync::atomic::Ordering::Relaxed;
+    let outbox_retries = state.metrics.outbox_retries.load(ord);
+    let outbox_dlq = state.metrics.outbox_dead_letter.load(ord);
+    let cache_coalesced = state.metrics.cache_coalesced.load(ord);
+    let load_shed = state.metrics.load_shed_total.load(ord);
+    let timeouts = state.metrics.timeouts_total.load(ord);
+    let slow_queries = state.metrics.slow_queries_total.load(ord);
+    let auth_lockouts = state.metrics.auth_lockouts_total.load(ord);
+    let refresh_reuse = state.metrics.refresh_reuse_detected_total.load(ord);
+    let webhook_replays = state.metrics.webhook_replays_blocked_total.load(ord);
+    let high_risk = state.metrics.high_risk_checkouts_total.load(ord);
+    let (pool_size, pool_idle) = match &state.db {
+        Some(pool) => (pool.size(), pool.num_idle()),
+        None => (0, 0),
+    };
+    let (outbox_pending_gauge, outbox_oldest_age_secs): (i64, i64) = match &state.db {
+        Some(pool) => sqlx::query_as(
+            "SELECT COUNT(*)::BIGINT, COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::BIGINT, 0) FROM outbox_events WHERE status = 'pending'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or((0, 0)),
+        None => (0, 0),
+    };
+    let pool_active = (pool_size as usize).saturating_sub(pool_idle);
+    let body = format!(
+        "# HELP marketplace_uptime_seconds API uptime in seconds\n\
+         # TYPE marketplace_uptime_seconds gauge\n\
+         marketplace_uptime_seconds {uptime}\n\
+         # HELP marketplace_http_requests_total Total HTTP requests handled\n\
+         # TYPE marketplace_http_requests_total counter\n\
+         marketplace_http_requests_total {requests}\n\
+         # HELP marketplace_http_responses_total HTTP responses grouped by status class\n\
+         # TYPE marketplace_http_responses_total counter\n\
+         marketplace_http_responses_total{{status_class=\"2xx\"}} {s2xx}\n\
+         marketplace_http_responses_total{{status_class=\"4xx\"}} {s4xx}\n\
+         marketplace_http_responses_total{{status_class=\"5xx\"}} {s5xx}\n\
+         # HELP marketplace_http_request_duration_seconds HTTP request latency histogram\n\
+         # TYPE marketplace_http_request_duration_seconds histogram\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.005\"}} {b0}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.025\"}} {b1}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.1\"}} {b2}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"0.25\"}} {b3}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"1\"}} {b4}\n\
+         marketplace_http_request_duration_seconds_bucket{{le=\"+Inf\"}} {b5}\n\
+         marketplace_http_request_duration_seconds_sum {latency_sum:.6}\n\
+         marketplace_http_request_duration_seconds_count {latency_count}\n\
+         # HELP marketplace_outbox_published_total Outbox events published to Kafka\n\
+         # TYPE marketplace_outbox_published_total counter\n\
+         marketplace_outbox_published_total {outbox_pub}\n\
+         # HELP marketplace_outbox_retries_total Outbox publish retry attempts\n\
+         # TYPE marketplace_outbox_retries_total counter\n\
+         marketplace_outbox_retries_total {outbox_retries}\n\
+         # HELP marketplace_outbox_dead_letter_total Outbox events moved to dead_letter\n\
+         # TYPE marketplace_outbox_dead_letter_total counter\n\
+         marketplace_outbox_dead_letter_total {outbox_dlq}\n\
+         # HELP marketplace_kafka_consumed_total Kafka events consumed idempotently\n\
+         # TYPE marketplace_kafka_consumed_total counter\n\
+         marketplace_kafka_consumed_total {kafka_cons}\n\
+         # HELP marketplace_redis_cache_hits_total Catalog Redis cache hits\n\
+         # TYPE marketplace_redis_cache_hits_total counter\n\
+         marketplace_redis_cache_hits_total {hits}\n\
+         # HELP marketplace_redis_cache_misses_total Catalog Redis cache misses\n\
+         # TYPE marketplace_redis_cache_misses_total counter\n\
+         marketplace_redis_cache_misses_total {misses}\n\
+         # HELP marketplace_cache_singleflight_coalesced_total Requests coalesced via singleflight\n\
+         # TYPE marketplace_cache_singleflight_coalesced_total counter\n\
+         marketplace_cache_singleflight_coalesced_total {cache_coalesced}\n\
+         # HELP marketplace_load_shed_total Requests rejected due to max concurrency limit\n\
+         # TYPE marketplace_load_shed_total counter\n\
+         marketplace_load_shed_total {load_shed}\n\
+         # HELP marketplace_http_timeouts_total Requests aborted due to server timeout\n\
+         # TYPE marketplace_http_timeouts_total counter\n\
+         marketplace_http_timeouts_total {timeouts}\n\
+         # HELP marketplace_slow_requests_total Requests exceeding 250ms threshold\n\
+         # TYPE marketplace_slow_requests_total counter\n\
+         marketplace_slow_requests_total {slow_queries}\n\
+         # HELP marketplace_db_pool_connections PostgreSQL connection pool state\n\
+         # TYPE marketplace_db_pool_connections gauge\n\
+         marketplace_db_pool_connections{{state=\"size\"}} {pool_size}\n\
+         marketplace_db_pool_connections{{state=\"idle\"}} {pool_idle}\n\
+         marketplace_db_pool_connections{{state=\"active\"}} {pool_active}\n\
+         # HELP marketplace_auth_lockouts_total Accounts temporarily locked due to brute-force login attempts\n\
+         # TYPE marketplace_auth_lockouts_total counter\n\
+         marketplace_auth_lockouts_total {auth_lockouts}\n\
+         # HELP marketplace_refresh_reuse_detected_total Refresh token reuse detections triggering family revocation\n\
+         # TYPE marketplace_refresh_reuse_detected_total counter\n\
+         marketplace_refresh_reuse_detected_total {refresh_reuse}\n\
+         # HELP marketplace_webhook_replays_blocked_total Payment webhook replay attempts blocked\n\
+         # TYPE marketplace_webhook_replays_blocked_total counter\n\
+         marketplace_webhook_replays_blocked_total {webhook_replays}\n\
+         # HELP marketplace_high_risk_checkouts_total High-risk checkouts flagged by anti-fraud scoring\n\
+         # TYPE marketplace_high_risk_checkouts_total counter\n\
+         marketplace_high_risk_checkouts_total {high_risk}\n\
+         # HELP marketplace_outbox_pending_gauge Current pending outbox events awaiting Kafka relay\n\
+         # TYPE marketplace_outbox_pending_gauge gauge\n\
+         marketplace_outbox_pending_gauge {outbox_pending_gauge}\n\
+         # HELP marketplace_outbox_oldest_pending_age_seconds Age in seconds of oldest pending outbox event\n\
+         # TYPE marketplace_outbox_oldest_pending_age_seconds gauge\n\
+         marketplace_outbox_oldest_pending_age_seconds {outbox_oldest_age_secs}\n",
+        b0 = buckets[0],
+        b1 = buckets[1],
+        b2 = buckets[2],
+        b3 = buckets[3],
+        b4 = buckets[4],
+        b5 = buckets[5],
+    );
+
+    (
+        [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        body,
+    )
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/system/outbox",
+    tag = "System",
+    responses((status = 200, description = "Recent transactional outbox events relayed to Kafka", body = [OutboxEventDto]))
+)]
+pub async fn list_outbox_events(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<OutboxEventDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, OutboxEventDto>(
+        r#"
+        SELECT id, aggregate_type, aggregate_id, topic, event_type, status, attempts, created_at, published_at
+        FROM outbox_events
+        ORDER BY created_at DESC
+        LIMIT 25
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminDbStatusDto {
+    pub applied_migrations: i64,
+    pub latest_migration_version: i64,
+    pub database_size_mb: f64,
+    pub active_connections: i64,
+}
+
+pub async fn admin_db_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<AdminDbStatusDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let (applied_migrations, latest_migration_version): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT, COALESCE(MAX(version), 0)::BIGINT FROM _sqlx_migrations WHERE success = TRUE",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let db_bytes: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())::BIGINT")
+        .fetch_one(pool)
+        .await?;
+
+    let active_connections: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM pg_stat_activity WHERE datname = current_database()",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(AdminDbStatusDto {
+        applied_migrations,
+        latest_migration_version,
+        database_size_mb: ((db_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0,
+        active_connections,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/currency/rates",
+    tag = "System",
+    responses((status = 200, description = "Redis-cached multi-currency display rates (THB base)", body = CurrencyRatesResponse))
+)]
+pub async fn get_currency_rates(
+    State(state): State<AppState>,
+) -> Result<Json<CurrencyRatesResponse>, AppError> {
+    const CACHE_KEY: &str = "system:currency:rates";
+    if let Some(redis) = &state.redis
+        && let Some(mut cached) = redis.get_json::<CurrencyRatesResponse>(CACHE_KEY).await
+    {
+        cached.cached = true;
+        return Ok(Json(cached));
+    }
+
+    let mut rates = std::collections::BTreeMap::new();
+    rates.insert("THB".to_string(), 1.0);
+    rates.insert("USD".to_string(), 0.029);
+    rates.insert("JPY".to_string(), 4.45);
+    rates.insert("EUR".to_string(), 0.027);
+
+    let resp = CurrencyRatesResponse {
+        base: "THB".to_string(),
+        rates,
+        cached: false,
+    };
+
+    if let Some(redis) = &state.redis {
+        redis.set_json_ex(CACHE_KEY, &resp, 300).await;
+    }
+
+    Ok(Json(resp))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/outbox/{id}/retry",
+    tag = "System",
+    params(("id" = Uuid, Path, description = "Outbox event ID")),
+    responses((status = 200, description = "Outbox event reset to pending for Kafka replay", body = OutboxEventDto))
+)]
+pub async fn retry_outbox_event(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(event_id): Path<Uuid>,
+) -> Result<Json<OutboxEventDto>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let row = sqlx::query_as::<_, OutboxEventDto>(
+        r#"
+        UPDATE outbox_events
+        SET status = 'pending', attempts = 0, published_at = NULL, last_error = NULL
+        WHERE id = $1
+        RETURNING id, aggregate_type, aggregate_id, topic, event_type, status, attempts, created_at, published_at
+        "#,
+    )
+    .bind(event_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("outbox event not found".to_string()))?;
+
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "outbox.replayed",
+        "outbox_event",
+        Some(event_id),
+        serde_json::json!({ "topic": row.topic, "event_type": row.event_type }),
+        None,
+    )
+    .await;
+
+    Ok(Json(row))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DeadLetterOutboxDto {
+    pub id: Uuid,
+    pub aggregate_type: String,
+    pub aggregate_id: Uuid,
+    pub topic: String,
+    pub event_type: String,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Admin Outbox Dead-Letter Inspector: lists failed outbox events waiting for operator intervention.
+pub async fn list_dead_letter_outbox(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DeadLetterOutboxDto>>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, DeadLetterOutboxDto>(
+        r#"
+        SELECT id, aggregate_type, aggregate_id, topic, event_type, attempts, last_error, created_at
+        FROM outbox_events
+        WHERE status = 'dead_letter'
+        ORDER BY created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ReplayOutboxRequest {
+    pub ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReplayOutboxResponse {
+    pub replayed_count: u64,
+}
+
+/// Admin Outbox Bulk Replay: resets dead_letter events back to pending with attempts = 0.
+pub async fn replay_dead_letter_outbox(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<ReplayOutboxRequest>,
+) -> Result<Json<ReplayOutboxResponse>, AppError> {
+    if auth.role != "admin" {
+        return Err(AppError::Forbidden("admin role required".to_string()));
+    }
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let res = if let Some(ids) = payload.ids.filter(|v| !v.is_empty()) {
+        sqlx::query(
+            r#"
+            UPDATE outbox_events
+            SET status = 'pending', attempts = 0, next_attempt_at = NOW(), last_error = NULL
+            WHERE status = 'dead_letter' AND id = ANY($1)
+            "#,
+        )
+        .bind(&ids)
+        .execute(pool)
+        .await?
+    } else {
+        sqlx::query(
+            r#"
+            UPDATE outbox_events
+            SET status = 'pending', attempts = 0, next_attempt_at = NOW(), last_error = NULL
+            WHERE status = 'dead_letter'
+            "#,
+        )
+        .execute(pool)
+        .await?
+    };
+
+    let replayed_count = res.rows_affected();
+    record_audit_log(
+        pool,
+        auth.user_id,
+        &auth.role,
+        "outbox.bulk_replayed",
+        "outbox_event",
+        None,
+        serde_json::json!({ "replayed_count": replayed_count }),
+        None,
+    )
+    .await;
+
+    Ok(Json(ReplayOutboxResponse { replayed_count }))
+}
+
+pub(super) const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Detects allowed image formats strictly by magic bytes so spoofed MIME headers or extensions are rejected.
+pub fn detect_image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF] {
+        return Some(("jpg", "image/jpeg"));
+    }
+    if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some(("png", "image/png"));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("webp", "image/webp"));
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        return Some(("gif", "image/gif"));
+    }
+    None
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/uploads/product-image",
+    tag = "System",
+    responses((status = 201, description = "Uploaded image to SeaweedFS S3", body = UploadResponse))
+)]
+pub async fn upload_product_image(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<UploadResponse>), AppError> {
+    auth.require_seller_or_admin()?;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("invalid multipart form: {e}")))?
+    {
+        if field.name() == Some("file") {
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| AppError::BadRequest(format!("failed reading file: {e}")))?;
+
+            if bytes.is_empty() {
+                return Err(AppError::BadRequest("uploaded file is empty".to_string()));
+            }
+            if bytes.len() > MAX_IMAGE_BYTES {
+                return Err(AppError::BadRequest(format!(
+                    "image exceeds maximum allowed size of {} bytes",
+                    MAX_IMAGE_BYTES
+                )));
+            }
+
+            let (ext, content_type) = detect_image_format(&bytes).ok_or_else(|| {
+                AppError::BadRequest(
+                    "unsupported file format; only JPEG, PNG, WEBP, and GIF images are allowed"
+                        .to_string(),
+                )
+            })?;
+
+            let object_key = format!("products/{}.{}", Uuid::now_v7(), ext);
+            let url = state
+                .storage
+                .upload_bytes(&object_key, content_type, bytes.to_vec())
+                .await
+                .map_err(AppError::Internal)?;
+
+            return Ok((
+                StatusCode::CREATED,
+                Json(UploadResponse { object_key, url }),
+            ));
+        }
+    }
+
+    Err(AppError::BadRequest(
+        "multipart field 'file' is required".to_string(),
+    ))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct UnusedIndexDto {
+    pub table_name: String,
+    pub index_name: String,
+    pub index_size_kb: i64,
+    pub idx_scan: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DbIndexesHealthResponse {
+    pub cache_hit_ratio_pct: f64,
+    pub unused_indexes: Vec<UnusedIndexDto>,
+}
+

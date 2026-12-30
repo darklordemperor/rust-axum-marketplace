@@ -1,0 +1,663 @@
+//! `shops::storefront` — modular handlers and DTOs.
+
+use super::*;
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ShopDto {
+    pub id: Uuid,
+    pub owner_id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub description: String,
+    pub banner_url: Option<String>,
+    pub status: String,
+    pub is_verified: bool,
+    pub is_vacation_mode: bool,
+    pub announcement_text: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct ShippingProfileDto {
+    pub shop_id: Uuid,
+    pub standard_fee_cents: i64,
+    pub express_fee_cents: i64,
+    pub free_shipping_threshold_cents: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateShippingProfileRequest {
+    pub standard_fee_cents: i64,
+    pub express_fee_cents: i64,
+    pub free_shipping_threshold_cents: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ShopStorefrontDto {
+    pub shop: ShopDto,
+    pub follower_count: i64,
+    pub product_count: i64,
+    pub average_rating: f64,
+    pub shipping_profile: ShippingProfileDto,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateShopRequest {
+    pub name: String,
+    pub slug: String,
+    #[serde(default)]
+    pub description: String,
+    pub banner_url: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SellerAnalyticsDto {
+    pub total_shops: i64,
+    pub active_products: i64,
+    pub low_stock_products: i64,
+    pub total_orders: i64,
+    pub gross_revenue_cents: i64,
+    pub pending_fulfillment_orders: i64,
+    pub open_return_requests: i64,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct DailyRevenuePoint {
+    pub day: String,
+    pub orders: i64,
+    pub revenue_cents: i64,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TopProductStat {
+    pub product_id: Uuid,
+    pub title: String,
+    pub units_sold: i64,
+    pub revenue_cents: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SellerAnalyticsBreakdownDto {
+    pub daily_revenue: Vec<DailyRevenuePoint>,
+    pub top_products: Vec<TopProductStat>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/shops",
+    tag = "Shops",
+    responses((status = 200, description = "Active marketplace shops", body = [ShopDto]))
+)]
+pub async fn list_shops(State(state): State<AppState>) -> Result<Json<Vec<ShopDto>>, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let shops = sqlx::query_as::<_, ShopDto>(
+        r#"
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
+        FROM shops
+        WHERE status = 'active'
+        ORDER BY created_at DESC
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(shops))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/shops/mine",
+    tag = "Shops",
+    responses((status = 200, description = "Shops owned by current seller", body = [ShopDto]))
+)]
+pub async fn list_my_shops(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<ShopDto>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let shops = sqlx::query_as::<_, ShopDto>(
+        r#"
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
+        FROM shops
+        WHERE owner_id = $1 OR $2 = 'admin'
+        ORDER BY created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(shops))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/shops/{slug}",
+    tag = "Shops",
+    params(("slug" = String, Path, description = "Shop slug")),
+    responses((status = 200, description = "Public shop storefront with followers, rating, and shipping profile", body = ShopStorefrontDto))
+)]
+pub async fn get_shop_storefront(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Json<ShopStorefrontDto>, AppError> {
+    let clean_slug = slug.trim().to_lowercase();
+    let cache_key = format!("shop:storefront:{clean_slug}");
+    if let Some(redis) = &state.redis
+        && let Some(cached) = redis.get_json::<ShopStorefrontDto>(&cache_key).await
+    {
+        state.metrics.inc_cache_hit();
+        return Ok(Json(cached));
+    }
+
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let shop = sqlx::query_as::<_, ShopDto>(
+        r#"
+        SELECT id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
+        FROM shops
+        WHERE slug = $1 AND status = 'active'
+        "#,
+    )
+    .bind(&clean_slug)
+    .fetch_optional(&pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+
+    let follower_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM shop_followers WHERE shop_id = $1")
+            .bind(shop.id)
+            .fetch_one(&pool)
+            .await?;
+
+    let product_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM products WHERE shop_id = $1 AND is_active = TRUE")
+            .bind(shop.id)
+            .fetch_one(&pool)
+            .await?;
+
+    let average_rating: f64 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(AVG(r.rating)::FLOAT8, 0.0)
+        FROM reviews r
+        JOIN products p ON p.id = r.product_id
+        WHERE p.shop_id = $1
+        "#,
+    )
+    .bind(shop.id)
+    .fetch_one(&pool)
+    .await?;
+
+    let shipping_profile = sqlx::query_as::<_, ShippingProfileDto>(
+        "SELECT shop_id, standard_fee_cents, express_fee_cents, free_shipping_threshold_cents FROM shipping_profiles WHERE shop_id = $1",
+    )
+    .bind(shop.id)
+    .fetch_optional(&pool)
+    .await?
+    .unwrap_or(ShippingProfileDto {
+        shop_id: shop.id,
+        standard_fee_cents: 5000,
+        express_fee_cents: 12000,
+        free_shipping_threshold_cents: 100_000,
+    });
+
+    let dto = ShopStorefrontDto {
+        shop,
+        follower_count,
+        product_count,
+        average_rating: (average_rating * 100.0).round() / 100.0,
+        shipping_profile,
+    };
+
+    if let Some(redis) = &state.redis {
+        redis.set_json_ex(&cache_key, &dto, 30).await;
+    }
+
+    Ok(Json(dto))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/shops/{id}/follow",
+    tag = "Shops",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    responses((status = 204, description = "Followed shop"))
+)]
+pub async fn follow_shop(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query(
+        "INSERT INTO shop_followers (user_id, shop_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .bind(shop_id)
+    .execute(pool)
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/shops/{id}/follow",
+    tag = "Shops",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    responses((status = 204, description = "Unfollowed shop"))
+)]
+pub async fn unfollow_shop(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    sqlx::query("DELETE FROM shop_followers WHERE user_id = $1 AND shop_id = $2")
+        .bind(auth.user_id)
+        .bind(shop_id)
+        .execute(pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/shops/{id}/shipping",
+    tag = "Shops",
+    params(("id" = Uuid, Path, description = "Shop ID")),
+    request_body = UpdateShippingProfileRequest,
+    responses((status = 200, description = "Shop shipping rates updated", body = ShippingProfileDto))
+)]
+pub async fn update_shipping_profile(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(shop_id): Path<Uuid>,
+    Json(payload): Json<UpdateShippingProfileRequest>,
+) -> Result<Json<ShippingProfileDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    if payload.standard_fee_cents < 0
+        || payload.express_fee_cents < 0
+        || payload.free_shipping_threshold_cents < 0
+    {
+        return Err(AppError::BadRequest(
+            "shipping fees and thresholds must be non-negative".to_string(),
+        ));
+    }
+
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let dto = sqlx::query_as::<_, ShippingProfileDto>(
+        r#"
+        INSERT INTO shipping_profiles (shop_id, standard_fee_cents, express_fee_cents, free_shipping_threshold_cents, updated_at)
+        VALUES ($1, $2, $3, $4, NOW())
+        ON CONFLICT (shop_id)
+        DO UPDATE SET
+            standard_fee_cents = EXCLUDED.standard_fee_cents,
+            express_fee_cents = EXCLUDED.express_fee_cents,
+            free_shipping_threshold_cents = EXCLUDED.free_shipping_threshold_cents,
+            updated_at = NOW()
+        RETURNING shop_id, standard_fee_cents, express_fee_cents, free_shipping_threshold_cents
+        "#,
+    )
+    .bind(shop_id)
+    .bind(payload.standard_fee_cents)
+    .bind(payload.express_fee_cents)
+    .bind(payload.free_shipping_threshold_cents)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/shops",
+    tag = "Shops",
+    request_body = CreateShopRequest,
+    responses((status = 201, description = "Shop created", body = ShopDto))
+)]
+pub async fn create_shop(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<CreateShopRequest>,
+) -> Result<(StatusCode, Json<ShopDto>), AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let name = payload.name.trim().to_string();
+    let slug = payload.slug.trim().to_lowercase();
+    if name.len() < 2 {
+        return Err(AppError::BadRequest(
+            "shop name must be at least 2 characters".to_string(),
+        ));
+    }
+    if slug.len() < 2 || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(AppError::BadRequest(
+            "slug must contain only lowercase letters, numbers, and hyphens".to_string(),
+        ));
+    }
+
+    let shop = sqlx::query_as::<_, ShopDto>(
+        r#"
+        INSERT INTO shops (id, owner_id, name, slug, description, banner_url, status)
+        VALUES ($1, $2, $3, $4, $5, $6, 'active')
+        RETURNING id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(auth.user_id)
+    .bind(&name)
+    .bind(&slug)
+    .bind(payload.description.trim())
+    .bind(payload.banner_url.as_deref().map(str::trim))
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(shop)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/analytics",
+    tag = "Shops",
+    responses((status = 200, description = "Seller/Admin KPI summary including low-stock count", body = SellerAnalyticsDto))
+)]
+pub async fn seller_analytics(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SellerAnalyticsDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let total_shops: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM shops WHERE owner_id = $1 OR $2 = 'admin'")
+            .bind(auth.user_id)
+            .bind(&auth.role)
+            .fetch_one(pool)
+            .await?;
+
+    let (active_products, low_stock_products): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE p.stock <= p.low_stock_threshold)
+        FROM products p
+        JOIN shops s ON s.id = p.shop_id
+        WHERE p.is_active = TRUE AND (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(pool)
+    .await?;
+
+    let (total_orders, gross_revenue_cents, pending_fulfillment_orders): (i64, i64, i64) =
+        sqlx::query_as(
+            r#"
+            SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN o.status NOT IN ('cancelled', 'refunded') THEN o.subtotal_cents ELSE 0 END), 0)::BIGINT,
+                COUNT(*) FILTER (WHERE o.status IN ('paid', 'processing'))
+            FROM orders o
+            JOIN shops s ON s.id = o.shop_id
+            WHERE s.owner_id = $1 OR $2 = 'admin'
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(&auth.role)
+        .fetch_one(pool)
+        .await?;
+
+    let open_return_requests: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*) FROM return_requests r
+        JOIN orders o ON o.id = r.order_id
+        JOIN shops s ON s.id = o.shop_id
+        WHERE r.status = 'requested' AND (s.owner_id = $1 OR $2 = 'admin')
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(SellerAnalyticsDto {
+        total_shops,
+        active_products,
+        low_stock_products,
+        total_orders,
+        gross_revenue_cents,
+        pending_fulfillment_orders,
+        open_return_requests,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BreakdownQuery {
+    pub days: Option<i64>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seller/analytics/breakdown",
+    tag = "Shops",
+    responses((status = 200, description = "Configurable N-day revenue trend (7/30/90) and top 5 selling products", body = SellerAnalyticsBreakdownDto))
+)]
+pub async fn seller_analytics_breakdown(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<BreakdownQuery>,
+) -> Result<Json<SellerAnalyticsBreakdownDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let days = query.days.unwrap_or(7).clamp(1, 90);
+    let lookback = days - 1;
+
+    let daily_revenue = sqlx::query_as::<_, DailyRevenuePoint>(
+        r#"
+        SELECT
+            TO_CHAR(d.day, 'MM-DD') AS day,
+            COALESCE(COUNT(o.id), 0)::BIGINT AS orders,
+            COALESCE(SUM(CASE WHEN o.status NOT IN ('cancelled', 'refunded') THEN o.subtotal_cents ELSE 0 END), 0)::BIGINT AS revenue_cents
+        FROM generate_series(CURRENT_DATE - ($3 || ' days')::interval, CURRENT_DATE, INTERVAL '1 day') AS d(day)
+        LEFT JOIN orders o ON DATE(o.created_at) = DATE(d.day)
+            AND EXISTS (SELECT 1 FROM shops s WHERE s.id = o.shop_id AND (s.owner_id = $1 OR $2 = 'admin'))
+        GROUP BY d.day
+        ORDER BY d.day ASC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .bind(lookback)
+    .fetch_all(&pool)
+    .await?;
+
+    let top_products = sqlx::query_as::<_, TopProductStat>(
+        r#"
+        SELECT
+            oi.product_id,
+            MAX(oi.product_title_snapshot) AS title,
+            SUM(oi.quantity)::BIGINT AS units_sold,
+            SUM(oi.unit_price_cents * oi.quantity)::BIGINT AS revenue_cents
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        JOIN shops s ON s.id = o.shop_id
+        WHERE o.status NOT IN ('cancelled', 'refunded')
+          AND o.created_at >= NOW() - ($3 || ' days')::interval
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY oi.product_id
+        ORDER BY revenue_cents DESC
+        LIMIT 5
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .bind(days)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(SellerAnalyticsBreakdownDto {
+        daily_revenue,
+        top_products,
+    }))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct TopBuyerStat {
+    pub buyer_id: Uuid,
+    pub display_name: String,
+    pub email: String,
+    pub order_count: i64,
+    pub total_spent_cents: i64,
+    pub last_order_at: DateTime<Utc>,
+}
+
+/// Top VIP Buyers & Customer Lifetime Value (CLV) leaderboard for seller shops.
+pub async fn list_seller_top_buyers(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<TopBuyerStat>>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .read_db()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let rows = sqlx::query_as::<_, TopBuyerStat>(
+        r#"
+        SELECT
+            u.id AS buyer_id,
+            u.display_name,
+            u.email,
+            COUNT(o.id)::BIGINT AS order_count,
+            COALESCE(SUM(o.subtotal_cents), 0)::BIGINT AS total_spent_cents,
+            MAX(o.created_at) AS last_order_at
+        FROM orders o
+        JOIN shops s ON s.id = o.shop_id
+        JOIN users u ON u.id = o.buyer_id
+        WHERE o.status NOT IN ('cancelled', 'refunded')
+          AND (s.owner_id = $1 OR $2 = 'admin')
+        GROUP BY u.id, u.display_name, u.email
+        ORDER BY total_spent_cents DESC
+        LIMIT 10
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.role)
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateShopSettingsRequest {
+    pub shop_id: Uuid,
+    pub is_vacation_mode: bool,
+    pub announcement_text: Option<String>,
+}
+
+/// Update shop vacation mode and storefront announcement banner.
+pub async fn update_shop_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(payload): Json<UpdateShopSettingsRequest>,
+) -> Result<Json<ShopDto>, AppError> {
+    auth.require_seller_or_admin()?;
+    let pool = state
+        .db
+        .as_ref()
+        .ok_or_else(|| AppError::ServiceUnavailable("Database is not connected".to_string()))?;
+
+    let owner: Option<Uuid> = sqlx::query_scalar("SELECT owner_id FROM shops WHERE id = $1")
+        .bind(payload.shop_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner_id = owner.ok_or_else(|| AppError::NotFound("shop not found".to_string()))?;
+    if owner_id != auth.user_id && auth.role != "admin" {
+        return Err(AppError::Forbidden("you do not own this shop".to_string()));
+    }
+
+    let clean_announcement = payload
+        .announcement_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(500).collect::<String>());
+
+    let shop = sqlx::query_as::<_, ShopDto>(
+        r#"
+        UPDATE shops
+        SET is_vacation_mode = $1, announcement_text = $2
+        WHERE id = $3
+        RETURNING id, owner_id, name, slug, description, banner_url, status, is_verified, is_vacation_mode, announcement_text, created_at
+        "#,
+    )
+    .bind(payload.is_vacation_mode)
+    .bind(&clean_announcement)
+    .bind(payload.shop_id)
+    .fetch_one(pool)
+    .await?;
+
+    if let Some(redis) = &state.redis {
+        redis
+            .invalidate_prefix(&format!("shop:storefront:{}", shop.slug))
+            .await;
+    }
+
+    Ok(Json(shop))
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct ProductVelocityStat {
+    pub product_id: Uuid,
+    pub title: String,
+    pub stock: i32,
+    pub units_sold_30d: i64,
+    pub revenue_30d_cents: i64,
+    pub daily_burn_rate: f64,
+    pub days_until_stockout: Option<f64>,
+}
+
