@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod chat;
 pub mod commerce;
 pub mod coupons;
+pub mod guards;
 pub mod notifications;
 pub mod orders;
 pub mod render_lab;

@@ -589,4 +589,18 @@ impl AppState {
         }
         self.db.clone()
     }
+
+    /// Returns a reference to the primary PostgreSQL write pool or `503 Service Unavailable`.
+    pub fn require_db(&self) -> Result<&PgPool, crate::error::AppError> {
+        self.db.as_ref().ok_or_else(|| {
+            crate::error::AppError::ServiceUnavailable("Database is not connected".to_string())
+        })
+    }
+
+    /// Returns the read-replica pool (or primary fallback) or `503 Service Unavailable`.
+    pub fn require_read_db(&self) -> Result<PgPool, crate::error::AppError> {
+        self.read_db().ok_or_else(|| {
+            crate::error::AppError::ServiceUnavailable("Database is not connected".to_string())
+        })
+    }
 }
